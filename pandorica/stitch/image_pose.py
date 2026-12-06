@@ -254,7 +254,7 @@ def _fit_affine(src: np.ndarray, dst: np.ndarray, w: Optional[np.ndarray] = None
 
 def _ransac_affine(
     src: np.ndarray, dst: np.ndarray, conf: np.ndarray,
-    *, tol: float, iters: int = 300, seed: int = 0,
+    *, tol: float, iters: int = 30000, seed: int = 0, success: float = 0.999,
 ):
     """Confidence-weighted RANSAC full-affine fit (minimal sample = 3 pairs).
 
@@ -264,6 +264,13 @@ def _ransac_affine(
     that inlier set. Affine inliers (not the rigid ones) are required because under real
     anisotropy a rigid model only agrees near the centre, biasing the fit inward.
 
+    The number of samples adapts: after each new best model it is set to the standard
+    RANSAC count ``log(1 − success) / log(1 − w³)``, where ``w`` is the sampling
+    probability of the best model's inliers, and ``iters`` caps it. On real EM faces
+    only 11–14 % of these block matches are right, so a sample is all-inlier ~0.2 % of
+    the time; a fixed 300 tries often found none and the fitted stretch then depended
+    on the seed (0.85–1.15 on one Monopoles interface).
+
     :return: ``(A, t, inlier_mask, support)`` — ``support`` = Σ conf over inliers.
     """
     src = np.asarray(src, float)
@@ -272,10 +279,12 @@ def _ransac_affine(
     n = len(src)
     if n < 3:
         return np.eye(2), np.zeros(2), np.zeros(n, bool), 0.0
-    p = conf / conf.sum() if conf.sum() > 0 else None
+    p = conf / conf.sum() if conf.sum() > 0 else np.full(n, 1.0 / n)
     rng = np.random.default_rng(seed)
     best_support, best_inl = -1.0, None
-    for _ in range(int(iters)):
+    needed, done = int(iters), 0
+    while done < needed:
+        done += 1
         idx = rng.choice(n, size=3, replace=False, p=p)
         d1, d2 = src[idx[1]] - src[idx[0]], src[idx[2]] - src[idx[0]]
         if abs(d1[0] * d2[1] - d1[1] * d2[0]) < 1.0:
@@ -287,6 +296,11 @@ def _ransac_affine(
         support = float(conf[inl].sum())
         if support > best_support:
             best_support, best_inl = support, inl
+            w3 = float(p[inl].sum()) ** 3
+            if 0.0 < w3 < 1.0:
+                needed = min(int(iters), int(np.ceil(np.log(1.0 - success) / np.log1p(-w3))))
+            elif w3 >= 1.0:
+                needed = done
     if best_inl is None or int(best_inl.sum()) < 3:
         return np.eye(2), np.zeros(2), np.zeros(n, bool), 0.0
     A, t = _fit_affine(src[best_inl], dst[best_inl], conf[best_inl])

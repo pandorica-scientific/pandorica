@@ -590,23 +590,20 @@ def _parse_volume_header(text: str, p: str):
 def _pixel_size_A(
     nx: int, bbox: Optional[List[float]], unit: str
 ) -> Tuple[float, np.ndarray, np.ndarray]:
-    """Return ``(pixel_size_A, physical_size, transformation)``.
+    """Return ``(pixel_size_A, physical_size, transformation)``, all in Å.
 
-    Pixel size is the X-extent of the BoundingBox divided by ``nx - 1``,
-    optionally scaled into Å. Mirrors the historical derivation.
+    Pixel size is the X-extent of the BoundingBox divided by ``nx - 1``. Mirrors
+    the historical derivation. ``physical_size`` is the BoundingBox's upper corner
+    ``(x, y, z)`` and ``transformation`` its lower corner, the origin: the position of
+    voxel ``(0, 0, 0)`` in the frame the volume's spatial graph is drawn in.
     """
     if bbox is None or len(bbox) != 6:
         return 1.0, np.zeros(3), np.zeros(3)
     tx, x_hi, ty, y_hi, tz, z_hi = bbox
-    physical_size = np.array([x_hi, y_hi, z_hi], dtype=float)
-    transformation = np.array([tx, ty, tz], dtype=float)
-    px = (x_hi - tx) / max(nx - 1, 1)
-    if unit == "nm":
-        px *= 10.0
-    elif unit == "um":
-        px *= 1.0e4
-    elif unit == "m":
-        px *= 1.0e10
+    to_A = float(_scale_to_A(np.array(1.0), unit))
+    physical_size = np.array([x_hi, y_hi, z_hi], dtype=float) * to_A
+    transformation = np.array([tx, ty, tz], dtype=float) * to_A
+    px = (x_hi - tx) / max(nx - 1, 1) * to_A
     return round(float(px), 3), physical_size, transformation
 
 
@@ -616,7 +613,8 @@ def read_amira_volume(
     """Load an AmiraMesh image lattice from ``p``.
 
     Supports ASCII and binary ``byte`` / ``sbyte`` / ``float`` lattices.
-    Returns ``(image, pixel_size_A, physical_size, transformation)``.
+    Returns ``(image, pixel_size_A, physical_size, transformation)``; the last two
+    are the BoundingBox's upper and lower (origin) corners ``(x, y, z)`` in Å.
     """
     head = _peek_header(p, n=32768)
     nx, ny, nz, bbox, dtype, unit, is_ascii = _parse_volume_header(head, p)
@@ -633,22 +631,22 @@ def read_amira_volume(
             f.seek(data_offset)
             img = np.fromfile(f, dtype=dtype, sep=" ", count=voxels)
     else:
-        if dtype == np.uint8 or dtype == np.int8:
-            img = np.fromfile(p, dtype=dtype)
-        else:
-            offset = head.find("\n@1\n")
-            if offset < 0:
-                raise AmiraFormatError(
-                    f"{_osp.basename(p)}: binary '@1' data marker not found"
-                )
-            offset += 4
-            img = np.fromfile(p, dtype=dtype, offset=offset)
+        # Read from the '@1' marker: Amira (and write_amira_volume_streamed) end the
+        # file with a newline after the data, so taking the last bytes of the file
+        # would read that newline as a voxel and shift the volume one voxel in x.
+        offset = head.find("\n@1\n")
+        if offset < 0:
+            raise AmiraFormatError(
+                f"{_osp.basename(p)}: binary '@1' data marker not found"
+            )
+        offset += 4
+        img = np.fromfile(p, dtype=dtype, offset=offset, count=voxels)
 
     if img.size < voxels:
         raise AmiraFormatError(
             f"{_osp.basename(p)}: lattice has {img.size} voxels, expected {voxels}"
         )
-    img = img[-voxels:]
+    img = img[:voxels]
     if dtype == np.int8:
         img = (img.astype(np.uint8) + 128).astype(np.uint8)
     img = img.reshape((nz, ny, nx))

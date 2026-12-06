@@ -4,4 +4,4 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-version = "1.6.1"
+version = "1.7.0"

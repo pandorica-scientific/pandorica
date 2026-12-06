@@ -57,9 +57,9 @@ def _per_slice_bytes(out_hw: Tuple[int, int], in_hw: Tuple[int, int]) -> int:
     the displacement ``disp`` (``8·Hc·Wc``), the source coords ``src`` (``8``),
     the sampling grid ``grid`` (``8``), the sampled output ``sampled`` (``4``)
     and the cast/clamp temp ``chunk_out`` (``4``). Sum per slice ≈
-    ``32·Hc·Wc + 4·Hin·Win`` bytes. Persistent tensors (``out_t``, ``b_t``,
-    ``t_t``: ~24·Hc·Wc) are amortised across chunks and a small constant
-    relative to a multi-slice chunk, so they are not modelled here.
+    ``32·Hc·Wc + 4·Hin·Win`` bytes. The persistent ``out_t`` (~8·Hc·Wc) is
+    amortised across chunks and a small constant relative to a multi-slice chunk,
+    so it is not modelled here.
     """
     hc, wc = out_hw
     hin, win = in_hw
@@ -138,10 +138,9 @@ def auto_gpu_chunk(
 def warp_volume_torch(
     volume,
     inv_pose: Pose,
-    out_hw,
     out_pts: np.ndarray,
-    b_grid: np.ndarray,
-    t_grid: np.ndarray,
+    grid,
+    slice_inverse,
     device: Optional[str] = None,
     chunk: int = 4,
     dtype=np.uint8,
@@ -149,16 +148,20 @@ def warp_volume_torch(
     out: Optional[np.ndarray] = None,
 ):
     """
-    Z-blend warp of a ``[Z, Y, X]`` volume on the GPU, ``chunk`` slices at a time.
+    Warp a ``[Z, Y, X]`` volume on the GPU, ``chunk`` slices at a time.
 
     Mirrors :func:`.stitch._warp_volume_zblend`: slice ``k`` samples the input at
-    ``inv_pose(out_pts − [α_k·b_grid + (1−α_k)·t_grid])`` with ``α`` = 1 at low-Z
-    (k=0) → 0 at high-Z. Only ``chunk`` slices' grids/data live on the device at
-    once, so memory ≈ ``chunk × Hc × Wc`` — set it down if a device runs tight.
+    ``inv_pose(out_pts − E_k)``, where ``E_k = slice_inverse(k)`` is the exact inverse
+    displacement as a node field on ``grid`` (see :class:`.stitch._SliceInverse`). The
+    node fields are uploaded and upsampled bilinearly on the device (``align_corners``
+    matches the grid's edge-to-edge nodes), so only ``chunk`` slices' grids/data live
+    on the device at once: memory ≈ ``chunk × Hc × Wc`` — set it down if a device runs
+    tight.
 
     :param inv_pose: inverse of the section's absolute (pixel, canvas-offset) pose.
-    :param out_pts / b_grid / t_grid: ``[M, 2]`` output ``(x, y)`` and bottom/top
-        displacement fields (M = Hc·Wc).
+    :param out_pts: ``[M, 2]`` output ``(x, y)`` (M = Hc·Wc).
+    :param grid: the canvas node grid (``.out_hw``, ``.shape``) the fields live on.
+    :param slice_inverse: callable ``k -> [n_y, n_x, 2]`` node field or ``None``.
     :param out: optional destination. An ``[Z, Hc, Wc]`` array written in place, OR
         a writable **binary file** (anything with ``.write``) — in which case each
         Z-chunk's bytes are streamed out in order (C-order, row-major) and nothing
@@ -171,7 +174,8 @@ def warp_volume_torch(
 
     dev = torch.device(device or pick_device())
     z, h_in, w_in = volume.shape
-    hc, wc = out_hw
+    hc, wc = grid.out_hw
+    n_y, n_x = grid.shape
 
     # apply_pose(inv_pose, p) = p @ L.T + t. Use the full 2x2 linear part so an
     # anisotropic / sheared inverse pose warps correctly; for an isotropic pose
@@ -181,31 +185,34 @@ def warp_volume_torch(
     )  # L.T
     tt = torch.tensor([inv_pose["Tx"], inv_pose["Ty"]], dtype=torch.float32, device=dev)
     out_t = torch.as_tensor(np.asarray(out_pts, np.float32), device=dev)  # [M,2]
-    b_t = torch.as_tensor(np.asarray(b_grid, np.float32), device=dev)
-    t_t = torch.as_tensor(np.asarray(t_grid, np.float32), device=dev)
+    zero = np.zeros((n_y, n_x, 2), np.float32)
 
     stream = hasattr(out, "write")
     if out is None:
         out = np.empty((z, hc, wc), dtype=dtype)
     for z0 in range(0, z, chunk):
         z1 = min(z0 + chunk, z)
-        ks = torch.arange(z0, z1, device=dev, dtype=torch.float32)
-        alpha = 1.0 - ks / (z - 1) if z > 1 else torch.ones_like(ks)
-        # disp[n, M, 2]; src = inv_pose(out - disp)
-        disp = (
-            alpha[:, None, None] * b_t[None] + (1.0 - alpha)[:, None, None] * t_t[None]
-        )
-        src = (out_t[None] - disp) @ rt + tt  # [n, M, 2] input (x, y)
+        fields = [slice_inverse(k) for k in range(z0, z1)]
+        if all(f is None for f in fields):
+            src = (out_t @ rt + tt).expand(z1 - z0, -1, -1)  # [n, M, 2]
+        else:
+            nodes = np.stack([zero if f is None else np.asarray(f, np.float32) for f in fields])
+            e = torch.as_tensor(nodes, device=dev).permute(0, 3, 1, 2)  # [n, 2, n_y, n_x]
+            if (n_y, n_x) != (hc, wc):
+                e = F.interpolate(e, size=(hc, wc), mode="bilinear", align_corners=True)
+            disp = e.permute(0, 2, 3, 1).reshape(z1 - z0, hc * wc, 2)
+            src = (out_t[None] - disp) @ rt + tt  # [n, M, 2] input (x, y)
+            del e, disp
         gx = 2.0 * src[..., 0] / max(w_in - 1, 1) - 1.0
         gy = 2.0 * src[..., 1] / max(h_in - 1, 1) - 1.0
-        grid = torch.stack([gx, gy], dim=-1).reshape(z1 - z0, hc, wc, 2)
+        grid_xy = torch.stack([gx, gy], dim=-1).reshape(z1 - z0, hc, wc, 2)
         vin = torch.as_tensor(
             np.asarray(volume[z0:z1], np.float32), device=dev
         ).unsqueeze(
             1
         )  # [n,1,Hin,Win]
         sampled = F.grid_sample(
-            vin, grid, mode="bilinear", padding_mode="zeros", align_corners=True
+            vin, grid_xy, mode="bilinear", padding_mode="zeros", align_corners=True
         )
         chunk_out = sampled.squeeze(1).clamp(0.0, vmax)
         chunk_arr = chunk_out.to("cpu").numpy().astype(dtype)
@@ -213,5 +220,5 @@ def warp_volume_torch(
             out.write(np.ascontiguousarray(chunk_arr).tobytes())
         else:
             out[z0:z1] = chunk_arr
-        del disp, src, gx, gy, grid, vin, sampled, chunk_out, chunk_arr
+        del src, gx, gy, grid_xy, vin, sampled, chunk_out, chunk_arr
     return out

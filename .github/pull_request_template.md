@@ -5,5 +5,5 @@
 
 ## Checks
 - [ ] `uv run pytest` passes
-- [ ] CHANGELOG.md updated under Unreleased (if user-visible)
+- [ ] CHANGELOG.md entry in the Unreleased block (if user-visible)
 - [ ] Scores quoted with their data kind (simulated / real)

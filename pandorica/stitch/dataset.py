@@ -19,7 +19,7 @@ multi-GB volumes lazy.
 import re
 from dataclasses import dataclass, field
 from os import listdir
-from os.path import basename, commonprefix, isdir, isfile, join, splitext
+from os.path import basename, isdir, isfile, join, splitext
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -69,6 +69,18 @@ def _stem(path: Optional[str], index: int) -> str:
     return stem
 
 
+def _common_prefix(strings: List[str]) -> str:
+    """Longest common leading text of ``strings``, character by character (what
+    ``os.path.commonprefix`` did; it is deprecated from Python 3.15)."""
+    if not strings:
+        return ""
+    lo, hi = min(strings), max(strings)
+    n = 0
+    while n < min(len(lo), len(hi)) and lo[n] == hi[n]:
+        n += 1
+    return lo[:n]
+
+
 def _derive_names(stems: List[str]) -> List[str]:
     """
     Compact, **unique** per-section labels from their filename stems.
@@ -83,8 +95,8 @@ def _derive_names(stems: List[str]) -> List[str]:
     if stems and all(secs):
         names = [m.group() for m in secs]
     elif len(stems) > 1:
-        pre = commonprefix(stems)
-        suf = commonprefix([s[::-1] for s in stems])[::-1]
+        pre = _common_prefix(stems)
+        suf = _common_prefix([s[::-1] for s in stems])[::-1]
         names = []
         for s in stems:
             end = len(s) - len(suf)
@@ -114,6 +126,9 @@ class Section:
     coord_path: Optional[str]
     coords: np.ndarray  # [N, 4] [id, x, y, z] in physical units (Å), or empty
     pixel_size: float = 1.0  # reliable only after the volume header is read
+    # (x, y, z) Å position of the volume's voxel (0, 0, 0) in the graph's frame (the
+    # BoundingBox origin); set when the volume is read.
+    origin: np.ndarray = field(default_factory=lambda: np.zeros(3), repr=False)
     _volume: Optional[np.ndarray] = field(default=None, repr=False)
 
     @property
@@ -130,7 +145,7 @@ class Section:
         ``downscale`` decimates all three axes by that integer step (cheap, lossy)
         — use it to preview/export a multi-GB stack quickly. The true pixel size is
         read from the image header here and written back to :attr:`pixel_size`
-        (scaled by ``downscale``).
+        (scaled by ``downscale``), and the BoundingBox origin to :attr:`origin`.
         """
         if self.image_path is None:
             raise ValueError(f"section {self.name!r} has no image volume")
@@ -139,8 +154,9 @@ class Section:
 
         from pandorica.io.amira import read_amira_volume
 
-        vol, px, _physical_size, _transformation = read_amira_volume(self.image_path)
+        vol, px, _physical_size, origin = read_amira_volume(self.image_path)
         vol = np.asarray(vol)
+        self.origin = np.asarray(origin, dtype=float)
         if downscale > 1:
             vol = vol[::downscale, ::downscale, ::downscale]
         if px:

@@ -80,6 +80,29 @@ def test_ransac_affine_rejects_outliers():
     assert not inl[out].any()              # and excludes every planted outlier
 
 
+def test_ransac_affine_is_seed_stable_at_a_low_inlier_share():
+    # Real EM faces (Monopoles, 1.6.1): only 11-14 % of the affine stage's block matches
+    # are right, the rest are ~200 px off, and their confidences barely differ. A random
+    # 3-pair sample is then all-inlier ~0.2 % of the time, so 300 fixed tries often found
+    # none: the fitted stretch ran 0.85..1.15 with the seed, and a one-voxel shift of the
+    # input moved the coarse pose by up to 7,500 Å. The fit must find the planted affine
+    # whatever the seed.
+    rng = np.random.default_rng(11)
+    n = 220
+    A = np.array([[0.97, 0.0], [0.0, 1.03]])
+    src = rng.uniform(-700.0, 700.0, (n, 2))
+    dst = src @ A.T + rng.normal(0.0, 4.0, (n, 2))
+    out = np.ones(n, bool)
+    out[rng.choice(n, size=26, replace=False)] = False  # 12 % inliers
+    dst[out] = src[out] + rng.uniform(-250.0, 250.0, (out.sum(), 2))
+    conf = rng.uniform(4.0, 5.0, n)
+    for seed in range(10):
+        A_hat, _, inl, _ = ip._ransac_affine(src, dst, conf, tol=32.0, seed=seed)
+        sv = np.sort(np.linalg.svd(A_hat, compute_uv=False))
+        assert np.allclose(sv, [0.97, 1.03], atol=0.01), (seed, sv)
+        assert inl[~out].sum() >= 24, seed
+
+
 # --------------------------------------------------------------------------- #
 # _clamp_affine: physical guard on the committed residual-affine
 # --------------------------------------------------------------------------- #

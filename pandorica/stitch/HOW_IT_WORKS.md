@@ -296,6 +296,11 @@ swirl. If a bend breaks either rule we smooth it more and re-fit; if nothing
 makes it safe, the bend is **rejected** and that spot just keeps the coarse
 alignment — a bad warp is never applied.
 
+The rules are checked on a grid over the whole joint *and* between every two
+neighbouring pins. The second check matters: two pins close together that pull
+in different directions can fold the sheet in the small gap between them, too
+small for the grid to see.
+
 **Fill the gaps with image features.** Microtubules do not cover the whole
 slice — the corners are often empty, and that is exactly where features like
 mitochondria or dark vesicles were seen to *jump* between sections. So in the
@@ -355,9 +360,9 @@ any bending could hide a wrong rotation.)
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.6.1 finds **97%** of the curated joins, and **99%**
-of its joins are curated ones, leaving out 126 joins to pieces the curator
-deleted. Wrong-partner joins fell from 82 (version 1.5.0) to 6. One curated
+43 disputed cases), version 1.7.0 finds **98%** of the curated joins, and **99%**
+of its joins are curated ones, leaving out 124 joins to pieces the curator
+deleted. Wrong-partner joins fell from 82 (version 1.5.0) to 1. One curated
 stack is still a small test: the numbers say the method works on this kind of
 data, not that every stack will look the same.
 
@@ -407,6 +412,14 @@ by linear interpolation:
 
 Default is 8 px — the error you get back is sub-pixel, invisible at typical EM
 contrast. Set `warp_coarse_px=0` for the full per-pixel evaluation.
+
+The same grid also answers the question the right way round. The bend moves a
+microtubule point `x` to `x + D(x)`, but to fill an output pixel `y` the volume
+needs the point that *lands* on `y`. The export solves that exactly at
+every grid point and every slice (a few rounds of "step back by the bend at the
+point you would come from"), instead of the old shortcut `y − D(y)`. The shortcut
+put the image up to ~10 px away from its microtubule where the bend changes fast
+(FemalePN); the exact answer keeps them within half a pixel.
 
 ### 2. Auto GPU chunk size — `gpu_chunk`
 

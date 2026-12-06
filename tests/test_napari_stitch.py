@@ -285,15 +285,27 @@ def test_export_warp_changes_volume(tmp_path, monkeypatch):
     assert rigid != warped  # the TPS warp visibly changes the output
 
 
+def _const_inverse(hc, wc, z, bottom_xy, top_xy=None, coarse_px=8):
+    """Canvas grid + slice inverse of constant face shifts (a constant is its own
+    inverse displacement, so the expected output positions are exact)."""
+    grid = st._CanvasGrid((hc, wc), coarse_px)
+    yy, xx = np.meshgrid(np.arange(hc), np.arange(wc), indexing="ij")
+    out_pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
+
+    def const(xy):
+        return np.broadcast_to(np.asarray(xy, float), (*grid.shape, 2)).copy()
+
+    b = const(bottom_xy)
+    t = None if top_xy is None else const(top_xy)
+    return grid, out_pts, st._SliceInverse(grid, b, t, z)
+
+
 def test_zblend_slice_endpoints():
     # bright pixel at (y=10, x=10); bottom slice shifts +3 in x, top slice no shift
     vol = np.zeros((3, 20, 20), np.uint8)
     vol[:, 10, 10] = 255
-    yy, xx = np.meshgrid(np.arange(20), np.arange(20), indexing="ij")
-    out_pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
-    b_grid = np.tile([3.0, 0.0], (out_pts.shape[0], 1))  # +3 x at bottom (k=0)
-    t_grid = np.zeros_like(out_pts)  # none at top
-    out = st._warp_volume_zblend(vol, dict(IDENTITY), (20, 20), out_pts, b_grid, t_grid)
+    grid, out_pts, inverse = _const_inverse(20, 20, 3, [3.0, 0.0])  # +3 x at bottom only
+    out = st._warp_volume_zblend(vol, dict(IDENTITY), out_pts, grid, inverse)
     # bottom slice: pixel moved to x=13; top slice: stays at x=10
     assert np.unravel_index(out[0].argmax(), out[0].shape) == (10, 13)
     assert np.unravel_index(out[-1].argmax(), out[-1].shape) == (10, 10)
@@ -371,14 +383,12 @@ def test_gpu_warp_matches_cpu_zblend():
     rng = np.random.default_rng(0)
     vol = (rng.random((3, 40, 50)) * 255).astype(np.uint8)
     hc, wc = 40, 50
-    yy, xx = np.meshgrid(np.arange(hc), np.arange(wc), indexing="ij")
-    out_pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
-    b = np.tile([2.0, -1.0], (out_pts.shape[0], 1))  # low-Z shift
-    t = np.zeros_like(out_pts)  # high-Z none
+    grid, out_pts, inverse = _const_inverse(hc, wc, 3, [2.0, -1.0])  # low-Z shift only
     inv = dict(IDENTITY)
-    cpu = st._warp_volume_zblend(vol, inv, (hc, wc), out_pts, b, t)
+    cpu = st._warp_volume_zblend(vol, inv, out_pts, grid, inverse)
+    _, _, inverse = _const_inverse(hc, wc, 3, [2.0, -1.0])
     gpu = accel.warp_volume_torch(
-        vol, inv, (hc, wc), out_pts, b, t, device="cpu", chunk=2
+        vol, inv, out_pts, grid, inverse, device="cpu", chunk=2
     )
     assert cpu.shape == gpu.shape
     assert np.mean(np.abs(cpu.astype(int) - gpu.astype(int))) < 2.0
@@ -390,17 +400,14 @@ def test_gpu_warp_matches_cpu_zblend_anisotropic():
     rng = np.random.default_rng(1)
     vol = (rng.random((3, 40, 50)) * 255).astype(np.uint8)
     hc, wc = 40, 50
-    yy, xx = np.meshgrid(np.arange(hc), np.arange(wc), indexing="ij")
-    out_pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
-    b = np.tile([2.0, -1.0], (out_pts.shape[0], 1))
-    t = np.zeros_like(out_pts)
+    grid, out_pts, inverse = _const_inverse(hc, wc, 3, [2.0, -1.0])
     # Mild aniso + shear about the image centre so most samples stay in-bounds.
     L = np.array([[1.08, 0.06], [-0.04, 0.93]])
     c = np.array([wc / 2.0, hc / 2.0])
     inv = pose_from_matrix(L, c - L @ c)
-    cpu = st._warp_volume_zblend(vol, inv, (hc, wc), out_pts, b, t)
+    cpu = st._warp_volume_zblend(vol, inv, out_pts, grid, inverse)
     gpu = accel.warp_volume_torch(
-        vol, inv, (hc, wc), out_pts, b, t, device="cpu", chunk=2
+        vol, inv, out_pts, grid, inverse, device="cpu", chunk=2
     )
     assert cpu.shape == gpu.shape
     # Looser than the near-identity case: the aniso warp pushes more samples to the
@@ -412,7 +419,7 @@ def test_gpu_warp_matches_cpu_zblend_anisotropic():
     # the warp — proving the anisotropy/shear is really being applied, not ignored.
     iso = {k: v for k, v in inv.items() if not k.startswith("L")}
     gpu_iso = accel.warp_volume_torch(
-        vol, iso, (hc, wc), out_pts, b, t, device="cpu", chunk=2
+        vol, iso, out_pts, grid, inverse, device="cpu", chunk=2
     )
     assert np.mean(np.abs(gpu.astype(int) - gpu_iso.astype(int))) > 1.0
 

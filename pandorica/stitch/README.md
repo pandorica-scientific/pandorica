@@ -115,7 +115,9 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
 5. **Guarded non-rigid warp.** A regularised **thin-plate-spline** displacement
    field is fit from the correspondences and **guarded by a diffeomorphism
    invariant** (`transform/warp.py`, `transform/diagnostics.py`): the field is
-   sampled on a grid and accepted only if **det J ≥ ε AND |curl u| ≤ Ω**, both in
+   sampled on a 48 × 48 grid and at every correspondence, edge midpoint and
+   triangle centre of the correspondences' Delaunay mesh (a spline can twist
+   between two close correspondences inside one grid cell), and accepted only if **det J ≥ ε AND |curl u| ≤ Ω**, both in
    ρ units. If it violates the invariant, smoothing is escalated and re-fit; if
    no allowed smoothing yields a safe field, the warp is **rejected** — an unsafe
    field is never applied. The curl bound matters as much as det J: a swirl can
@@ -172,7 +174,7 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
 
    | kwarg | default | what it does |
    |---|---|---|
-   | `warp_coarse_px` | `8` | TPS displacement is sampled on an `(Hc/N) × (Wc/N)` coarse grid and bilinearly upsampled to canvas pixels (`_displacement_grid_coarse`). The guarded TPS is smooth by construction, so sub-pixel error scales ~ `coarse_px² · field_curvature`. Set to `0` for full per-pixel RBF eval. ~21× faster on a full-res canvas. Applies to both the Z-blend and uniform-warp branches. |
+   | `warp_coarse_px` | `8` | TPS displacement is sampled on an `(Hc/N) × (Wc/N)` coarse grid and bilinearly upsampled to canvas pixels (`_CanvasGrid`); the exact inverse of each slice's warp is solved on the same grid (`_SliceInverse`). The guarded TPS is smooth by construction, so sub-pixel error scales ~ `coarse_px² · field_curvature`. Set to `0` for full per-pixel RBF eval. ~21× faster on a full-res canvas. Applies to both the Z-blend and uniform-warp branches. |
    | `gpu_chunk` | `None` → auto | Z-slices per `grid_sample` call in `accel.warp_volume_torch`. `None` budgets ~50 % of free CUDA memory (`accel.auto_gpu_chunk`); MPS has no free-memory API so it falls back to 4. Hard-coded `4` left ~10× throughput on the table on 24 GB+ cards. |
    | `trim_to_mts` (+ `mt_pad_frac`) | `False` (5 %) | Sizes the canvas to the MT-bbox + padding (`_mt_bbox`) instead of every section's corners. Drops empty-corner pixels — warp + disk-write scale with output area. Opt-in: a no-MT or sparse-MT section's volume would lose pixels otherwise. Falls back to corner-bbox when no section has MTs. |
 
@@ -236,11 +238,12 @@ A few further behaviours are specific to the image-coarse path:
   that has no reliable in-plane direction to judge it by).
 
 **Measured accuracy.** On a curated five-section stack (an Amira Serial Section
-Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path reaches recall
-0.970, precision 0.894 and F1 0.930 (1.6.0: 0.958 / 0.900 / 0.928, which cut 26
-decided joins at export; 1.5.0: 0.749 / 0.829 / 0.787); wrong-partner joins fall from
-82 to 6, and 126 of the 141 joins outside the curation go to pieces the curator
-deleted. The graph-only path reaches F1 0.936 (1.5.0 matcher: 0.574).
+Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path in 1.7.0 reaches
+recall 0.976, precision 0.900 and F1 0.937 (1.6.1: 0.970 / 0.894 / 0.930; 1.6.0:
+0.958 / 0.900 / 0.928, which cut 26 decided joins at export; 1.5.0: 0.749 / 0.829 /
+0.787); wrong-partner joins fall from 82 (1.5.0) to 1, and 124 of the 133 joins outside
+the curation go to pieces the curator deleted. The graph-only path reached F1 0.936 on
+1.6.1 (1.5.0 matcher: 0.574); it has not been measured again on 1.7.0.
 Learned along/across slack ratios on that stack: 1.2–2.7.
 
 **Inspecting a run.** `run_stitch(..., save_inspect=True)` (CLI `--save-inspect`) writes

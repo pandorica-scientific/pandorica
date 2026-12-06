@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 name = "pandorica"
 description = "Analytical tools for electron microscopy: serial-section tomogram stitching and a napari validator."
 readme = "README.md"
-requires-python = ">=3.10,!=3.12"
+requires-python = ">=3.11.5"
 license = { file = "LICENSE" }
 authors = [{ name = "Robert Kiewisz", email = "robert.kiewisz@gmail.com" }]
 keywords = ["cryo-em", "tomography", "stitching", "microtubules", "napari"]
@@ -23,9 +23,10 @@ classifiers = [
     "Environment :: Console",
     "Environment :: GPU :: NVIDIA CUDA :: 11",
     "Natural Language :: English",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
 ]
 dynamic = ["version"]
 dependencies = [

@@ -11,8 +11,11 @@ It replaces Amira's rigid-MLS — the whirlpool source — with a regularised TP
 that is *guarded* by the field diagnostics.
 
 A TPS/RBF displacement field is fit from matched correspondences (mov -> ref).
-The field is then sampled on a grid and checked against the diffeomorphism
-invariant: **det J ≥ ε AND |curl u| ≤ Ω_max**, in units of ρ. If it
+The field is then checked against the diffeomorphism invariant: **det J ≥ ε AND
+|curl u| ≤ Ω_max**, in units of ρ, on a grid over the data and, because a spline
+can twist between two close correspondences far inside one grid cell, also at
+every correspondence, every edge midpoint and every triangle centre of their
+Delaunay mesh. If it
 violates the invariant, the smoothing is escalated and the field re-fit; if no
 smoothing in the allowed ladder yields a safe field, the warp is **rejected**
 (``accepted=False``) — an unsafe warp is never applied.
@@ -26,7 +29,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 from scipy.interpolate import RBFInterpolator
-from scipy.spatial import cKDTree
+from scipy.spatial import Delaunay, QhullError, cKDTree
 
 from pandorica.stitch.transform.diagnostics import FieldCertificate
 
@@ -95,6 +98,35 @@ def _identity_warp() -> GuardedWarp:
         _center=np.zeros(2),
         _scale=1.0,
     )
+
+
+def _mesh_check_points(pts: np.ndarray) -> np.ndarray:
+    """
+    Where a thin-plate spline can fold between its data: the points themselves, the
+    midpoints of their Delaunay edges and the centroids of the triangles. Two close
+    correspondences that ask for very different displacements twist the spline in
+    between them, at a scale the certificate grid (~1–2 ρ per cell on a full
+    section) cannot resolve; the mesh puts a check point there.
+    """
+    if len(pts) < 3:
+        return pts
+    try:
+        tri = Delaunay(pts)
+    except (QhullError, ValueError):  # collinear or duplicated points
+        return pts
+    s = tri.simplices
+    edges = np.unique(np.sort(np.vstack([s[:, [0, 1]], s[:, [1, 2]], s[:, [0, 2]]]), 1), axis=0)
+    return np.vstack([pts, pts[edges].mean(1), pts[s].mean(1)])
+
+
+def _det_j_and_curl_at(rbf, pts: np.ndarray, h: float = 0.02):
+    """det J and curl of the field ``rbf`` at scattered points (central differences, step h ρ)."""
+    off = np.array([[h, 0.0], [-h, 0.0], [0.0, h], [0.0, -h]])
+    u = rbf((pts[:, None, :] + off[None]).reshape(-1, 2)).reshape(len(pts), 4, 2)
+    du_dx = (u[:, 0] - u[:, 1]) / (2.0 * h)
+    du_dy = (u[:, 2] - u[:, 3]) / (2.0 * h)
+    det_j = (1.0 + du_dx[:, 0]) * (1.0 + du_dy[:, 1]) - du_dy[:, 0] * du_dx[:, 1]
+    return det_j, du_dx[:, 1] - du_dy[:, 0]
 
 
 def _tangent_augment(srcn, dstn, src_tan, dst_tan, weight, step, min_xy):
@@ -204,6 +236,7 @@ def fit_guarded_warp(
     dx, dy = x[1] - x[0], y[1] - y[0]
     X, Y = np.meshgrid(x, y)
     grid_pts = np.column_stack([X.ravel(), Y.ravel()])
+    mesh_pts = _mesh_check_points(fit_srcn)
 
     last: Optional[GuardedWarp] = None
     for s in smoothings:
@@ -217,6 +250,12 @@ def fit_guarded_warp(
             continue
         U = rbf(grid_pts).reshape(grid_n, grid_n, 2)
         cert = FieldCertificate.from_field(U, dx, dy, eps=eps, omega_max=omega_max)
+        det_m, curl_m = _det_j_and_curl_at(rbf, mesh_pts)
+        mdj = min(cert.min_det_j, float(det_m.min()))
+        vmax = max(cert.max_abs_vorticity, float(np.abs(curl_m).max()))
+        cert = FieldCertificate(
+            mdj, vmax, cert.ow_min, eps, omega_max, (mdj >= eps) and (vmax <= omega_max)
+        )
         last = GuardedWarp(
             certificate=cert,
             smoothing=float(s),

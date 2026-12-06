@@ -1,616 +1,297 @@
 # Changelog
 
-All notable changes to pandorica are documented here.
-
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and the project adheres to [Semantic Versioning](https://semver.org/).
-
-## [Unreleased]
-
-## [1.6.1] — 2026-12-05
-
-The export no longer cuts decided microtubule joins. Every join the join decision makes is now one
-continuous filament in the output graph.
-
-| curated stack, image-coarse path | recall | precision | F1 | wrong-partner joins |
-|---|---|---|---|---|
-| 1.6.0 | 0.958 | 0.900 | 0.928 | 6 |
-| 1.6.1 | 0.970 | 0.894 | 0.930 | 6 |
-
-Precision dips because 11 restored joins go to pieces the curator deleted; without those joins it stays
-0.987.
-
-### Removed
-
-- **The export joint split (`split_chains_at_joints`, the `chain_split_max_angle_deg` setting of
-  `export_stitched`) and the `WasSplit` edge field it wrote.** It cut a decided join when the XY chords
-  of the two section pieces pointed more than 45° apart. A steep microtubule moves only a few
-  nanometres sideways within a section, so that chord is mostly tracing noise. On four stacks it cut
-  266 decided joins (curated stack 26, MaleMeiosis 33, FemalePN 44, Monopoles 163). On the curated
-  stack 15 were curated joins, 11 went to pieces the curator deleted and none was wrong; the cuts on
-  the other three stacks were judged good on review. The join decision already rejects pairs whose 3D
-  travel directions differ by more than 60°. The napari inspector still reads `WasSplit` from older
-  files.
-
-## [1.6.0] — 2026-12-05
-
-Microtubule joins are now decided by a fitted model instead of a forced one-to-one pairing, and boundary
-ends are read along each microtubule's path. First release measured against a curated ground truth: a
-5-section Amira Serial Section Aligner stitch (1,226 joins after expert review of 43 disputed cases).
-
-| curated stack, image-coarse path | recall | precision | F1 | wrong-partner joins |
-|---|---|---|---|---|
-| 1.5.0 | 0.749 | 0.829 | 0.787 | 82 |
-| 1.6.0 | 0.958 | 0.900 | 0.928 | 6 |
-
-Precision counts joins to pieces the curator deleted as wrong (115 in 1.6.0); without them it is 0.987
-(1.5.0: 0.913). The graph-only path rises from F1 0.574 to 0.936 on the same stack.
-
-### Added
-
-- **Join decision (`matching.matcher.decide_joins`).** For every candidate pair of boundary ends (within
-  250 nm in-plane and 60° in 3D) a two-component mixture, fitted per interface by soft
-  expectation-maximisation, weighs *same microtubule* against *unrelated end nearby*: a Student-t offset
-  whose spread grows with the tips' distance from the face, with more slack along the microtubule than
-  sideways (the ratio is learned per interface); each offset measured against the neighbours' shared shift;
-  the 3D angle between the two travel directions; a continuation prior per face-distance bin (Beta prior);
-  and the local density of candidates. Pairs are kept by a maximum-weight assignment on the positive log
-  likelihood ratios, so an end may stay unmatched.
-- **Two stages per interface** (`pipeline.core._find_joins`): stage 1 searches the warp exactly as before
-  (search matcher + guarded-warp bootstrap); stage 2 decides the joins in the best frame found, re-warps once
-  on them and decides again. The same decision now runs on the graph-only path.
-
-### Changed
-
-- **Boundary ends are read along the path** (`matching.mt_endpoints.face_endpoints`). The old extraction
-  sorted a microtubule's points by Z, so a wavy or flat microtubule could report an interior point as its
-  end. The tip is now the path end nearer the face; the direction is the chord over 15–115 nm of path
-  behind the tip, skipping the last 15 nm that manual tracing often bends. Each end carries `zgap`, its
-  distance from the face.
-- **Boundary zone: within 100 nm of the face** (`face_zone_A=1000`, Å) instead of the outer 15% of each
-  section's Z range (about 30 nm). Ends deeper in the zone rarely continue; the continuation prior learns
-  how rarely. Microtubule-geometry lengths are now physical constants in Å; sampling-dependent gates stay in
-  ρ. Graph coordinates must be in Å, as the search matcher's distance clamp already assumed.
-- The QC match fraction and the chainable verdict now describe the decided joins. The rotation
-  rescue, the scale gate and the rescue's stretch recovery still read the search matcher, on which
-  their thresholds were tuned: the first pass (`match_fraction_single`) and the best bootstrap pass
-  (new `match_fraction_search` in the confidence record).
-- Project standard v1 (Pandorica Scientific): every file header names PANDORICA and the SPDX licence; all URLs point
-  to `github.com/pandorica-scientific/pandorica` (README citation, pyproject, LICENSE notice, CLI banner);
-  `CITATION.cff` added and kept in step with `_version.py` by `scripts/sync_version.py`; this file renamed from
-  `HISTORY.md`.
-- Tests read the private dataset path from `PANDORICA_TEST_DATA` (`TARDIS_TEST_DATA` still works); the personal
-  default path was removed, so data tests skip unless the variable is set.
-- CI runs the test suite on every push and pull request; Dependabot groups minor and patch updates monthly.
-- Synthetic pipeline tests use 3,000 Å thick sections, so the face zone behaves as on real data.
-
-### Removed
-
-- `transform.scale.boundary_landmarks`, `geometry.face_endpoints`, `core._face`, and the
-  `z_band_fraction` keyword of `stitch_sections`, `register_section_stack`, `register_warps_to_coarse`,
-  `rescue_coarse_poses`, `gate_coarse_scale`, `hybrid_coarse` and `write_inspection_bundle`. Use
-  `matching.mt_endpoints.face_endpoints(coords, "top" | "bottom", zone_A)` and `face_zone_A`. The new
-  function uses the intuitive face labels (`"top"` = high Z); the old one had them reversed.
-
-### Fixed
-
-- The moving section's end directions were rotated twice before the warp's tangent term and the QC
-  tangent check (image-coarse path), and before the tangent term and the seed score of the
-  graph-only path; the error equalled the relative rotation. A pose with a stretch also left the
-  directions longer or shorter than unit length; they now follow the pose's linear part and are
-  renormalised.
-- Dataset loading skips hidden files, above all the macOS `._<name>` companions written on exFAT, FAT and
-  network drives, which were paired as a section's graph and loaded as zero microtubules.
-
-## [1.5.0] — 2026-06-09
-
-Cleanup, performance, documentation, and CLI-logging pass on top of the 1.4.0 alignment
-work — the stitched output is numerically identical; the terminal logging is cleaner.
-
-### Added
-
-- **`--dev` flag for clean CLI logging.** The default terminal output is now a legible,
-  stage-by-stage summary (coarse pose per interface, one status line per joint, a friendly
-  total); `--dev` restores the full dense detail (per-interface internals, the QC table,
-  per-section pose matrices, the timing breakdown). `stitch_log.txt` always keeps the full
-  detail regardless of the flag; the banner + reproducible Settings block are unchanged.
-
-### Changed
-
-- **Faster warp phase on stacks that trip the rescue / scale-gate.** When an interface
-  was rescued or scale-gated, the fine-warp stage re-ran `register_warps_to_coarse` over
-  **every** interface — but only the corrected ones change (an interface's relative pose,
-  hence its warp residual, is invariant to the upstream correction). It now re-warps
-  **only the changed interfaces** and reuses the rest from the first pass. Separately,
-  `gate_coarse_scale` recomputed each interface's full-pose match the first pass already
-  had; it now reuses it (`full_match_fractions`), recomputing only a rescued interface's.
-  On a real 11-section stack (Mac/MPS) the warp phase dropped **463.6 s → 332.0 s
-  (−28 %)** — the second pass touched 2 interfaces instead of 10 — with bit-identical
-  warps (new slice==full-pass and reuse==recompute tests assert it).
-
-### Removed
-
-- **Research scaffolding stripped from production comments.** Removed pointers to `tmp/`
-  probe scripts, `DISCOVERIES.md`, and "reverted mistake" lab-notes from `image_pose.py`,
-  `contour_rotation.py`, and `core.py` (the design rationale they annotated is kept), plus
-  one unused import.
-
-### Documentation
-
-- Reframed the main README, `stitch/README.md`, and `HOW_IT_WORKS.md` around the current
-  **image-driven coarse→fine** default (the image fixes the global pose including the
-  anisotropic stretch; MTs drive only the fine warp) instead of the old "MT-driven with
-  image fallback" framing. Documented the MT rotation **rescue** + anisotropy recovery,
-  the **chain/warp decouple**, the tangent-continuity term, the near-vertical jog cut, and
-  the napari **Warp / Match Inspector** + `--save-inspect` bundle.
-
-## [1.4.0] — 2026-06-07
-
-### Added
-
-- **The MT rescue now recovers a failed interface's *anisotropy*, not just its rotation.**
-  The image coarse fits each interface's anisotropic stretch (`aniso=(sx,sy)`) and that stretch
-  is applied to both the volume and the microtubules — *except* on an interface whose image
-  coarse fails catastrophically (no nuclear contour / near-circular symmetry → a grossly wrong
-  rotation, e.g. −140°). The MT rotation-rescue corrected the rotation there but left the
-  interface isotropic, so its real ~10–14 % stretch was applied **nowhere**: the sections did
-  not line up (a visible gap), and the residual warp had to absorb the whole stretch, tripping
-  the vorticity guard and being rejected. The rescue now, after locking the rotation, fits an
-  anisotropic affine to the **dense bootstrapped** MT correspondences (the stretch lives in the
-  peripheral MTs, which only match once the warp bootstrap pulls them in) and adopts it only
-  when the residual stretch is genuine (> 5 %) **and** it improves the match — the symmetric
-  inverse of the scale-gate, which *drops* a bad image scale. On a dense stack the worst
-  interface recovered `aniso=(1.01, 0.95)`, its match rose 37 % → 83 %, and its residual warp
-  dropped under the guard so it now **passes** (rejected → accepted), closing ~72 % of the
-  boundary gap. The gate stays clean — a healthy interface's residual stretch is ~1 % (the image
-  already applied its aniso), well under the gate, so the recovery never fires there.
-
-- **A gentle, guarded tangent-continuity term in the fine warp (`--warp-tangent-weight`).**
-  The fine warp aligned matched microtubule-stub *positions* but not their *directions*, so a
-  matched pair could be positionally aligned yet still kink ("stair") at the seam. The warp now
-  optionally adds tangent-step correspondences that pull each matched **shallow**-MT stub's
-  in-plane tangent partway toward continuing smoothly across the seam. It is soft (default weight
-  `0.4`) and stays subordinate to the vorticity/detJ guard, so it never forces a whirlpool — and
-  it never fully erases a kink, so a *wrongly* matched pair keeps a residual stair rather than
-  being smoothed into a convincing fake. Only pairs with a reliable in-plane tangent participate
-  (`|tan_xy| > 0.2`); near-vertical stubs — which have no usable in-plane direction and no
-  in-plane stair to begin with — are left alone. It reduces the per-joint tangent discontinuity
-  where there is a systematic small kink (one interface: mean 10.6° → 4.4°), never newly rejects
-  a warp, and is off at `0`.
-
-- **Near-vertical wrong matches the chain split can't judge are now cut as local outliers
-  (`--cut-vertical-jog-rho`).** The chain split severs a joint when the two microtubule halves
-  point different ways — but a near-vertical stub has no reliable in-plane direction, so split is
-  blind to it, and a wrong such match (two different MTs joined by a lateral jog) survived. The
-  fine-warp stage now drops, before chaining, any near-vertical matched pair (in-plane tangent
-  magnitude below `0.2` on either side) whose coarse displacement **disagrees with its local
-  neighbourhood** by more than a threshold (default `2ρ`; `0` disables). The local-consensus
-  test matters: a wrong match is a *local outlier*, whereas a true pair sitting in a deformed
-  region also has a large *absolute* jog (and the warp bootstrap recovers it) — so cutting on
-  absolute jog also removes good pairs, while the deviation from the smooth local field is
-  specific to a bad match. It fires only a handful of times per interface (≈15 across a 10-section
-  dense stack) — a small correctness win that removes the split-blind stairs without touching the
-  well-matched bulk.
-
-## [1.3.0] — 2026-06-07
-
-### Fixed
-
-- **Microtubules now chain across an interface whose fine warp is rejected, as long
-  as the matches themselves are trustworthy.** Chaining was gated on the full
-  per-interface QC, which folds in the warp's diffeomorphism certificate. But that
-  certificate answers whether the fine warp is safe to apply to the *volume pixels* —
-  a different question from whether the *correspondences* are good enough to connect
-  microtubules. On a genuinely harder serial-section join (low overlap, shallow MTs,
-  a real non-rigid shear), the matches can be perfectly coherent (74 % matched, shift
-  incoherence well inside the gate) while the residual warp carries a *distributed*
-  twist whose vorticity exceeds the bound — so the warp is rejected, the interface is
-  rejected, `chain_filaments` skips it wholesale, and *every* microtubule across that
-  joint is dropped. The section showed zero connections despite healthy matches.
-  A new `InterfaceQC.chainable` flag now carries the match-quality verdict (match
-  fraction + shift coherence) independently of the warp certificate; chaining keys off
-  `chainable` while the certificate still gates the pixel warp (the volume already
-  falls back to the rigid coarse where a warp is rejected). The existing orient→split
-  pass still cuts any individual joints whose two halves do not continue, so a
-  coherent-but-bent interface connects the microtubules it can and drops only the few
-  that genuinely do not line up. On a dense stack the worst interface went from **0 to
-  759** connected cross-section filaments (70 of 829 chained pairs cut by the geometric
-  split), with every healthy interface byte-identical. The per-interface report now
-  shows a `chained=` column and flags "warp flagged but MTs chained" so a rejected warp
-  that still connects is explicit. Note: an interface cleaned this way still has the
-  genuine deformation it could not warp away — a *quality* concern (the volume falls
-  back to coarse there), no longer a *connectivity* one.
-
-### Added
-
-- **A napari "Warp / Match Inspector" widget, fed by a new `--save-inspect` CLI flag.**
-  Diagnosing why one interface mis-aligns previously meant re-running the whole stitch.
-  `pandorica stitch --save-inspect` now writes a compact `stitch_inspect.npz` alongside
-  the outputs: for every interface it stores the matched endpoint pairs, the warp
-  displacement field sampled on a grid, its `|curl|`, and the QC verdict — all in the
-  graph-output frame (via the same framed-warp transform the export uses, so the bundle
-  overlays the written spatial graph). The new dock widget loads that bundle and, per
-  interface, overlays the match residual lines (coloured green→red by residual length),
-  the warp displacement quiver, and the `|curl|` heatmap, so you can see exactly which
-  matches or warp regions misbehave — and inspect a 15-minute stitch in seconds without
-  recomputing it.
-
-## [1.2.2] — 2026-06-06
-
-### Fixed
-
-- **An overfit image-coarse scale no longer warps a section's volume corner.** The
-  image coarse fits a per-interface anisotropic stretch, and a mild one is correct —
-  it is the knife/beam compression, and applying it makes the microtubules match
-  *better*. But the affine refine only gated the stretch's *anisotropy ratio*, never
-  its absolute *area*, so on an occasional interface it committed a non-physical
-  both-axes inflation (a real case: a 12 %-area stretch two adjacent serial sections
-  cannot show). That stretch leaves the section centre roughly right but throws the
-  far corner by thousands of Å — the "top corner doesn't line up" artifact — and the
-  guarded residual warp cannot undo a global area change. Two complementary guards now
-  catch it: (1) `image_only_poses` clamps each committed residual-affine's singular
-  values and determinant into a physical band (keeping its orientation), reining a
-  gross overfit even with no microtubules to consult; and (2) a microtubule
-  **scale-gate** (`gate_coarse_scale`) validates every non-trivial-scale interface
-  against the dense MTs — if rotation-only matches clearly better than the full image
-  pose, the scale is dropped to rotation-only and the pose chain re-accumulated. The
-  gate is the scale analogue of the existing rotation rescue and fires only where a
-  scale genuinely hurts: on a real dense stack it corrected exactly the one outlier
-  interface (matched fraction 49 % → 76 %, the corner stretch from ~5200 Å to 0)
-  while leaving every interface whose anisotropy *helps* the microtubules untouched.
-
-## [1.2.1] — 2026-06-06
-
-### Changed
-
-- **The fine MT warp now bootstraps its correspondences, recovering cross-gap
-  microtubules a single match drops.** Where the image coarse leaves a
-  *spatially-varying* residual (a few ρ, not a uniform offset), true MT partners
-  land at 2–3 ρ instead of the <1 ρ a tight interface shows, and the matcher's
-  rigid-residual and smoothness gates — tuned for near-rigid co-location — reject
-  those displaced-but-correct pairs. `register_warps_to_coarse` now iterates
-  match → fit guarded warp → re-match: each pass pre-warps the moving endpoints so
-  the true partners reach <1 ρ and the *unchanged* tight gates accept them
-  (a false neighbour is not pulled coherently by a smooth field, so it still
-  fails — the match plateaus at its true level rather than running away). The
-  bootstrap only *discovers* the correspondences; a single foldover-guarded warp
-  is then re-fit from them in the original coarse frame, so the export still
-  carries one field per interface. On a dense microtubule stack this lifted the
-  two weak interfaces from 35 % → 49 % and 42 % → 63 % matched while every healthy
-  interface held or improved, with no degradation or false-match runaway across
-  low-drift, large-rotation, and near-achiral stacks. The rotation rescue now
-  keys off the un-bootstrapped single-pass match so the bootstrap cannot lift a
-  collapsed interface above the gate and hide a grossly wrong rotation.
-
-### Fixed
-
-- **Microtubule-only (no-volume) exports no longer collapse the stitched graph
-  into a single plane.** The per-section Z offset used to stack the graph was
-  taken from the volume's slice count, which does not exist when stitching
-  spatial graphs without volumes — so every section landed at Z = 0 and the
-  microtubules piled onto one flat slab. The no-volume export path now derives
-  each section's thickness from its own microtubule Z-extent, so the sections
-  stack flush as they do with volumes.
-
-## [1.2.0] — 2026-06-05
-
-### Changed
-
-- **`pandorica stitch` is now an image-driven coarse→fine pipeline.** When a
-  stack has volumes, the global per-section pose — translation, rotation, **and
-  anisotropic scale** — is estimated from the image (`image_only_poses`) and
-  applied to *both* the volume and the microtubule graph; the microtubules then
-  fit only the fine residual warp on top of it (`register_warps_to_coarse`),
-  instead of the global pose being solved from MT correspondences. This matches
-  the serial-section physics: the diamond knife and the e-beam "baking" deform
-  each section partly as a global anisotropic stretch (which the image recovers
-  reliably) and partly in a spatially varying way (which a single affine cannot
-  hold, so it belongs in the MT-driven warp — fitting a global affine from MT
-  correspondences overfits it). The legacy MT point-cloud coarse + global pose
-  solve is retained only as the **no-volume fallback**, and the image↔MT
-  dual-chain reconcile is dropped from the default path (the image *is* the pose
-  now, not a cross-check). `run_stitch`'s signature is unchanged, so the CLI
-  flags and the `tardis_stitch` wrapper are unaffected.
-
-- **Block-match windows now scale with the boundary-face size.** Three
-  estimators — the coarse translation match, the anisotropic affine refine, and
-  the MT-free image-fill — used fixed pixel windows calibrated for ~1024 px
-  faces. At the production load downscale the faces are ~2048 px, so each cell
-  covered half the physical structure: this halved the RANSAC inlier agreement
-  (≈0.16 vs 0.32, destabilising the translation) and starved the affine fit so
-  the anisotropic scale never committed. The translation and affine
-  windows/grids now scale with the face (floored so ≤1024 px faces — and every
-  unit test — are byte-for-byte unchanged), and the image-fill search radius was
-  raised from 16 to 64 px. On a real chiral stack this lifted per-interface MT
-  match fractions from ~26–43 % to ~60–68 % (all clearing the QC gate), made the
-  anisotropic scale commit at the production resolution, and turned the
-  image-fill from ~0 to 4/4 interfaces filled.
-
-### Added
-
-- **Anisotropic-affine pose (the L-matrix superset).** A pose now stores its
-  full 2×2 linear part (`L00, L01, L10, L11`) as the source of truth — it
-  composes by matrix multiply and carries independent `(sx, sy)` scale and shear
-  that the polar `{Angle, Tx, Ty, Scale}` view cannot represent — with the polar
-  form derived for display and reconstructed when a pose has no `L`. The linear
-  part threads end-to-end (the solver, `centroid_pose` / `pose_to_pixel`, the GPU
-  and napari warp appliers, and the image affine refine), so the anisotropic
-  coarse scale reaches the exported volume and spatial graph.
-
-- **`register_warps_to_coarse` — the image-coarse fine seam.** Fits each
-  interface's foldover-guarded MT residual warp *relative to* a supplied
-  image-coarse pose chain, with no rigid/affine re-fit from the MT
-  correspondences. `stitch_sections` gained a `coarse_poses` parameter that
-  routes through it, `_evaluate_seed(fit=False)` keeps a supplied pose as the
-  committed relative transform, and MT-free interfaces yield a pose-accepted,
-  warp-less record (the image-fill covers them). New tests in
-  `tests/test_warps_to_coarse.py`.
-
-### Deprecated
-
-- **MT-derived global pose.** The microtubule point-cloud coarse, the MT global
-  pose solve (`global_pose_refine`, including its `allow_affine` mode), and the
-  image↔MT `reconcile_image_mt` cross-check are no longer used by
-  `pandorica stitch` when volumes are present — they run only on the no-volume
-  fallback. They remain in the library for now.
-
-## [1.1.6] — 2026-06-05
-
-### Changed
-
-- **The CPD coarse rotation search now runs its seeds in parallel.** The
-  multi-seed CPD search is the dominant cost of MT-based stitching (profiling
-  put it at ~85% of the solve), and its angle seeds were evaluated one after
-  another. Because each seed's CPD EM is GIL-releasing numpy, the seed sweep
-  in `pandorica.stitch.coarse.cpd.cpd_rotation_search` now fans the seeds out
-  across a `ThreadPoolExecutor` (one worker per seed, capped at
-  `os.cpu_count()`). Results are **byte-identical** to the old serial sweep —
-  the seeds are independent, the EM is deterministic, and `map` preserves
-  order — so no stitch outcome changes. On an 11-section test stack
-  (10 interfaces, 12 seeds) the coarse stage dropped from 33.2 to 7.3 s per
-  interface (4.6×) and the full MT solve from 391 to 134 s (2.9×); machines
-  with more cores scale further, up to the seed count.
-
-### Added
-
-- **Live per-interface progress for the MT solve.** `stitch_sections` and
-  `register_section_stack` gained an optional `progress` callback that fires
-  once per interface, tagged with the current phase; the CLI now prints
-  `[coarse] interface k/n` then `[register] interface k/n` as the solve runs,
-  so a long stack streams progress instead of going silent until it returns.
-
-## [1.1.5] — 2026-06-04
-
-### Added
-
-- **Cross-section filament chaining.** New `pandorica/stitch/chain.py` reuses
-  the matcher's per-interface microtubule pairings to merge the per-section
-  spline IDs of one microtubule into a single global filament ID (union-find
-  over `(section, mt_id)`, unioning only across accepted interfaces and
-  breaking at flagged ones), plus block orientation, joint splitting, and
-  per-point/edge diagnostic labels (`chain_filaments`, `orient_chain_blocks`,
-  `split_chains_at_joints`, `compute_chain_labels`). The exported spatial
-  graph now has one connected spline per microtubule instead of one disjoint
-  spline per section. CLI and `StitchValidatorWidget` forward
-  `interface_id_pairs` / `interface_accepted` to the exporters.
-- **Spatial-graph inspector for napari.** A `SpatialGraphInspectorWidget`
-  (`pandorica/napari/_widget.py`, registered in `napari.yaml`) for inspecting
-  and filtering filaments and joints; the reader attaches per-edge properties
-  to the Shapes layer and can show joints as Points coloured by
-  `JointAngleDeg`.
-- **Image↔MT dual-chain cross-check.** `reconcile_image_mt` compares the
-  independent image-pose and MT (spatial-graph) rotation estimates per
-  interface and selectively overwrites an MT pose when the image is more
-  certain (gated translation overrides, with a detailed report). A
-  boundary-contour estimate in `contour_rotation.py` adds a second,
-  geometry-based opinion.
-- **Register compute-time breakdown and cross-check progress.** The CLI
-  splits the register stage into `mt-solve` / `cross-check` (MT path) or
-  `image-pose` (image-only) and reports each in the compute-time summary, and
-  the image-candidate harvest now prints a progress line per interface so the
-  cross-check no longer looks frozen.
-
-### Changed
-
-- **Image-pose stage rewrite (~5× faster on the test stack).** The image-only
-  coarse pose now uses a confidence-weighted RANSAC rigid fit that picks the
-  rotation by inlier support, abstains from the translation when the inlier
-  fraction is too low, and breaks branch ties with a central-disk NCC. The
-  block-matcher (`match.block_match`) switched from a per-call multiprocessing
-  pool to a `ThreadPoolExecutor`, avoiding process spawn / pickling overhead.
-
-### Fixed
-
-- **`pandorica stitch` crashed when run with no arguments.** The Click option
-  builder set both `required=True` and `default=None`, but Click does not
-  enforce `required` when a default is present, so a bare `pandorica stitch`
-  (or one missing `--input-dir`) reached the solver with `input_dir=None` and
-  crashed instead of showing usage. Required parameters now omit the default,
-  and the bare command prints help (`no_args_is_help`).
-
-## [1.1.0] — 2026-05-31
-
-### Added
-
-- **napari reader plugin for AmiraMesh `.am` files.** Drag-and-drop or
-  `File → Open` of `.am` files now opens them as the right layer type:
-  spatial graphs (`*_spatialGraph.am`, or any file whose header declares
-  `VERTEX` / `EDGE` / `HxSpatialGraph`) become a Shapes layer with each
-  filament rendered as a connected `path`; volumes (`Lattice` header)
-  become Image layers with isotropic Å scale. Implemented in
-  `pandorica/napari/_reader.py`; registered via the `napari.yaml` manifest.
-- **`Browse files…` button** in `CoarseGTWidget` / `StitchValidatorWidget`
-  for picking individual `.am` files (volumes + spatial graphs) instead
-  of pointing at a folder. Auto-pairs volumes with their matching
-  `_spatialGraph.am` by stem containment, falls back to graph-only
-  sections for unpaired graphs.
-- **Spatial graphs render as splines** by default in the napari widget
-  (toggleable via `Render spatial graphs as splines` checkbox; falls
-  back to the prior point-cloud display when off). New helper
-  `pandorica.napari._geometry.coords_to_paths_zyx(coords)` groups
-  `[N, 4]` per-segment-id, preserves in-segment order, drops
-  single-point segments, and converts to napari `(z, y, x)` order.
-- **`allow_scale: bool = False` and `lambda_scale: float = 1.0` kwargs**
-  exposed on `pandorica.stitch.cli.run_stitch`. Forwards to
-  `stitch_sections` so per-section isotropic scale estimation and the
-  scale→1 prior are now opt-in from the CLI / `tardis_stitch` (the
-  flags were already in `stitch_sections` but were never wired through).
-- **`rich.progress.Progress` bar for export warping.** Replaces the
-  prior N-line text progress with a single live-updating bar (description,
-  percent, elapsed/remaining). Falls back to plain prints when stdout
-  isn't a TTY (piped logs, CI capture) so log files stay clean.
-
-### Reverted before release
-
-A short-lived `Pose.Flip` plumbing (flip-aware Procrustes + Fourier-Mellin
-flip enumeration + napari widget flip checkbox + GT JSON `"flip"` field)
-was prototyped against this version but proved too unreliable on real
-EM cross-sections during field testing. Removed from production before
-release; the prototype code is preserved at `tmp/flip_apparatus/` for
-possible future revival. See that folder's `README.md` and project
-memory `project_image_only_ceiling.md` for the empirical findings.
-
-### Notes for tardis_em integration
-
-The `run_stitch` signature grew from 15 to 17 kwargs (`allow_scale`,
-`lambda_scale`). `tardis_em`'s introspection wrapper picks these up
-automatically after `pip install -U pandorica`; no manifest changes
-needed on the tardis side.
-
-## [1.0.3] — 2026-05-30
-
-### Changed
-
-- **File reorganization** to separate format-level I/O and general utilities
-  from stitcher-domain code, so future pandorica tools can reuse them
-  without importing from `pandorica.stitch`:
-  - `pandorica.stitch.amira` → `pandorica.io.amira` (new package).
-    `sort_tomogram_files` joined it from `pandorica.stitch.io` because it
-    is Amira-folder discovery, not stitcher logic.
-  - `pandorica.stitch._pointcloud` → `pandorica.utils.pointcloud` (new
-    package).
-  - `pandorica.stitch.io` → `pandorica.stitch.dataset` (rename only; the
-    file is the stitcher's `Section`/`Dataset` data model, not general
-    I/O — the old name was misleading).
-- No public-API signature changes; only import paths moved. Downstream
-  callers update their imports:
-
-  | Was | Becomes |
-  | --- | --- |
-  | `from pandorica.stitch.amira import …` | `from pandorica.io.amira import …` |
-  | `from pandorica.stitch._pointcloud import pc_median_dist` | `from pandorica.utils.pointcloud import pc_median_dist` |
-  | `from pandorica.stitch.io import Dataset, load_dataset, Section` | `from pandorica.stitch.dataset import Dataset, load_dataset, Section` |
-  | `from pandorica.stitch.io import sort_tomogram_files` | `from pandorica.io.amira import sort_tomogram_files` |
-
-## [1.0.2] — 2026-05-30
-
-### Added
-
-- **Native AmiraMesh I/O** at `pandorica.stitch.amira`:
-  `read_spatial_graph`, `read_segmented_points`, `read_amira_volume`,
-  `write_spatial_graph`, `write_amira_volume_streamed`, plus a
-  `SpatialGraph` dataclass for lossless round-trip. Supports ASCII and
-  binary spatial graphs (read **and** write) with arbitrary per-vertex /
-  per-edge / per-point int and float label/scalar fields. Validated
-  bit-equal against the previous `tardis_em` readers on Monopoles_test
-  and C.elegans_FemalePN, and against the previous `tardis_em` writers
-  for V2-schema synthesis.
-- **`pc_median_dist`** ported into `pandorica.stitch._pointcloud`.
-  Bit-equal on the `avg_over=False` path (the only path the stitcher
-  exercises).
-- **`pandorica` console script** with rich-styled terminal UI:
-  `pandorica stitch ...` is a click subcommand whose flags are
-  auto-derived from `inspect.signature(pandorica.stitch.cli.run_stitch)`
-  and whose help text is pulled from the function's docstring. Adding a
-  kwarg to `run_stitch` makes a new flag appear in `pandorica stitch
-  --help` with no changes to the CLI code. Rendering covers startup
-  banner panel, cyan section rules, in-stream `ok`/`FAIL` colouring,
-  yellow warning panel for the image-only branch, red error panel for
-  cannot-stitch failures, and a green summary panel with output paths
-  and elapsed time.
-- **Saved log header** (`stitch_log.txt` next to the stitched volume)
-  now includes pandorica version, run date, project URL, license, the
-  full BibTeX citation, and every reproducible kwarg (15 fields in the
-  Settings block — input/output dirs, downscale, all warp/GPU/coarse/MT
-  flags, workers). Header content is identical whether invoked via
-  `pandorica stitch`, `tardis_stitch`, or `run_stitch` from a script.
-
-### Changed
-
-- ASCII float emission in `write_spatial_graph` upgraded to `%.17e`
-  (IEEE-754 round-trip-safe for float64) — fixes a 1-ULP drift on
-  ~0.6 % of values that `%.15e` could not round-trip.
-- ASCII spatial-graph parser now reads float fields directly into
-  float64 (was: dropped through float32 and lost ~7 decimal digits
-  before upcasting). Vertex and point coordinates are returned as
-  float64 regardless of source dtype.
-- `Section.load_volume` no longer triggers a wasted spatial-graph parse
-  as a side-effect of loading the image volume.
-- Citation guidance softened in `README.md` and `pandorica/stitch
-  /README.md`: removed the inaccurate claim that prior-work citations
-  (Lindow 2021 / Weber 2014) are required by upstream licenses.
-  Pandorica is a from-scratch reimplementation that does not include
-  code from those projects; those citations are scholarly courtesy for
-  positioning context, not a legal obligation imposed by pandorica.
-- BibTeX `version` field in `README.md` updated to match the package
-  version.
-
-### Removed
-
-- Runtime dependencies on `tardis_em` and `tardis_em_analysis`. Replaced
-  module-for-module:
-  - `tardis_em.utils.load_data.ImportDataFromAmira` →
-    `pandorica.stitch.amira.read_segmented_points` and
-    `pandorica.stitch.amira.read_amira_volume`.
-  - `tardis_em.utils.export_data.to_am_streamed` →
-    `pandorica.stitch.amira.write_amira_volume_streamed`.
-  - `tardis_em.utils.export_data.NumpyToAmira.export_amiraV2` →
-    `pandorica.stitch.amira.write_spatial_graph`.
-  - `tardis_em_analysis.utils.pc_median_dist` →
-    `pandorica.stitch._pointcloud.pc_median_dist`.
-- User-facing strings that enumerated `tardis_em` / `tardis_stitch` as a
-  consumer of pandorica (a downstream wrapper detail leaking into
-  upstream docs). Removed from `pandorica/stitch/__init__.py`,
-  `pandorica/stitch/stitch.py` log header, `pandorica/stitch/README.md`,
-  and `pandorica/napari/README.md`.
-- Stale `requires_tardis_em` skipif markers from
-  `tests/test_napari_stitch.py` (their guarded tests no longer depend
-  on `tardis_em`).
-
-### Dependencies
-
-- Added `click >= 8.0`, `rich >= 13.0`, `docstring_parser >= 0.15` for
-  the new `pandorica` CLI.
-
-### Companion change (in `tardis_em`)
-
-- The `tardis_stitch` console-script wrapper in `tardis_em` was rewritten
-  to derive its flag set from `inspect.signature(run_stitch)` at import
-  time. Adding a kwarg in pandorica's `run_stitch` now surfaces in
-  `tardis_stitch --help` after a `pip install -U pandorica` — no
-  `tardis_em` release required. (Change lives in the `tardis_em` repo;
-  it depends on pandorica via the `[stitch]` extra with `docstring_parser`
-  added.)
-
-## [1.0.0] — 2026-05-30
-
-### Added
-
-- GPU chunk auto-sizing (`gpu_chunk=None` → sizes from free CUDA VRAM,
-  clamped to `[1, 64]` slices; falls back to 4 on MPS).
-- Coarse warp displacement grid (`warp_coarse_px=8`) with bilinear
-  upsample, replacing per-pixel scipy `RBFInterpolator` evaluation —
-  ~21× faster on the export path, sub-pixel error.
-- `trim_to_mts` option (with `mt_pad_frac` padding) to size the export
-  canvas to the microtubule bounding box instead of the section corner
-  bbox.
-
-### Changed
-
-- Project migrated to PEP-621 `pyproject.toml` layout; assets added.
-
-## [Initial commit] — 2026-05-28
-
-- Forked out of `tardis_em_analysis.serial_stitch` to relicense under
-  PolyForm Noncommercial 1.0.0. Same author, same algorithmic
-  pipeline; rename only.
+All notable changes to pandorica, newest first. Click a version to open it. Versions follow
+[Semantic Versioning](https://semver.org/).
+
+📊 measured result · ✨ new · 🔧 changed · 🐛 fixed · 🗑️ removed · ⏳ deprecated · ⚠️ known issue · 📝 docs
+
+<!-- Unreleased changes go in a block like the ones below, with the summary <b>Unreleased</b>,
+     above the newest release. At release, rename it to <b>X.Y.Z (YYYY-MM-DD)</b>: CI publishes a
+     version only if its block is here, and uses the block as the GitHub release notes. -->
+
+<details open>
+    <summary><b>1.7.0 (2026-12-06)</b></summary>
+
+📊 The stitched volume now lies on the stitched microtubules: on four stacks 99% of microtubule points
+are within 0.08 px of the graph (1.6.1: up to 6.6 px, worst 21.6 px). Curated joins: F1 0.930 → 0.937,
+wrong-partner joins 6 → 1.
+
+* **📦 General:**
+  * *🔧 Changed*:
+    * Python 3.11.5 or newer is required (was 3.10), and 3.12 is no longer excluded. Development uses
+      3.14; the tests on GitHub run on 3.11, 3.12 and 3.14, and the suite also passes on 3.15.
+    * Every locked dependency is upgraded to its newest release, which clears the open security
+      alerts (Pillow 13.0.0, tornado 6.6.2, filelock 4.3.3, soupsieve 4.1.4, nbconvert 7.17.2,
+      setuptools 84.2.1). Larger steps: numpy 2.5.5, scipy 1.18.1, torch 2.15.0, OpenCV 5.1.0,
+      pandas 3.1.2, napari 0.10.0.
+    * Section naming no longer uses `os.path.commonprefix`, which Python 3.15 deprecates.
+    * GitHub Action `setup-uv` v7 → v10.4.2, pinned to that release.
+* **💾 Amira I/O:**
+  * *🐛 Bugfixes*:
+    * 8-bit volumes were read one voxel off in x, because Amira files end with a newline after the
+      data. `read_amira_volume` now reads from the `@1` data marker.
+    * `read_amira_volume` returns the BoundingBox corners in Å (they were in the file's unit).
+* **🧵 Stitcher:**
+  * *🐛 Bugfixes*:
+    * Export: the volume undid the warp with the first-order guess `y − D(y)`. It now solves
+      `x + D(x) = y` exactly on the canvas grid for every slice, on CPU and GPU, uses less memory, and
+      logs a warning if a folding warp does not converge.
+    * Export: the graph now uses the volume's Z-blend weight and measures Z from each volume's
+      BoundingBox Z-origin (0–186 Å on the curated and MaleMeiosis stacks).
+    * The warp guard missed folds between close matches that disagree (1.6.1 accepted 3 folding warps
+      on Monopoles). It now also checks det J and curl at every match and on their Delaunay mesh.
+    * The image coarse stretch depended on the random seed: only 11–14% of its matches are right, and
+      300 fixed tries often drew no clean sample. The fit now draws as many as a 99.9% chance of a
+      clean sample needs (up to 30,000), so the stretch varies by at most 0.04 across seeds. Monopoles
+      pose error against the hand-recorded poses: median 501 → 422 Å, worst 1,176 → 831 Å.
+  * *⚠️ Known issues*:
+    * FemalePN sec11→sec12 is 1,861 Å from its hand-recorded pose (1.6.1: 939 Å).
+* **🔬 napari plugin:**
+  * *🐛 Bugfixes*:
+    * Volumes are placed at their BoundingBox origin instead of Z = 0, so they overlay their own
+      spatial graph.
+
+</details>
+
+<details>
+    <summary><b>1.6.1 (2026-12-05)</b></summary>
+
+📊 Curated joins: recall 0.958 → 0.970, F1 0.928 → 0.930.
+
+* **🧵 Stitcher:**
+  * *🗑️ Removed*:
+    * The export joint split (`split_chains_at_joints`, `chain_split_max_angle_deg`, the `WasSplit`
+      edge field). It cut 266 decided joins on four stacks, none of them wrong on the curated stack.
+      Every decided join is now one continuous filament. The napari inspector still reads `WasSplit`
+      from older files.
+
+</details>
+
+<details>
+    <summary><b>1.6.0 (2026-12-05)</b></summary>
+
+📊 First release measured against a curated ground truth (a 5-section Amira stitch, 1,226 joins after
+expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only path F1 0.574 → 0.936.
+
+* **📦 General:**
+  * *🔧 Changed*:
+    * Project standard v1: SPDX headers, URLs point to `github.com/pandorica-scientific/pandorica`,
+      `CITATION.cff` kept in step by `scripts/sync_version.py`; this file renamed from `HISTORY.md`.
+    * Data tests read `PANDORICA_TEST_DATA` (`TARDIS_TEST_DATA` still works) and skip without it.
+    * CI runs the tests on every push and pull request; Dependabot groups minor and patch updates.
+* **🧵 Stitcher:**
+  * *✨ New*:
+    * Join decision (`matching.matcher.decide_joins`): a mixture model, fitted per interface, weighs
+      "same microtubule" against "unrelated end nearby", so an end may stay unmatched.
+    * Two stages per interface: the warp search as before, then joins decided in the best frame,
+      re-warped once and decided again. The graph-only path uses the same decision.
+  * *🔧 Changed*:
+    * Boundary ends are read along the path (`face_endpoints`): the real tip, with its direction taken
+      15–115 nm behind it, and its distance from the face (`zgap`).
+    * Boundary zone: 100 nm from the face (`face_zone_A=1000`) instead of 15% of the section depth.
+      Lengths are in Å, so graph coordinates must be in Å.
+    * The QC match fraction and the chainable verdict describe the decided joins; the rescue and the
+      scale gate still read the search matcher (`match_fraction_search`).
+  * *🗑️ Removed*:
+    * `transform.scale.boundary_landmarks`, `geometry.face_endpoints`, `core._face` and the
+      `z_band_fraction` keyword. Use `face_endpoints(coords, "top" | "bottom", zone_A)` and
+      `face_zone_A`; the face labels are no longer reversed.
+  * *🐛 Bugfixes*:
+    * The moving section's end directions were rotated twice before the tangent term and the QC
+      tangent check. They now follow the pose's linear part and are renormalised.
+    * Dataset loading skips hidden files, such as the macOS `._` copies on external drives, which
+      loaded as sections with no microtubules.
+
+</details>
+
+<details>
+    <summary><b>1.5.0 (2026-06-09)</b></summary>
+
+📊 Stitched output identical to 1.4.0; warp phase 463.6 s → 332.0 s (−28%) on an 11-section stack.
+
+* **🧵 Stitcher:**
+  * *✨ New*:
+    * `--dev` flag: the terminal shows a short stage-by-stage summary by default and the full detail
+      with `--dev`. `stitch_log.txt` always keeps the full detail.
+  * *🔧 Changed*:
+    * After a rescue or scale gate, only the changed interfaces are warped again; the warps are
+      identical.
+  * *🗑️ Removed*:
+    * Research notes in production comments (`image_pose.py`, `contour_rotation.py`, `core.py`).
+* **📦 General:**
+  * *📝 Docs*:
+    * README, `stitch/README.md` and `HOW_IT_WORKS.md` describe the image-driven coarse → fine
+      default, the rescue, the tangent term, the jog cut and the Warp / Match Inspector.
+
+</details>
+
+<details>
+    <summary><b>1.4.0 (2026-06-07)</b></summary>
+
+* **🧵 Stitcher:**
+  * *✨ New*:
+    * The rescue also recovers a failed interface's anisotropic stretch, when it is above 5% and
+      improves the match. Worst interface: 37% → 83% matched, and its warp is now accepted.
+    * Gentle tangent-continuity term in the fine warp (`--warp-tangent-weight`, default 0.4). One
+      interface's mean tangent break fell from 10.6° to 4.4°; it never newly rejects a warp.
+    * Near-vertical pairs whose displacement is a local outlier are cut (`--cut-vertical-jog-rho`,
+      default 2ρ).
+
+</details>
+
+<details>
+    <summary><b>1.3.0 (2026-06-07)</b></summary>
+
+* **🧵 Stitcher:**
+  * *🐛 Bugfixes*:
+    * Microtubules chain across an interface whose warp is rejected, as long as its matches are good
+      (`InterfaceQC.chainable`). Worst interface: 0 → 759 connected filaments.
+* **🔬 napari plugin:**
+  * *✨ New*:
+    * Warp / Match Inspector widget, fed by `pandorica stitch --save-inspect` (`stitch_inspect.npz`:
+      matches, warp field, |curl| and QC for every interface).
+
+</details>
+
+<details>
+    <summary><b>1.2.2 (2026-06-06)</b></summary>
+
+* **🧵 Stitcher:**
+  * *🐛 Bugfixes*:
+    * An overfit image-coarse stretch no longer throws a section's far corner off. The committed
+      affine is clamped to a physical band, and a microtubule scale gate (`gate_coarse_scale`) drops
+      a scale that hurts the match. One real interface: 49% → 76% matched, corner error ~5,200 Å → 0.
+
+</details>
+
+<details>
+    <summary><b>1.2.1 (2026-06-06)</b></summary>
+
+* **🧵 Stitcher:**
+  * *🔧 Changed*:
+    * The fine warp bootstraps its matches (match → warp → match again). Two weak interfaces rose
+      from 35% → 49% and 42% → 63% matched. The rescue reads the first, single-pass match.
+  * *🐛 Bugfixes*:
+    * Microtubule-only exports no longer collapse into one plane: each section's thickness comes from
+      its microtubules' Z-extent.
+
+</details>
+
+<details>
+    <summary><b>1.2.0 (2026-06-05)</b></summary>
+
+* **🧵 Stitcher:**
+  * *🔧 Changed*:
+    * `pandorica stitch` is image-driven coarse → fine: the image sets each section's pose
+      (translation, rotation, anisotropic scale) for both volume and graph, and the microtubules fit
+      only the residual warp. The microtubule pose solve remains for stacks without volumes.
+    * Block-match windows scale with the face size, and the image-fill search radius rose from 16 to
+      64 px. On a real stack: 26–43% → 60–68% matched, image fill on 4 of 4 interfaces (was ~0).
+  * *✨ New*:
+    * Anisotropic affine pose: the full 2 × 2 linear part (`L00`–`L11`) is carried end to end.
+    * `register_warps_to_coarse` and `stitch_sections(coarse_poses=...)`.
+  * *⏳ Deprecated*:
+    * The microtubule global pose (`global_pose_refine`, `reconcile_image_mt`) runs only on stacks
+      without volumes.
+
+</details>
+
+<details>
+    <summary><b>1.1.6 (2026-06-05)</b></summary>
+
+* **🧵 Stitcher:**
+  * *🔧 Changed*:
+    * The coarse rotation search runs its seeds in parallel, with identical results: 33.2 → 7.3 s per
+      interface, full microtubule solve 391 → 134 s.
+  * *✨ New*:
+    * Live per-interface progress (`progress` callback; the CLI prints `[coarse]` and `[register]
+      interface k/n`).
+
+</details>
+
+<details>
+    <summary><b>1.1.5 (2026-06-04)</b></summary>
+
+* **🧵 Stitcher:**
+  * *✨ New*:
+    * Cross-section filament chaining (`chain.py`): one connected spline per microtubule.
+    * Image ↔ microtubule rotation cross-check (`reconcile_image_mt`) and a contour-based estimate.
+    * Register time breakdown and progress lines for the cross-check.
+  * *🔧 Changed*:
+    * Image-pose stage rewritten, about 5× faster: confidence-weighted RANSAC rigid fit; the block
+      matcher runs on threads.
+  * *🐛 Bugfixes*:
+    * `pandorica stitch` without arguments crashed; it now prints help.
+* **🔬 napari plugin:**
+  * *✨ New*:
+    * Spatial-graph inspector for filtering filaments and joints.
+
+</details>
+
+<details>
+    <summary><b>1.1.0 (2026-05-31)</b></summary>
+
+* **🔬 napari plugin:**
+  * *✨ New*:
+    * Reader for `.am` files: spatial graphs open as connected paths, volumes as images.
+    * `Browse files…` button to pick single files; spatial graphs render as splines by default.
+* **🧵 Stitcher:**
+  * *✨ New*:
+    * `allow_scale` and `lambda_scale` on `run_stitch`; a live progress bar for the export warp.
+  * *🗑️ Removed*:
+    * Section flip support, prototyped and removed before release as too unreliable on real data.
+
+</details>
+
+<details>
+    <summary><b>1.0.3 (2026-05-30)</b></summary>
+
+* **📦 General:**
+  * *🔧 Changed*:
+    * Modules moved; only import paths change:
+      * `pandorica.stitch.amira` → `pandorica.io.amira` (with `sort_tomogram_files`)
+      * `pandorica.stitch._pointcloud` → `pandorica.utils.pointcloud`
+      * `pandorica.stitch.io` → `pandorica.stitch.dataset`
+
+</details>
+
+<details>
+    <summary><b>1.0.2 (2026-05-30)</b></summary>
+
+* **💾 Amira I/O:**
+  * *✨ New*:
+    * Native AmiraMesh reading and writing of spatial graphs (ASCII and binary) and volumes,
+      bit-equal with the `tardis_em` readers.
+  * *🔧 Changed*:
+    * Float values round-trip exactly (`%.17e` on write, float64 on read).
+* **⌨️ CLI:**
+  * *✨ New*:
+    * `pandorica` console script; `pandorica stitch` flags come from the `run_stitch` signature.
+    * `stitch_log.txt` header with version, citation and every setting.
+* **📦 General:**
+  * *🗑️ Removed*:
+    * Runtime dependencies on `tardis_em` and `tardis_em_analysis` (`pc_median_dist` ported).
+  * *📝 Docs*:
+    * Citing prior work is a scholarly courtesy, not a licence requirement.
+
+</details>
+
+<details>
+    <summary><b>1.0.0 (2026-05-30)</b></summary>
+
+* **🧵 Stitcher:**
+  * *✨ New*:
+    * GPU chunk auto-sizing; a coarse warp grid (`warp_coarse_px=8`, about 21× faster export);
+      `trim_to_mts` to fit the canvas to the microtubules.
+* **📦 General:**
+  * *🔧 Changed*:
+    * PEP 621 `pyproject.toml`.
+
+</details>
+
+<details>
+    <summary><b>Initial commit (2026-05-28)</b></summary>
+
+* Forked from `tardis_em_analysis.serial_stitch` and relicensed under PolyForm Noncommercial 1.0.0.
+
+</details>

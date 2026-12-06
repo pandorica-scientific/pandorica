@@ -88,16 +88,18 @@ def _read_graph_layer(path: str) -> LayerData:
 
 
 def _read_volume_layer(path: str) -> LayerData:
-    """Read an AmiraMesh image lattice; return an Image layer with isotropic scale."""
+    """Read an AmiraMesh image lattice; return an Image layer with isotropic scale,
+    placed at its BoundingBox origin so it overlays its spatial graph."""
     from pandorica.io.amira import read_amira_volume
 
-    img, px_A, _physical, _transform = read_amira_volume(path)
-    # napari axes are (z, y, x); scale is per-axis in physical units (Å here).
+    img, px_A, _physical, origin = read_amira_volume(path)
+    # napari axes are (z, y, x); scale and translate are in physical units (Å here).
     return (
         img,
         {
             "name": os.path.basename(path),
             "scale": (float(px_A), float(px_A), float(px_A)),
+            "translate": (float(origin[2]), float(origin[1]), float(origin[0])),
             "colormap": "gray",
             "blending": "additive",
             "opacity": 0.85,

@@ -9,12 +9,12 @@
 
 Analytical tools for electron microscopy.
 
-Status (2026-12-05): version 1.6.1 is measured against one curated ground truth, an expert-reviewed
-five-section Amira stitch: the stitcher finds 97% of its microtubule joins (F1 0.930, up from 0.787 in 1.5.0).
+Status (2026-12-06): version 1.7.0 is measured against one curated ground truth, an expert-reviewed
+five-section Amira stitch: the stitcher finds 98% of its microtubule joins (F1 0.937, up from 0.787 in 1.5.0).
 More curated stacks are needed before the numbers can be called general. A new version is published to
-PyPI automatically when it reaches main. Open: how to credit the Bepler group's origin of the stitching
-work; four dependency pull requests, and GitHub security alerts for Pillow, filelock, nbconvert,
-setuptools, soupsieve and tornado.
+PyPI automatically when it reaches main. Version 1.7.0 locks fixed releases of every package with a
+GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado). Open: how to
+credit the Bepler group's origin of the stitching work.
 
 ## Bundled tools
 
@@ -59,7 +59,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.6.1},
+  version = {1.7.0},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

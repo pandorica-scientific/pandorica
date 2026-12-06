@@ -137,103 +137,189 @@ def interface_rows(result, dataset: Dataset) -> List[Dict]:
 # --------------------------------------------------------------------------- #
 # Stitched volume + microtubule export
 # --------------------------------------------------------------------------- #
-def _displacement_grid_coarse(
-    framed_warp,
-    out_hw: Tuple[int, int],
-    out_pts: np.ndarray,
-    coarse_px: int = 8,
-) -> np.ndarray:
+def _axis_weights(n_px: int, n_nodes: int, step: float):
+    """Lower node, upper node and upper weight of every pixel along one canvas axis."""
+    pos = np.arange(n_px, dtype=np.float64) / step
+    i0 = np.clip(np.floor(pos).astype(np.int64), 0, max(n_nodes - 2, 0))
+    i1 = np.minimum(i0 + 1, n_nodes - 1)
+    w = np.clip(pos - i0, 0.0, 1.0).astype(np.float32)
+    return i0, i1, w
+
+
+class _CanvasGrid:
     """
-    Evaluate ``framed_warp.displacement`` on a coarse canvas grid and
-    bilinearly upsample to every output pixel.
+    Regular grid of nodes over the output canvas, spaced at most ``coarse_px`` pixels.
 
-    The TPS field is smooth by construction (diffeomorphism-guarded), so
-    sampling it on a coarse grid and bilinearly interpolating to canvas
-    resolution introduces sub-pixel error (~(coarse_px)² × local field
-    curvature) while replacing the dominant cost of full-canvas RBF
-    evaluation. ``coarse_px=0`` (or any ≥ min(Hc, Wc)) → falls back to full
-    per-pixel evaluation.
-
-    The grid is **canvas-relative**, so spacing stays at ``coarse_px``
-    regardless of input size: an 8000-px-wide canvas uses ~1000 samples
-    across; a 256-px-wide canvas uses ~32 — no special small-data branch.
-
-    :param framed_warp: object exposing ``.displacement(xy)``; ``xy`` is
-        ``[M, 2]`` ``(x, y)`` in canvas pixels.
-    :param out_hw: output canvas ``(Hc, Wc)``.
-    :param out_pts: ``[M, 2]`` query points (``(x, y)``, canvas pixels).
-    :param coarse_px: target sample spacing in canvas pixels. ``0`` or a
-        value at least as large as ``min(Hc, Wc)`` → no optimization.
-    :return: ``[M, 2]`` ``(dx, dy)`` displacements at ``out_pts``.
+    The export's warp fields are smooth (guarded thin-plate splines), so they are
+    evaluated and inverted on these nodes and interpolated bilinearly in between
+    (error ~ spacing² × field curvature, sub-pixel at the default 8 px) instead of
+    evaluating the spline at every canvas pixel. Node ``(j, i)`` sits at canvas pixel
+    ``(x, y) = (i·x_step, j·y_step)``; the first and last node of each axis sit on the
+    canvas edges, so no canvas pixel is extrapolated. ``coarse_px <= 0``, or a spacing
+    at least the canvas' short side, puts a node on every pixel.
     """
-    hc, wc = out_hw
-    if coarse_px <= 0 or coarse_px >= min(hc, wc):
-        return np.asarray(framed_warp.displacement(out_pts), dtype=np.float32)
 
-    # Coarse-grid dimensions: ceil so spacing never exceeds coarse_px. +1 puts
-    # both endpoints (0 and Hc-1 / Wc-1) on the grid, so the bilinear
-    # interpolator never extrapolates.
-    n_y = max(2, int(np.ceil((hc - 1) / coarse_px)) + 1)
-    n_x = max(2, int(np.ceil((wc - 1) / coarse_px)) + 1)
-    y_c = np.linspace(0.0, hc - 1, n_y, dtype=np.float64)
-    x_c = np.linspace(0.0, wc - 1, n_x, dtype=np.float64)
-    xx, yy = np.meshgrid(x_c, y_c, indexing="xy")  # both (n_y, n_x)
-    coarse_xy = np.column_stack([xx.ravel(), yy.ravel()]).astype(np.float64)
-    coarse_d = np.asarray(framed_warp.displacement(coarse_xy)).reshape(n_y, n_x, 2)
+    def __init__(self, out_hw: Tuple[int, int], coarse_px: int = 8):
+        hc, wc = int(out_hw[0]), int(out_hw[1])
+        if coarse_px <= 0 or coarse_px >= min(hc, wc):
+            n_y, n_x = hc, wc
+        else:
+            n_y = max(2, int(np.ceil((hc - 1) / coarse_px)) + 1)
+            n_x = max(2, int(np.ceil((wc - 1) / coarse_px)) + 1)
+        self.out_hw = (hc, wc)
+        self.shape = (n_y, n_x)
+        self.y_step = (hc - 1) / (n_y - 1) if n_y > 1 else 1.0
+        self.x_step = (wc - 1) / (n_x - 1) if n_x > 1 else 1.0
+        xx, yy = np.meshgrid(np.arange(n_x) * self.x_step, np.arange(n_y) * self.y_step)
+        self.nodes = np.column_stack([xx.ravel(), yy.ravel()])  # (x, y), canvas px
 
-    # map_coordinates wants (row, col) = (y_idx, x_idx) in coarse-grid index
-    # units; out_pts is (x, y) in canvas pixels, so divide each by the
-    # coarse-grid spacing along its axis.
-    y_step = (hc - 1) / (n_y - 1)
-    x_step = (wc - 1) / (n_x - 1)
-    yi = out_pts[:, 1].astype(np.float64) / y_step
-    xi = out_pts[:, 0].astype(np.float64) / x_step
-    coords = np.stack([yi, xi], axis=0)  # (2, M)
+    def field(self, warp) -> np.ndarray:
+        """``warp.displacement`` at every node, ``[n_y, n_x, 2]`` ``(dx, dy)``."""
+        d = np.asarray(warp.displacement(self.nodes), dtype=float)
+        return d.reshape(self.shape[0], self.shape[1], 2)
 
-    dx = map_coordinates(coarse_d[..., 0], coords, order=1, mode="nearest")
-    dy = map_coordinates(coarse_d[..., 1], coords, order=1, mode="nearest")
-    return np.column_stack([dx, dy]).astype(np.float32)
+    def lookup(self, field: np.ndarray, xy: np.ndarray) -> np.ndarray:
+        """Bilinear value of a node field at ``[M, 2]`` canvas points ``(x, y)``, edge-clamped."""
+        rc = np.stack([xy[:, 1] / self.y_step, xy[:, 0] / self.x_step])
+        return np.column_stack(
+            [map_coordinates(field[..., c], rc, order=1, mode="nearest") for c in (0, 1)]
+        )
+
+    def upsample(self, field: np.ndarray) -> np.ndarray:
+        """
+        A node field at every canvas pixel: ``[Hc·Wc, 2]`` float32 in the order of the
+        export's ``out_pts`` (row-major, x fastest). Separable bilinear interpolation,
+        equal to :meth:`lookup` at the pixel positions.
+        """
+        hc, wc = self.out_hw
+        f = np.asarray(field, dtype=np.float32)
+        iy0, iy1, wy = _axis_weights(hc, self.shape[0], self.y_step)
+        ix0, ix1, wx = _axis_weights(wc, self.shape[1], self.x_step)
+        rows = f[iy0] * (1.0 - wy)[:, None, None] + f[iy1] * wy[:, None, None]  # (hc, n_x, 2)
+        out = rows[:, ix0] * (1.0 - wx)[None, :, None] + rows[:, ix1] * wx[None, :, None]
+        return out.reshape(hc * wc, 2)
+
+
+def _invert_field(
+    grid: _CanvasGrid,
+    field: np.ndarray,
+    start: Optional[np.ndarray] = None,
+    max_iter: int = 50,
+    tol: float = 0.01,
+):
+    """
+    Exact inverse of a node displacement field.
+
+    The warp maps a point ``x`` to ``x + D(x)``, which is what the graph applies to its
+    microtubules. To fill canvas pixel ``y`` the volume needs the point that lands
+    there: ``x = y − E(y)`` with ``E(y) = D(y − E(y))``. Solved at every node by
+    fixed-point iteration ``E ← D(y − E)``, starting from ``start`` or from the
+    first-order guess ``E = D(y)``. The iteration contracts where the field's gradient
+    norm is below 1, as it is for the guarded warps the export applies. ``tol`` is in
+    canvas pixels.
+
+    :return: ``(E, converged)``: ``E`` is ``[n_y, n_x, 2]``; ``converged`` is False if
+        the largest update still exceeded ``tol`` after ``max_iter`` iterations.
+    """
+    d = np.asarray(field, dtype=float)
+    if not d.any():
+        return np.zeros_like(d), True
+    e = (d if start is None else np.asarray(start, dtype=float)).reshape(-1, 2)
+    for _ in range(max_iter):
+        e_new = grid.lookup(d, grid.nodes - e)
+        step = float(np.max(np.abs(e_new - e)))
+        e = e_new
+        if step < tol:
+            return e.reshape(d.shape), True
+    return e.reshape(d.shape), False
+
+
+class _SliceInverse:
+    """
+    Exact inverse displacement of every slice of one section, as node fields.
+
+    Slice ``k`` of ``n`` is moved by ``D_k = a_k·bottom + (1 − a_k)·top`` with
+    ``a_k = 1 − k/(n − 1)`` (1 at the low-Z face, slice 0), the weight the graph uses
+    for a microtubule point on that slice. Passing the same array (or ``None``) as
+    ``bottom`` and ``top`` gives one warp for the whole section (the uniform export),
+    inverted once. Slices must be asked for in order: each starts its iteration from
+    the previous slice's answer, which is close, so a slice costs a few lookups.
+
+    :param bottom / top: ``[n_y, n_x, 2]`` node fields carried by the low-Z / high-Z
+        face (canvas px), or ``None``.
+    :param n_slices: number of slices of the section's volume.
+    """
+
+    def __init__(self, grid: _CanvasGrid, bottom, top, n_slices: int):
+        self.grid = grid
+        self.bottom, self.top = bottom, top
+        self.n = int(n_slices)
+        self.uniform = bottom is top
+        self.converged = True
+        self._k: Optional[int] = None
+        self._e: Optional[np.ndarray] = None
+
+    def weight(self, k: int) -> float:
+        """Share of the bottom field at slice ``k``."""
+        return 1.0 - k / (self.n - 1) if self.n > 1 else 1.0
+
+    def __call__(self, k: int) -> Optional[np.ndarray]:
+        """Node field ``E_k`` (``[n_y, n_x, 2]``), or ``None`` when no warp applies."""
+        if self.bottom is None and self.top is None:
+            return None
+        if self.uniform:
+            if self._e is None:
+                self._e, ok = _invert_field(self.grid, self.bottom)
+                self.converged &= ok
+            return self._e
+        if self._k == k:
+            return self._e
+        a = self.weight(k)
+        d = np.zeros((*self.grid.shape, 2))
+        if self.bottom is not None:
+            d += a * self.bottom
+        if self.top is not None:
+            d += (1.0 - a) * self.top
+        self._e, ok = _invert_field(self.grid, d, start=self._e)
+        self.converged &= ok
+        self._k = k
+        return self._e
 
 
 def _warp_volume_zblend(
     volume,
     inv_pose: Pose,
-    out_hw: Tuple[int, int],
     out_pts: np.ndarray,
-    b_grid: np.ndarray,
-    t_grid: np.ndarray,
+    grid: _CanvasGrid,
+    slice_inverse,
     dtype=np.uint8,
 ):
     """
-    Warp a ``[Z, Y, X]`` volume with a **Z-varying** in-plane displacement.
+    Warp a ``[Z, Y, X]`` volume slice by slice with the exact inverse of the export warp.
 
-    The displacement at slice ``k`` is a linear blend of the bottom field
-    ``b_grid`` (full at the low-Z face, ``k=0``) and the top field ``t_grid``
-    (full at the high-Z face) — so each section's two faces carry their own
-    interface's half-residual and the deformation interpolates between them
-    through Z, instead of one warp applied uniformly across the section.
-
-    When ``b_grid is t_grid`` (same object — the uniform-warp regime used by
-    the ``warp_zblend=False`` export path), the per-slice ``disp`` and ``src``
-    are constant in Z and are computed once outside the loop.
+    Output pixel ``y`` of slice ``k`` is sampled from the input at
+    ``inv_pose(y − E_k(y))``, where ``E_k = slice_inverse(k)`` is the node field of the
+    exact inverse displacement (see :class:`_SliceInverse`), upsampled bilinearly to
+    every pixel. A microtubule point the graph moves to ``y`` therefore shows in the
+    volume at ``y``. When consecutive slices share one field (the uniform export) the
+    sampling grid is built once.
 
     :param inv_pose: inverse of the section's absolute (pixel, canvas-offset) pose.
     :param out_pts: ``[M, 2]`` output-grid ``(x, y)`` points (M = Hc*Wc).
-    :param b_grid / t_grid: ``[M, 2]`` displacements at the bottom / top face.
+    :param grid: the canvas node grid the fields live on.
+    :param slice_inverse: callable ``k -> [n_y, n_x, 2]`` node field or ``None``.
     """
     z = volume.shape[0]
-    hc, wc = out_hw
+    hc, wc = grid.out_hw
     out = np.empty((z, hc, wc), dtype=dtype)
-    uniform = b_grid is t_grid
-    if uniform:
-        src = apply_pose(inv_pose, out_pts - b_grid)
-        coords = np.vstack([src[:, 1], src[:, 0]])
+    coords = last = None
     for k in range(z):
-        if not uniform:
-            a = 1.0 - (k / (z - 1)) if z > 1 else 1.0  # 1 at bottom (k=0) -> 0 at top
-            disp = a * b_grid + (1.0 - a) * t_grid
-            src = apply_pose(inv_pose, out_pts - disp)  # input (x, y)
+        e = slice_inverse(k)
+        if coords is None or e is not last:
+            pts = out_pts if e is None else out_pts - grid.upsample(e)
+            src = apply_pose(inv_pose, pts)  # input (x, y)
             coords = np.vstack([src[:, 1], src[:, 0]])  # map_coordinates wants (row, col)
+            last = e
         out[k] = (
             map_coordinates(volume[k], coords, order=1, mode="constant", cval=0.0)
             .reshape(hc, wc)
@@ -352,11 +438,14 @@ def export_stitched(
         Instead of one warp applied uniformly across a section's Z, each interface
         residual is split half/half between its two adjacent faces, which meet at
         the mid-plane: section ``i``'s low-Z (bottom) face gets ``+½ W[i-1]`` and
-        its high-Z (top) face ``-½ W[i]``, linearly blended through Z. This
-        decouples the interfaces (warping one join no longer perturbs the next) at
-        the cost of deforming every face including the gauge. Applied to both the
-        volume slices and the microtubules. When False, the uniform warp above is
-        used.
+        its high-Z (top) face ``-½ W[i]``, linearly blended through Z: slice ``k``
+        of ``nz`` gets ``1 − k/(nz−1)`` of the bottom share, and a microtubule point
+        the same weight for the slice it lies on (its Z measured from the volume's
+        BoundingBox origin). This decouples the interfaces (warping one join no
+        longer perturbs the next) at the cost of deforming every face including the
+        gauge. Applied to both the volume slices and the microtubules; the volume
+        samples through the exact inverse of the microtubules' displacement, so the
+        two stay on the same pixel. When False, the uniform warp above is used.
     :param image_warps: optional per-interface **image-fill** warps (length
         ``n-1``, from :func:`.image_warp.image_residual_warps`) aligning the
         MT-free regions from image content. Summed with the MT warp per interface
@@ -445,6 +534,10 @@ def export_stitched(
 
     # ----------------------------- volume -------------------------------------
     z_thickness = [0] * n  # slice counts (for the graph's Z stacking)
+    # Z-origin (Å) of each exported section volume: the graph's Z is shifted by it so a
+    # microtubule point lands on the slice that images it. 0 for sections without one.
+    z_origin = [0.0] * n
+    on_slices = [False] * n  # section i's volume was written: the graph follows its slices
     if write_volume and h is not None:
         if trim_to_mts:
             hc, wc, offset = _mt_bbox(
@@ -482,14 +575,13 @@ def export_stitched(
             fp["Ty"] += float(offset[1])
             return fp
 
-        # Canvas grid is needed by every warp path (zblend OR uniform; GPU OR CPU)
-        # because both _warp_volume_zblend and warp_volume_torch consume out_pts
-        # alongside b_grid / t_grid. float32: ~(Hc·Wc·8) bytes — the dominant
-        # non-volume buffer — and the GPU warp casts to float32 anyway. Canvas
-        # pixel coords are exact in float32, so no precision loss.
+        # Every output pixel (x, y), used by both warp paths (CPU and GPU). float32:
+        # ~(Hc·Wc·8) bytes — the dominant non-volume buffer — and canvas pixel coords
+        # are exact in float32. The warp fields themselves live on the coarse node
+        # grid and are upsampled one slice at a time.
         yy, xx = np.meshgrid(np.arange(hc), np.arange(wc), indexing="ij")
         out_pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(np.float32)
-        _zero_grid = np.zeros_like(out_pts)
+        grid = _CanvasGrid((hc, wc), warp_coarse_px)
 
         gpu_device = None
         effective_chunk = int(gpu_chunk) if gpu_chunk is not None else 4
@@ -525,6 +617,8 @@ def export_stitched(
                 continue
             vol = s.load_volume(downscale=downscale)
             z_thickness[i] = vol.shape[0]
+            z_origin[i] = float(np.asarray(getattr(s, "origin", np.zeros(3)))[2])
+            on_slices[i] = True
             wb, wt = _section_warp(i), _upper_warp(i)
             # Stream the warped section straight to a raw temp via f.write — regular
             # file I/O goes through the OS page cache, NOT process RSS, so nothing
@@ -532,55 +626,34 @@ def export_stitched(
             # keeps its pages resident). Assembled into the .am by to_am_streamed.
             tf = join(output_dir, f"_tmp_sec{i:02d}.dat")
             with open(tf, "wb") as fout:
-                # Build (b_grid, t_grid) for this section. Two regimes:
-                #   * warp_zblend: bottom face carries +½·W[i-1] (its own interface),
-                #     top face carries -½·W[i] (the next interface). The k-blend in
-                #     _warp_volume_zblend / warp_volume_torch then linearly varies
-                #     between them through Z.
-                #   * uniform (warp_zblend=False): only the lower interface (W[i-1])
-                #     applies to this section, identically at every Z. b_grid ==
-                #     t_grid collapses the linear blend to a constant — same math
-                #     as the old make_inverse_map(pose, warp=vw) path, but evaluated
-                #     on the coarse grid and warped on the GPU when available.
+                # The warp fields of this section on the node grid (canvas px). Two regimes:
+                #   * warp_zblend: the low-Z face carries +½·W[i-1] (its own interface),
+                #     the high-Z face -½·W[i] (the next interface), blended linearly
+                #     through Z with the weight the graph uses.
+                #   * uniform (warp_zblend=False): only the lower interface W[i-1]
+                #     applies, identically at every Z (bottom is top).
+                # Either way the volume samples through the EXACT inverse of the
+                # displacement the graph applies (_SliceInverse), so a microtubule and
+                # the image of it land on the same output pixel.
                 if warp_zblend:
-                    b_grid = (
-                        (
-                            0.5
-                            * _displacement_grid_coarse(
-                                _FramedWarp(wb, _frame_off(i - 1), px),
-                                (hc, wc),
-                                out_pts,
-                                coarse_px=warp_coarse_px,
-                            )
-                        ).astype(np.float32)
+                    bottom = (
+                        0.5 * grid.field(_FramedWarp(wb, _frame_off(i - 1), px))
                         if wb is not None
-                        else _zero_grid
+                        else None
                     )
-                    t_grid = (
-                        (
-                            -0.5
-                            * _displacement_grid_coarse(
-                                _FramedWarp(wt, _frame_off(i), px),
-                                (hc, wc),
-                                out_pts,
-                                coarse_px=warp_coarse_px,
-                            )
-                        ).astype(np.float32)
+                    top = (
+                        -0.5 * grid.field(_FramedWarp(wt, _frame_off(i), px))
                         if wt is not None
-                        else _zero_grid
+                        else None
                     )
                 else:
-                    b_grid = (
-                        _displacement_grid_coarse(
-                            _FramedWarp(wb, _frame_off(i - 1), px),
-                            (hc, wc),
-                            out_pts,
-                            coarse_px=warp_coarse_px,
-                        ).astype(np.float32)
+                    bottom = (
+                        grid.field(_FramedWarp(wb, _frame_off(i - 1), px))
                         if wb is not None
-                        else _zero_grid
+                        else None
                     )
-                    t_grid = b_grid
+                    top = bottom
+                inverse = _SliceInverse(grid, bottom, top, vol.shape[0])
 
                 inv_i = invert_pose(_frame_off(i))
                 if use_gpu and gpu_device not in (None, "cpu"):
@@ -589,19 +662,22 @@ def export_stitched(
                     _accel.warp_volume_torch(
                         vol,
                         inv_i,
-                        (hc, wc),
                         out_pts,
-                        b_grid,
-                        t_grid,
+                        grid,
+                        inverse,
                         device=gpu_device,
                         chunk=effective_chunk,
                         out=fout,
                     )
                 else:
-                    warped = _warp_volume_zblend(
-                        vol, inv_i, (hc, wc), out_pts, b_grid, t_grid
-                    )
+                    warped = _warp_volume_zblend(vol, inv_i, out_pts, grid, inverse)
                     fout.write(np.ascontiguousarray(warped).tobytes())
+                if not inverse.converged:
+                    log.append(
+                        f"  [{i}] {s.name}: WARNING the warp inverse did not converge "
+                        "everywhere (warp too steep); the volume may sit off the "
+                        "microtubules there"
+                    )
 
                 has_warp = wb is not None or (warp_zblend and wt is not None)
                 on_gpu = use_gpu and gpu_device not in (None, "cpu")
@@ -677,13 +753,27 @@ def export_stitched(
     for i, s in enumerate(dataset.sections):
         if len(s.coords):
             c = s.coords.copy()
+            # Z within the section's volume: the volume's slice 0 sits at its
+            # BoundingBox Z-origin, in the same frame as the microtubule Z.
+            zc = c[:, 3] - z_origin[i]
             xy = apply_pose(poses[i], c[:, 1:3])  # in-plane pose (physical, Å)
             wb, wt = _section_warp(i), _upper_warp(i)
             if n_iface and warp_zblend:
-                # Z-varying: +½ bottom warp at low-Z, -½ top warp at high-Z.
-                zc = c[:, 3]
-                z0, z1 = float(zc.min()), float(zc.max())
-                alpha = (1.0 - (zc - z0) / (z1 - z0)) if z1 > z0 else np.ones_like(zc)
+                # Z-varying: +½ bottom warp at low-Z, -½ top warp at high-Z, with the
+                # volume's own weight (slice k of nz -> 1 - k/(nz-1), clipped at the
+                # faces) when the volume was written; else across the MTs' Z-range.
+                nz = z_thickness[i]
+                if on_slices[i]:
+                    alpha = (
+                        1.0 - np.clip(zc / px / (nz - 1), 0.0, 1.0)
+                        if nz > 1
+                        else np.ones_like(zc)
+                    )
+                else:
+                    z0, z1 = float(zc.min()), float(zc.max())
+                    alpha = (
+                        (1.0 - (zc - z0) / (z1 - z0)) if z1 > z0 else np.ones_like(zc)
+                    )
                 b = (
                     0.5 * _FramedWarp(wb, poses[i - 1], 1.0).displacement(xy)
                     if wb is not None
@@ -701,7 +791,7 @@ def export_stitched(
             c[:, 1:3] = xy
             c[:, 1] += float(offset[0]) * px  # canvas offset (px -> Å)
             c[:, 2] += float(offset[1]) * px
-            c[:, 3] += z_off_slices * px  # cumulative Z stack (Å)
+            c[:, 3] = zc + z_off_slices * px  # cumulative Z stack (Å)
             if use_chain:
                 local_ids = c[:, 0].astype(int)
                 gids = np.fromiter(

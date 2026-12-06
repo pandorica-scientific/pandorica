@@ -129,3 +129,42 @@ def test_tangent_term_off_by_default():
     w_off = warp.fit_guarded_warp(src, dst)
     w_zero = warp.fit_guarded_warp(src, dst, src_tan=tan, dst_tan=tan, tangent_weight=0.0)
     assert np.allclose(w_off.displacement(src), w_zero.displacement(src))
+
+
+# --------------------------------------------------------------------------- #
+# A local fold between two close, conflicting correspondences
+# --------------------------------------------------------------------------- #
+def _fine_min_det_j(w, lo, hi, step=0.02):
+    """det J of a warp on a grid far finer than the certificate's, over [lo, hi]."""
+    from pandorica.stitch.transform.diagnostics import jacobian_det
+
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    x = np.arange(lo[0], hi[0], step)
+    y = np.arange(lo[1], hi[1], step)
+    X, Y = np.meshgrid(x, y)
+    U = w.displacement(np.column_stack([X.ravel(), Y.ravel()])).reshape(len(y), len(x), 2)
+    return float(jacobian_det(U, step, step)[1:-1, 1:-1].min())
+
+
+def test_refuses_a_fold_between_close_conflicting_correspondences():
+    # Monopoles sec09->sec10 (1.6.1): two matched ends 0.2 rho apart asked for displacements
+    # ~2 rho apart; the exact spline twisted between them and folded (det J -5.8), while the
+    # 48 x 48 certificate, ~2 rho per cell, reported +0.76. The guard must see the fold
+    # and smooth it away (or refuse), never accept it.
+    rng = np.random.default_rng(3)
+    src = _grid_xy(n=30, lo=-15.0, hi=15.0)  # rho ~ 1.03
+    src = src + rng.normal(scale=0.05, size=src.shape)
+    dst = src + np.array([0.1, 0.05])
+    near = np.argmin(np.linalg.norm(src - [0.3, 0.2], axis=1))
+    extra_src = src[near] + np.array([0.2, 0.0])  # a second end, 0.2 rho away ...
+    extra_dst = extra_src + np.array([2.0, 0.0])  # ... asking for a 2 rho jump
+    src = np.vstack([src, extra_src])
+    dst = np.vstack([dst, extra_dst])
+
+    box = (extra_src - 1.5, extra_src + 1.5)  # around the conflicting pair
+    exact = warp.fit_guarded_warp(src, dst, smoothings=(0.0,))
+    assert _fine_min_det_j(exact, *box) < 0.0, "test setup: the exact spline folds here"
+    w = warp.fit_guarded_warp(src, dst)
+    assert w.accepted, "a single outlier can be smoothed over"
+    assert w.smoothing > 0.0, "the exact interpolant folds and must not be accepted"
+    assert _fine_min_det_j(w, *box) > 0.0

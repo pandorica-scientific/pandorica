@@ -458,10 +458,12 @@ class StitchValidatorWidget(QWidget):
                 if (aligned and self.poses)
                 else np.eye(4)
             )
+            ox, oy, oz = (float(v) for v in s.origin)  # BoundingBox origin, Å
             self.viewer.add_image(
                 vol,
                 name=f"vol:{s.name}",
                 scale=(px, px, px),
+                translate=(oz, oy, ox),  # overlay the section's own graph
                 affine=affine,
                 colormap="gray",
                 blending="additive",

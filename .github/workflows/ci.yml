@@ -13,12 +13,19 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # the oldest Python pandorica allows, 3.12, and the development Python in .python-version
+        python: ["3.11", "3.12", "3.14"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
-      - run: uv python install
+      - run: uv python install ${{ matrix.python }}
       - run: uv sync --frozen
       # tests marked `data` need the private FemalePN stack (PANDORICA_TEST_DATA) and skip here
       - run: uv run pytest -q
@@ -45,8 +52,8 @@ jobs:
             404) new=true ;;
             *) echo "::error::PyPI answered HTTP $code"; exit 1 ;;
           esac
-          if [ "$new" = true ] && ! grep -qF "## [$version]" CHANGELOG.md; then
-            echo "::error::CHANGELOG.md has no '## [$version]' section"; exit 1
+          if [ "$new" = true ] && ! grep -qF "<summary><b>$version (" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '<summary><b>$version (YYYY-MM-DD)</b></summary>' block"; exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "new=$new" >> "$GITHUB_OUTPUT"
@@ -57,7 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv build
       - run: uvx twine check --strict dist/*
       - uses: actions/upload-artifact@v7
@@ -94,7 +101,9 @@ jobs:
           VERSION: ${{ needs.release-check.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          awk -v head="## [$VERSION]" 'index($0, head) == 1 {on = 1; next} on && /^## \[/ {exit} on' \
+          # the version's <details> block in CHANGELOG.md, without its <summary> line and </details>
+          awk -v head="<summary><b>$VERSION (" 'index($0, head) {on = 1; next} on && /^<\/details>/ {exit} on' \
             CHANGELOG.md > notes.md
+          test -s notes.md || { echo "::error::no CHANGELOG.md block for $VERSION"; exit 1; }
           gh release create "v$VERSION" --target "$GITHUB_SHA" --title "pandorica $VERSION" \
             --notes-file notes.md
