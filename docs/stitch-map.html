@@ -654,7 +654,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status ok">Tested</span>
-          <p class="ev">On a synthetic 512 × 512 canvas the 8 px grid stays within a median of 0.05 px and a maximum of 0.5 px of the full evaluation (<code>tests/test_export_inverse.py</code>). The speed-up (about 21 times) and the memory peak (about 3.5 GB instead of 11 GB) are stated in <code>CHANGELOG.md</code> and <code>README.md</code> without a recorded measurement.</p>
+          <p class="ev">On a synthetic 512 × 512 canvas the 8 px grid stays within a median of 0.05 px and a maximum of 0.5 px of the full evaluation (<code>tests/test_export_inverse.py</code>). The speed-up (about 21 times) is stated in <code>CHANGELOG.md</code> without a recorded measurement. Peak memory was measured in EXP-007: FemalePN at full resolution took 6.95 GB in 1.8.1 and 2.39 GB in 1.9.0.</p>
         </div>
       </article>
     </div>
@@ -1096,7 +1096,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <li><b>Canvas.</b> The box around every section's corners under its pose.</li>
         <li><b>Warp grid.</b> 8 canvas pixels (<code>warp_coarse_px</code>); 0 evaluates the spline at every pixel.</li>
         <li><b>GPU chunk.</b> With CUDA, as many slices as fit in half the free memory, from 1 to 64; Apple MPS reports no free memory, so it uses 4.</li>
-        <li><b>Memory.</b> Volumes are loaded one section at a time; each warped slab is written straight to a temporary file and the files are joined into the <code>.am</code>, so the stitched volume is never in memory.</li>
+        <li><b>Memory.</b> Volumes are read slab by slab (the coarse pose and the image-fill read only the face slices); each warped slab is written straight to a temporary file and the files are joined into the <code>.am</code>, so the stitched volume is never in memory.</li>
         <li><b>The graph.</b> Each section's points get its pose, the same Z-blended warp and a Z offset that stacks the sections by their slice counts. Microtubules paired across chainable interfaces are joined into one filament id (union–find); each joined filament is oriented so it reads continuously, and every decided join is kept (no joint is cut at export); single-point filaments are dropped. The graph carries labels for checking chains in napari: <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code>, <code>NJoints</code> and others.</li>
       </ul>
     </div>
@@ -1197,7 +1197,7 @@ pandorica stitch --input-dir path/to/sections --save-inspect --dev</pre>
       </div>
       <div class="stand-row">
         <span class="status run">Next</span>
-        <p><b>More ground truth, then the remaining findings.</b> More curated stacks, so the 1.8.0 numbers can be called general; the warp check on the summed field; reading from the image whether a tip is a real end (open or flared) or a cut end, as evidence for the join decision. From the README: resolve flagged interfaces beyond flagging, allocate only occupied canvas tiles, couple microtubules across several gaps, load input volumes in slabs, and validate on more datasets.</p>
+        <p><b>More ground truth, then the remaining findings.</b> More curated stacks, so the 1.8.0 numbers can be called general; the warp check on the summed field; reading from the image whether a tip is a real end (open or flared) or a cut end, as evidence for the join decision. From the README: resolve flagged interfaces beyond flagging, couple microtubules across several gaps, and validate on more datasets. Since 1.9.0 input volumes are read in slabs (EXP-007); warping only each section's canvas footprint was tried and dropped, as it saved no time.</p>
       </div>
     </div>
   </section>

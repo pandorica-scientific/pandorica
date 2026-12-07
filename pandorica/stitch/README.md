@@ -366,24 +366,26 @@ deformation modes, and biological priors all differ.
 - [ ] **Resolve flagged interfaces beyond ABSTAIN** — add a stronger sign
   authority and/or an operator-assisted path so a genuinely ambiguous large
   rotation is corrected, not just flagged.
-- [ ] **Large-rotation canvas efficiency** — a genuine large inter-section
-  rotation (e.g. ~90°, when tomograms are mounted/imaged rotated) is *correct*,
-  but it produces a large, partly-empty output canvas. This is **not** an error to
-  guard against — large rotations are often real. The streaming export already
-  keeps RAM bounded; the remaining cost (disk + warp time over empty regions)
-  could be cut by allocating/writing only the occupied canvas tiles instead of the
-  full bounding box.
+- [ ] **Large-rotation canvas efficiency** — a genuine large inter-section rotation (e.g.
+  ~90°, when tomograms are mounted/imaged rotated) is *correct*, but it produces a large,
+  partly-empty output canvas. The warp-time half was tried and dropped (EXP-007): warping each
+  section only over the canvas window it can reach gave a byte-identical volume but saved no
+  time (export −4% to +1% on the GPU, −3% on the CPU; the time goes to reading, field
+  evaluation and writing) and raised peak memory. The uncompressed `.am` that pandorica writes
+  stores every voxel; only a compressed encoding (e.g. AmiraMesh `HxZip`) or another output
+  format could save disk, and whether Amira and other readers accept that is untested.
 - [ ] **Loop-closure / multi-gap MT constraints** — the global pose solve
   currently decouples per interface (no shared landmarks across gaps); coupling
   MTs that span multiple sections would let the solve do more than priors.
 - [x] **Stream volume writing** — the warp output streams to raw temps via
   `f.write` and the `.am` is assembled with `to_am_streamed` (`copyfileobj`), so
-  the full stitched volume is never held in RAM (export peak ~3.5 GB at full res,
-  down from ~11 GB). The remaining peak is the input section volume (loaded whole)
-  + canvas grids — see "lazy input slabs" below.
-- [ ] **Lazy input slabs** — load each section volume in Z-slabs aligned to the
-  warp chunk instead of the whole multi-GB volume up front, removing the
-  input-volume term from peak memory.
+  the full stitched volume is never held in RAM. Since 1.9.0 the CPU warp also writes
+  slice by slice.
+- [x] **Lazy input slabs** — since 1.9.0 each section volume is read slab by slab
+  (`io.amira.LazyAmiraVolume`, `Section.open_volume`): the coarse pose and the image-fill read
+  only the face slices, and export reads one slice (CPU) or one chunk (GPU) at a time. Peak memory
+  at full resolution: FemalePN 6.95 → 2.39 GB, MaleMeiosis 2.18 → 1.12 GB, with byte-identical
+  output (EXP-007).
 - [x] **Image-only fallback rotation** — recover rotation from cell *geometry*
   instead of dense intensity (`contour_rotation.py`): the nuclear-envelope contour
   gives the magnitude (≈5–13° of the MT truth on FemalePN, where the old NCC search

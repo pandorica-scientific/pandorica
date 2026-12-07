@@ -10,6 +10,38 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>Unreleased</b></summary>
+
+📊 Stitch output is byte-identical to 1.8.1 (curated stack, FemalePN, MaleMeiosis; curated F1
+0.937). Peak memory: FemalePN 6.95 → 2.39 GB and MaleMeiosis 2.18 → 1.12 GB at full resolution,
+curated stack 1.80 → 0.73 GB at downscale 2. Total time, one run per version: FemalePN −18%,
+MaleMeiosis −7%, curated stack +3% (EXP-007).
+
+* **💾 Amira I/O:**
+  * *✨ New*: `LazyAmiraVolume` reads an image lattice slice by slice. Opening it reads only the
+    header; `vol[k]` and `vol[a:b]` read only those slices, with downscale applied while reading.
+    ASCII volumes are read whole on first access. A binary file cut short, when it is opened
+    or later, raises `AmiraFormatError`.
+* **🧵 Stitcher:**
+  * *🔧 Changed*: the coarse pose and the image-fill read only the top and bottom slices of each
+    section, once each. Export reads each section a slab at a time and takes the frame size from the header.
+    Before, each step loaded every volume whole, and a downscaled volume kept the
+    full-resolution copy in memory. New `Section.open_volume`.
+  * *🔧 Changed*: export on the CPU writes each warped slice as it goes, instead of holding a whole
+    warped section in memory.
+  * *🔧 Changed*: when it writes a volume, export opens every section's header before it warps
+    any, so a bad volume file stops the export at the start instead of after earlier sections.
+  * *🐛 Fixed*: export of in-memory sections (a `Section` with its volume set and no file) failed
+    with `FileNotFoundError: 'mem'`, as it did in 1.8.1.
+  * *⚠️ Known issues*: the CPU and GPU warps give slightly different volumes, as in 1.8.1. The GPU
+    truncates where the CPU rounds (1 grey level), and a one-pixel band along each section's edge
+    is black on the CPU. Microtubules and joins are not affected.
+* **📝 Docs:** EXP-007. Roadmap: lazy input slabs done. A footprint-only warp was tried and dropped
+  because it saved no time; an uncompressed `.am` cannot skip empty regions on disk.
+
+</details>
+
+<details>
     <summary><b>1.8.1 (2026-12-07)</b></summary>
 
 📊 Stitching results are the same as in 1.8.0. Two stitches of the same data now write

@@ -122,12 +122,16 @@ def face_slab(
     high-Z end (last slices) and the **bottom** face the low-Z end (first slices).
     ``invert_z`` swaps the two ends for stacks stored high-Z-first.
 
+    ``volume`` may be any array-like with ``shape`` and Z slicing, such as a
+    :class:`pandorica.io.amira.LazyAmiraVolume`: only the face slices are read.
+
     :return: ``[n, Y, X]`` with ``1 <= n <= Z``.
     """
-    volume = np.asarray(volume)
+    if not hasattr(volume, "shape"):
+        volume = np.asarray(volume)
     n = max(1, min(int(n_slices), volume.shape[0]))
     take_high = (face == "top") == (not invert_z)
-    return volume[-n:] if take_high else volume[:n]
+    return np.asarray(volume[-n:] if take_high else volume[:n])
 
 
 def zmax_face(

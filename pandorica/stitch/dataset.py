@@ -164,6 +164,29 @@ class Section:
         self._volume = vol
         return vol
 
+    def open_volume(self, downscale: int = 1):
+        """
+        This section's ``[Z, Y, X]`` volume for slab-wise reading, optionally downsampled.
+
+        Returns the loaded array when one is cached (in-memory sections, or after
+        :meth:`load_volume`), unchanged. Otherwise returns a
+        :class:`~pandorica.io.amira.LazyAmiraVolume`, which reads only the slices asked
+        for; like :meth:`load_volume` it sets :attr:`pixel_size` (scaled by ``downscale``)
+        and :attr:`origin` from the header.
+        """
+        if self.image_path is None:
+            raise ValueError(f"section {self.name!r} has no image volume")
+        if self._volume is not None:
+            return self._volume
+
+        from pandorica.io.amira import LazyAmiraVolume
+
+        vol = LazyAmiraVolume(self.image_path, downscale=downscale)
+        self.origin = np.asarray(vol.origin, dtype=float)
+        if vol.pixel_size:
+            self.pixel_size = float(vol.pixel_size) * downscale
+        return vol
+
     def drop_volume(self) -> None:
         self._volume = None
 

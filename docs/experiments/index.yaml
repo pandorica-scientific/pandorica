@@ -52,3 +52,11 @@ experiments:
     refs: ["docs/experiments/EXP-006-release-1.8.0-against-1.7.0.md", "CHANGELOG.md [1.8.0]"]
     output: "Curated joins unchanged (image F1 0.937; graph-only 0.936 -> 0.935, one join to a deleted piece). Image path: same poses and joins on MaleMeiosis and Monopoles, FemalePN sec12->sec13 19 -> 37 of 41 reference joins. Graph-only median pose error: Monopoles 3,226 -> 630 A, MaleMeiosis 1,051 -> 514 A."
     source: local-scratch
+  - id: EXP-007
+    date: "2026-12-07"
+    intent: "Read section volumes slab by slab (LazyAmiraVolume) and warp only each section's canvas footprint: same output as 1.8.1, and how much memory and time each saves"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-007-lazy-input-slabs-and-footprint-warp.md", "CHANGELOG.md [Unreleased]"]
+    output: "Outputs byte-identical to 1.8.1 (curated, FemalePN, MaleMeiosis; curated F1 0.937). Slab reader: peak memory FemalePN 6.95 -> 2.39 GB, MaleMeiosis 2.18 -> 1.12 GB, curated 1.80 -> 0.73 GB; total time FemalePN -18%, MaleMeiosis -7%, curated +3%. Footprint warp: no time saved (GPU -4% to +1%, CPU -3% of export), memory up; dropped. Side finding: CPU and GPU warps differ in 1.8.1 (rounding, edge band)."
+    source: local-scratch

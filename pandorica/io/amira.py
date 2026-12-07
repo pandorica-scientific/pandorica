@@ -674,27 +674,19 @@ def _pixel_size_A(
     return round(float(px), 3), physical_size, transformation
 
 
-def read_amira_volume(
-    p: str,
-) -> Tuple[np.ndarray, float, np.ndarray, np.ndarray]:
-    """Load an AmiraMesh image lattice from ``p``.
+def _volume_layout(p: str):
+    """Header facts of an AmiraMesh image lattice, read without touching the voxels.
 
-    Supports ASCII and binary ``byte`` / ``sbyte`` / ``float`` lattices.
-    Returns ``(image, pixel_size_A, physical_size, transformation)``; the last two
-    are the BoundingBox's upper and lower (origin) corners ``(x, y, z)`` in Å.
+    :return: ``(nx, ny, nz, dtype, pixel_size_A, physical_size, origin, is_ascii,
+        data_offset)``; ``data_offset`` is the byte offset of the first voxel.
     """
     head = _peek_header(p, n=32768)
     nx, ny, nz, bbox, dtype, unit, is_ascii = _parse_volume_header(head, p)
     px, physical_size, transformation = _pixel_size_A(nx, bbox, unit)
-    voxels = int(nx) * int(ny) * int(nz)
-
     if is_ascii:
-        data_offset = _find_ascii_lattice_offset(p)
-        if data_offset < 0:
+        offset = _find_ascii_lattice_offset(p)
+        if offset < 0:
             raise AmiraFormatError(f"{_osp.basename(p)}: ASCII data section (@1) not found")
-        with open(p, "rb") as f:
-            f.seek(data_offset)
-            img = np.fromfile(f, dtype=dtype, sep=" ", count=voxels)
     else:
         # Read from the '@1' marker: Amira (and write_amira_volume_streamed) end the
         # file with a newline after the data, so taking the last bytes of the file
@@ -703,6 +695,27 @@ def read_amira_volume(
         if offset < 0:
             raise AmiraFormatError(f"{_osp.basename(p)}: binary '@1' data marker not found")
         offset += 4
+    return nx, ny, nz, dtype, px, physical_size, transformation, is_ascii, offset
+
+
+def read_amira_volume(
+    p: str,
+) -> Tuple[np.ndarray, float, np.ndarray, np.ndarray]:
+    """Load an AmiraMesh image lattice from ``p``.
+
+    Supports ASCII and binary ``byte`` / ``sbyte`` / ``float`` lattices.
+    Returns ``(image, pixel_size_A, physical_size, transformation)``; the last two
+    are the BoundingBox's upper and lower (origin) corners ``(x, y, z)`` in Å.
+    To read only some slices, use :class:`LazyAmiraVolume`.
+    """
+    nx, ny, nz, dtype, px, physical_size, transformation, is_ascii, offset = _volume_layout(p)
+    voxels = int(nx) * int(ny) * int(nz)
+
+    if is_ascii:
+        with open(p, "rb") as f:
+            f.seek(offset)
+            img = np.fromfile(f, dtype=dtype, sep=" ", count=voxels)
+    else:
         img = np.fromfile(p, dtype=dtype, offset=offset, count=voxels)
 
     if img.size < voxels:
@@ -714,6 +727,121 @@ def read_amira_volume(
         img = (img.astype(np.uint8) + 128).astype(np.uint8)
     img = img.reshape((nz, ny, nx))
     return img, px, physical_size, transformation
+
+
+class LazyAmiraVolume:
+    """
+    A read-only ``[Z, Y, X]`` view of an Amira image lattice that reads only what is asked.
+
+    Opening reads the header alone. ``vol[k]`` (one Z index) and ``vol[a:b:s]`` (a Z
+    slice) read just those slices from disk, so a caller that walks a volume slab by slab,
+    or needs only its top and bottom faces, never holds the whole multi-GB lattice.
+    ``downscale`` decimates all three axes on read, exactly like
+    ``read_amira_volume(p)[0][::d, ::d, ::d]``: Z indices count decimated slices. An
+    ``sbyte`` lattice is shifted to ``uint8`` as :func:`read_amira_volume` does.
+    ``np.asarray(vol)`` reads the whole (decimated) volume.
+
+    ASCII lattices cannot be read part-way; they are read whole on first access and kept.
+
+    :param path: the ``.am`` image file.
+    :param downscale: integer decimation step for all three axes (``>= 1``).
+    :raises AmiraFormatError: a malformed header, or a binary file shorter than its header
+        says (checked on opening, not halfway through a read).
+    """
+
+    ndim = 3
+
+    def __init__(self, path: str, downscale: int = 1):
+        d = int(downscale)
+        if d < 1:
+            raise ValueError(f"downscale must be >= 1, got {downscale!r}")
+        nx, ny, nz, dtype, px, physical_size, origin, is_ascii, offset = _volume_layout(path)
+        self.path = path
+        self.downscale = d
+        self.pixel_size = px  # Å, of the full-resolution lattice
+        self.physical_size = physical_size
+        self.origin = origin
+        self._dims = (int(nz), int(ny), int(nx))
+        self._file_dtype = np.dtype(dtype)
+        self._ascii = is_ascii
+        self._offset = offset
+        self._whole: Optional[np.ndarray] = None
+        self.dtype = np.dtype(np.uint8) if self._file_dtype == np.int8 else self._file_dtype
+        self.shape = tuple(-(-n // d) for n in self._dims)
+        if not is_ascii:
+            voxels = nz * ny * nx
+            have = (_osp.getsize(path) - offset) // self._file_dtype.itemsize
+            if have < voxels:
+                raise AmiraFormatError(
+                    f"{_osp.basename(path)}: lattice has {max(have, 0)} voxels, expected {voxels}"
+                )
+
+    def __len__(self) -> int:
+        return self.shape[0]
+
+    def __repr__(self) -> str:
+        return (
+            f"LazyAmiraVolume({self.path!r}, downscale={self.downscale}, shape={self.shape}, "
+            f"dtype={self.dtype})"
+        )
+
+    def __getitem__(self, key) -> np.ndarray:
+        n = self.shape[0]
+        if isinstance(key, (int, np.integer)) and not isinstance(key, bool):
+            k = int(key) + (n if int(key) < 0 else 0)
+            if not 0 <= k < n:
+                raise IndexError(f"slice {int(key)} out of range for a volume of {n} slices")
+            return self._read(range(k, k + 1))[0]
+        if isinstance(key, slice):
+            return self._read(range(*key.indices(n)))
+        raise TypeError(
+            f"LazyAmiraVolume takes one Z index or one Z slice, not {type(key).__name__}"
+        )
+
+    def __array__(self, dtype=None, copy=None) -> np.ndarray:
+        arr = self[:]
+        return arr if dtype is None else arr.astype(dtype, copy=False)
+
+    def _read(self, ks: range) -> np.ndarray:
+        """Decimated slices ``ks`` as one ``[len(ks), Y', X']`` array."""
+        if self._ascii:
+            if self._whole is None:
+                img = read_amira_volume(self.path)[0]
+                d = self.downscale
+                self._whole = np.ascontiguousarray(img[::d, ::d, ::d])
+            return self._whole[np.asarray(ks, dtype=np.intp)]
+        nz, ny, nx = self._dims
+        d = self.downscale
+        plane = ny * nx
+        step_bytes = plane * self._file_dtype.itemsize
+        with open(self.path, "rb") as f:
+            if d == 1 and ks.step == 1 and len(ks) > 0:
+                # One contiguous run of slices: a single read.
+                f.seek(self._offset + ks.start * step_bytes)
+                out = np.fromfile(f, dtype=self._file_dtype, count=len(ks) * plane)
+                if out.size != len(ks) * plane:
+                    self._short(ks.stop - 1)
+                out = out.reshape(len(ks), ny, nx)
+            else:
+                out = np.empty((len(ks), self.shape[1], self.shape[2]), self._file_dtype)
+                for i, k in enumerate(ks):
+                    f.seek(self._offset + k * d * step_bytes)
+                    raw = np.fromfile(f, dtype=self._file_dtype, count=plane)
+                    if raw.size != plane:
+                        self._short(k)
+                    out[i] = raw.reshape(ny, nx)[::d, ::d]
+        if self._file_dtype == np.int8:
+            # Same mapping as read_amira_volume: wrap to uint8, then shift by 128.
+            u = out.view(np.uint8)
+            np.add(u, 128, out=u, casting="unsafe")
+            out = u
+        return out
+
+    def _short(self, k: int) -> None:
+        raise AmiraFormatError(
+            f"{_osp.basename(self.path)}: file changed since it was opened "
+            f"(slice {k} is cut short)"
+        )
 
 
 def _find_ascii_lattice_offset(p: str) -> int:
@@ -1315,6 +1443,7 @@ __all__ = [
     "read_spatial_graph",
     "read_segmented_points",
     "read_amira_volume",
+    "LazyAmiraVolume",
     "write_spatial_graph",
     "write_amira_volume_streamed",
     "sort_tomogram_files",
