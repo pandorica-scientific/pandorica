@@ -72,3 +72,33 @@ def test_signalling_nan_in_an_optional_field_reads_as_nan_without_warning(tmp_pa
         g = amira.read_spatial_graph(path)
     t = g.point_float_fields["thickness"]
     assert t[0] == 1.0 and np.isnan(t[1]) and t[2] == 3.0
+
+
+def test_binary_blocks_read_past_byte_and_double_fields(tmp_path):
+    # A binary AmiraMesh file may declare byte, short or double fields before the int and float
+    # ones; the reader must step over them, not stop at the first.
+    header = (
+        "# AmiraMesh BINARY-LITTLE-ENDIAN 2.1\n\n"
+        "define ROWS 3\n\n"
+        "ROWS { byte Flags } @1\n"
+        "ROWS { double[2] Values } @2\n"
+        "ROWS { ushort Codes } @3\n"
+        "ROWS { int[2] Matches } @4\n\n"
+        "# Data section follows\n"
+    )
+    flags = np.array([1, 0, 255], "<u1")
+    values = np.arange(6, dtype="<f8").reshape(3, 2) / 4
+    codes = np.array([7, 65535, 3], "<u2")
+    matches = np.array([[0, 1], [2, 3], [4, 5]], "<i4")
+    body = b"".join(
+        f"@{n}\n".encode() + a.tobytes() + b"\n"
+        for n, a in enumerate((flags, values, codes, matches), start=1)
+    )
+    p = tmp_path / "blocks.am"
+    p.write_bytes(header.encode("iso-8859-1") + body)
+    _, counts, _, blocks = amira._read_binary_blocks(str(p))
+    assert counts["ROWS"] == 3
+    assert blocks[1].ravel().tolist() == [1, 0, 255]
+    assert np.allclose(blocks[2], values)
+    assert blocks[3].ravel().tolist() == [7, 65535, 3]
+    assert blocks[4].tolist() == matches.tolist()

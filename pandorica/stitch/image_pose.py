@@ -61,9 +61,12 @@ _MIN_CELLS = 12  # and at least this many correspondences, for a stable fit
 # the affine only when the residual stretch clears a gate (else keep the validated rigid).
 _AFFINE_HALF = 20  # small match window: minimises within-window-deformation aniso bias
 _ANISO_GATE = 0.02  # commit aniso/shear only if max(sx,sy)/min(sx,sy)-1 exceeds this
-# The fitted affine is committed as it is: real sections differ in area by up to 17%
-# (FemalePN, measured alike by this fit and by the microtubule joins), so no physical band
-# is imposed. A stretch the microtubules reject is dropped by gate_coarse_scale.
+# The fitted affine is committed as it is, not clamped: real sections differ in area by up
+# to 17% (FemalePN, measured alike by this fit and by the microtubule joins). A stretch far
+# beyond that (outside _STRETCH_BAND per axis or in area) is an overfit: the rigid pose is kept
+# and the interface is flagged. On the microtubule path gate_coarse_scale also drops a stretch
+# the microtubules reject; on the image-only path the band is the only check.
+_STRETCH_BAND = (0.75, 1.33)
 
 # Rotation = the angle with the most weighted RANSAC inlier SUPPORT (not a central-disk
 # NCC peak), which resolves the 180° branch by image consensus: a wrong flip leaves few
@@ -544,8 +547,6 @@ def image_only_poses(
         # but KEEP the RANSAC rotation (it already beat its 180° flip on support). Flag.
         if not trans_ok:
             shift = np.zeros(2)
-        if is_flagged or not trans_ok:
-            flagged.append(label)
 
         # Default to the validated rigid pose. Then, with the angle locked, fit a
         # small-window affine on its own RANSAC inliers and COMMIT the (sx, sy)/shear it
@@ -553,6 +554,7 @@ def image_only_poses(
         # sections fit ~identity, so this is a no-op there; see the probe constants above).
         sx = sy = 1.0
         aniso_committed = False
+        stretch_refused = False
         rel = geo.centroid_pose(rot, float(shift[0]) * pxf, float(shift[1]) * pxf, center * pxf)
         if trans_ok:
             # The affine window AND cell grid scale with the face so each cell covers a
@@ -578,13 +580,27 @@ def image_only_poses(
             if ref is not None:
                 L, shift_aff, (sx, sy), n_aff = ref
                 stretch = max(sx, sy) / max(min(sx, sy), 1e-9) - 1.0
-                if stretch > _ANISO_GATE and n_aff >= _MIN_CELLS:
+                lo, hi = _STRETCH_BAND
+                if not (lo <= sx and sy <= hi and lo <= sx * sy <= hi):
+                    stretch_refused = True
+                    sx = sy = 1.0
+                elif stretch > _ANISO_GATE and n_aff >= _MIN_CELLS:
                     c_phys = center * pxf
                     t_rel = c_phys - L @ c_phys + shift_aff * pxf
                     rel = pose_from_matrix(L, t_rel)
                     aniso_committed = True
         poses.append(compose_poses(poses[-1], rel))
-        reasons = [r for r, bad in (("sign", is_flagged), ("shift", not trans_ok)) if bad]
+        reasons = [
+            r
+            for r, bad in (
+                ("sign", is_flagged),
+                ("shift", not trans_ok),
+                ("stretch", stretch_refused),
+            )
+            if bad
+        ]
+        if reasons:
+            flagged.append(label)
         review = f"  NEEDS REVIEW ({'+'.join(reasons)})" if reasons else ""
         aniso_note = f"  aniso=({sx:.3f},{sy:.3f})" if aniso_committed else ""
         log(
@@ -624,12 +640,13 @@ def image_only_poses(
     if flagged:
         log(
             f"  [image-pose] {len(flagged)}/{n - 1} interface(s) flagged for review "
-            f"(sign and/or shift): {', '.join(flagged)}"
+            f"(sign, shift or stretch): {', '.join(flagged)}"
         )
         log(
             "  [image-pose] NOTE: 'sign' = the 180° flip is weak on near-circular "
             "faces; 'shift' = too few cells agreed, so the interface kept a "
-            "rotation-only rigid (decorrelated gap or a wrong rotation) — verify "
-            "flagged interfaces visually."
+            "rotation-only rigid (decorrelated gap or a wrong rotation); 'stretch' = "
+            f"the fitted stretch lay outside {_STRETCH_BAND[0]}–{_STRETCH_BAND[1]}, so the "
+            "rigid pose was kept — verify flagged interfaces visually."
         )
     return poses

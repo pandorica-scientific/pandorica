@@ -27,7 +27,8 @@ from pandorica.stitch.transform.solver import (
     Pose,
     apply_pose,
     invert_pose,
-    make_pose,
+    linear_part,
+    pose_from_matrix,
 )
 from pandorica.stitch.geometry import pose_to_pixel
 from pandorica.stitch.dataset import Dataset
@@ -55,8 +56,9 @@ class FramedWarp:
     Each interface warp is fit in the **previous** section's local Å frame
     (mapping the rigidly-aligned moving face onto the fixed reference face). To
     apply it in the export's output frame we map a query point back through that
-    section's absolute ``frame_pose``, evaluate the base displacement, then rotate
-    the displacement (by the frame's rotation+scale) into the output frame.
+    section's absolute ``frame_pose``, evaluate the base displacement, then carry the
+    displacement into the output frame by the frame's linear part ``L``
+    (``P(x + d) = P(x) + L·d``, stretch included).
 
     ``make_inverse_map`` only needs ``.accepted`` and ``.displacement(xy)``, with
     ``xy`` in the same units as the paired pose. ``coord_to_A`` converts those
@@ -68,14 +70,14 @@ class FramedWarp:
         self.accepted = bool(base.accepted)
         self._base = base
         self._inv = invert_pose(frame_pose)
-        self._rot = make_pose(frame_pose["Angle"], 0.0, 0.0, frame_pose["Scale"])
+        self._lin = pose_from_matrix(linear_part(frame_pose), np.zeros(2))
         self._k = coord_to_A
 
     def displacement(self, xy: np.ndarray) -> np.ndarray:
         xy = np.asarray(xy, dtype=float)
         local = apply_pose(self._inv, xy) * self._k  # prev-section local, Å
         d = self._base.displacement(local)  # Å displacement
-        return apply_pose(self._rot, d) / self._k  # back to working unit
+        return apply_pose(self._lin, d) / self._k  # back to working unit
 
 
 class _SumWarp:

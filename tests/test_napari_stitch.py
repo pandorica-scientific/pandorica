@@ -262,6 +262,17 @@ def test_framed_warp_maps_through_frame_pose():
     assert fw.accepted
 
 
+def test_framed_warp_carries_the_frame_stretch():
+    # An anisotropic frame pose: a local displacement d is d' = L d in the output frame
+    # (P(x + d) = P(x) + L d), not its mean rotation and scale applied to d.
+    base = _MockWarp(lambda u: np.tile([[10.0, -6.0]], (len(u), 1)))
+    L = rotation_matrix(20.0) @ np.diag([1.15, 0.92])
+    P = pose_from_matrix(L, np.array([50.0, -20.0]))
+    u = np.array([[3.0, 7.0], [-4.0, 2.0]])
+    d = st.FramedWarp(base, P, coord_to_A=1.0).displacement(apply_pose(P, u))
+    assert np.allclose(d, (L @ np.array([10.0, -6.0]))[None].repeat(2, 0))
+
+
 def test_framed_warp_coord_to_A_scaling():
     base = _MockWarp(lambda u: np.full_like(u, 4.0))  # constant 4 Å displacement
     P = dict(IDENTITY)

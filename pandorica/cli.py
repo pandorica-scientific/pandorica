@@ -316,21 +316,29 @@ def _score_command(output: str, truth: str, data: str | None, as_json: bool) -> 
 
     from pandorica.stitch import score as sc
 
-    record = sc.load_record(output)
-    gt = sc.load_truth(truth)
-    dataset = None
-    if data is not None:
-        from pandorica.stitch.dataset import load_dataset
-
-        dataset = load_dataset(data)
-        coarse_gt = os.path.join(data, "coarse_gt.json")
-        if not gt.poses and os.path.isfile(coarse_gt):
-            with open(coarse_gt) as f:
-                gt.poses = json.load(f)
     try:
+        record = sc.load_record(output)
+    except FileNotFoundError:
+        _error_panel(
+            Console(),
+            f"no stitch_record.json in {output}: it is written by pandorica 1.8.0 and later",
+            title="cannot score",
+        )
+        raise SystemExit(1)
+    try:
+        gt = sc.load_truth(truth)
+        dataset = None
+        if data is not None:
+            from pandorica.stitch.dataset import load_dataset
+
+            dataset = load_dataset(data)
+            coarse_gt = os.path.join(data, "coarse_gt.json")
+            if not gt.poses and os.path.isfile(coarse_gt):
+                with open(coarse_gt) as f:
+                    gt.poses = json.load(f)
         result = sc.score(record, gt, dataset)
-    except ValueError as e:
-        _error_panel(Console(), str(e), title="cannot score")
+    except (OSError, ValueError, KeyError) as e:  # AmiraFormatError is a ValueError
+        _error_panel(Console(), f"{type(e).__name__}: {e}", title="cannot score")
         raise SystemExit(1)
     if as_json:
         click.echo(json.dumps(result, indent=1))

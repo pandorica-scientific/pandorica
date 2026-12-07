@@ -51,11 +51,22 @@ _ENC = "iso-8859-1"
 _DATA_MARKER_TXT = "# Data section follows"
 _DATA_MARKER_BIN = b"# Data section follows\n"
 
-# Field declaration: ``LOCATION { float|int[K]? Name } @N``, where LOCATION is a declared
-# row set (``VERTEX``, ``EDGE``, ``POINT`` in a spatial graph; ``MATCHINGS`` etc. in a
-# serial-section stack).
+# Field declaration: ``LOCATION { type[K]? Name } @N``, where LOCATION is a declared row set
+# (``VERTEX``, ``EDGE``, ``POINT`` in a spatial graph; ``MATCHINGS`` etc. in a serial-section
+# stack). Every AmiraMesh element type is known, so a binary reader can step over a field it
+# does not use; values are little-endian on the wire.
+_WIRE_DTYPES = {
+    "byte": np.dtype("u1"),
+    "short": np.dtype("<i2"),
+    "ushort": np.dtype("<u2"),
+    "int": np.dtype("<i4"),
+    "float": np.dtype("<f4"),
+    "double": np.dtype("<f8"),
+}
 _DECL_RE = re.compile(
-    r"^\s*([A-Za-z_]\w*)\s*\{\s*" r"(float|int)(?:\[(\d+)\])?\s+(\w+)\s*\}\s*@(\d+)\s*$"
+    r"^\s*([A-Za-z_]\w*)\s*\{\s*"
+    r"(byte|short|ushort|int|float|double)(?:\[(\d+)\])?\s+(\w+)\s*\}"
+    r"\s*@(\d+)\s*$"
 )
 _DEFINE_RE = re.compile(r"^\s*define\s+([A-Za-z_]\w*)\s+(\d+)\s*$")
 _AT_LINE_RE = re.compile(r"^@(\d+)\s*$")
@@ -208,7 +219,7 @@ def _parse_header_lines(
         if m:
             section, base, k, name, n = m.group(1, 2, 3, 4, 5)
             ncols = int(k) if k else 1
-            dtype = np.dtype("<f4") if base == "float" else np.dtype("<i4")
+            dtype = _WIRE_DTYPES[base]
             specs[int(n)] = (section, ncols, dtype, name)
     return counts, specs
 
@@ -486,18 +497,18 @@ def _assemble_spatial_graph(
         if ncols == 1:
             arr = arr.ravel()
         # Promote floats to float64 for consistency across binary / ASCII
-        # sources; ints stay int32 (their wire type) since precision isn't
+        # sources; integer fields keep their wire type since precision isn't
         # at stake. Amira marks missing values in optional fields with signalling
         # NaNs; they stay NaN, without numpy's "invalid value" warning.
         if dtype.kind == "f":
             with np.errstate(invalid="ignore"):
                 arr = arr.astype(np.float64)
         if section == "VERTEX":
-            (vertex_int if dtype.kind == "i" else vertex_float)[name] = arr
+            (vertex_int if dtype.kind in "iu" else vertex_float)[name] = arr
         elif section == "EDGE":
-            (edge_int if dtype.kind == "i" else edge_float)[name] = arr
+            (edge_int if dtype.kind in "iu" else edge_float)[name] = arr
         elif section == "POINT":
-            (point_int if dtype.kind == "i" else point_float)[name] = arr
+            (point_int if dtype.kind in "iu" else point_float)[name] = arr
 
     return SpatialGraph(
         vertices=vertices,

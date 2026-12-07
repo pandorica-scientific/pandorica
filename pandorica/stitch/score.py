@@ -16,7 +16,8 @@ truth JSON or an Amira Serial Section Aligner ``SerialSectionStack`` file::
       "ignore": [[section, edge], ...],
       "unsure": [[k, edge_a, end_a, edge_b, end_b], ...],
       "poses": {"<section k>-><section k+1>": {"angle": deg, "tx": Å, "ty": Å, "sx": 1, "sy": 1,
-                                               "cx": Å, "cy": Å}}
+                                               "cx": Å, "cy": Å}},
+      "sections": ["<section 0>", "<section 1>", ...]
     }
 
 * ``joins`` — the curated continuations across interface ``k``: edge ``edge_a`` of
@@ -33,6 +34,9 @@ truth JSON or an Amira Serial Section Aligner ``SerialSectionStack`` file::
   ``R(angle) · diag(sx, sy)`` about ``(cx, cy)``, then shifted by ``(tx, ty)``. The recorder
   rotates about the centroid of the moving face ends and stores that point, because which
   ends count as face ends has changed between versions.
+* ``sections`` (optional) — the section names the truth was curated on, in stack order. When
+  given, a stitch record of other sections is refused instead of scored interface by
+  interface against the wrong ones.
 
 Every predicted join falls in exactly one category, checked in this order: ``correct``
 (it is a truth join), ``ignored`` (it touches an ignored piece), ``wrong_partner`` (one of
@@ -44,7 +48,7 @@ precision is correct joins over all scored predicted joins (the unsure ones are 
 import json
 from dataclasses import dataclass, field
 from os.path import isdir, join
-from typing import Dict, Iterable, List, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
@@ -63,21 +67,28 @@ class Truth:
     ignore: Set[Tuple[int, int]] = field(default_factory=set)
     unsure: Set[Join] = field(default_factory=set)
     poses: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    sections: Optional[List[str]] = None
 
 
 def truth_from_serial_section_stack(path: str) -> Truth:
-    """The joins and unmatched ends of an Amira ``SerialSectionStack`` file."""
+    """
+    The joins and unmatched ends of an Amira ``SerialSectionStack`` file. Manual and automatic
+    matches are truth joins; temporary ones (type 2, not confirmed) are ``unsure``.
+    """
     from pandorica.io.amira import SerialSectionStack, read_serial_section_stack
 
     stack = read_serial_section_stack(path)
-    joins = {(k, *map(int, row)) for k, m in enumerate(stack.matches) for row in m}
+    joins, unsure = set(), set()
+    for k, (m, types) in enumerate(zip(stack.matches, stack.match_types)):
+        for row, t in zip(m, types):
+            (unsure if int(t) == 2 else joins).add((k, *map(int, row)))
     unmatched = {
         (k, side, int(i) // 2, int(i) % 2)
         for k, sides in enumerate(stack.end_states)
         for side, states in enumerate(sides)
         for i in np.flatnonzero(states == SerialSectionStack.UNMATCHED)
     }
-    return Truth(joins=joins, unmatched_ends=unmatched)
+    return Truth(joins=joins, unmatched_ends=unmatched, unsure=unsure)
 
 
 def load_truth(path: str) -> Truth:
@@ -92,6 +103,7 @@ def load_truth(path: str) -> Truth:
         ignore={tuple(int(v) for v in p) for p in d.get("ignore", [])},
         unsure={tuple(int(v) for v in j) for j in d.get("unsure", [])},
         poses=dict(d.get("poses", {})),
+        sections=d.get("sections"),
     )
 
 
@@ -104,6 +116,8 @@ def save_truth(truth: Truth, path: str) -> None:
         "unsure": sorted(list(j) for j in truth.unsure),
         "poses": truth.poses,
     }
+    if truth.sections is not None:
+        d["sections"] = list(truth.sections)
     with open(path, "w") as f:
         json.dump(d, f, indent=1)
 
@@ -238,6 +252,17 @@ def score(record: dict, truth: Truth, dataset=None) -> dict:
     :return: the :func:`score_joins` result plus ``"pose_rms_A"`` (``{label: rms}``,
         empty without a dataset or truth poses).
     """
+    if truth.sections is not None and list(truth.sections) != list(record["sections"]):
+        raise ValueError(
+            f"truth sections {truth.sections} do not match the record's {record['sections']}"
+        )
+    n_interfaces = len(record["interfaces"])
+    beyond = sorted({j[0] for j in truth.joins | truth.unsure if j[0] >= n_interfaces})
+    if beyond:
+        raise ValueError(
+            f"the truth has joins at interface {beyond[0]}, the record only "
+            f"{n_interfaces} interface(s): it was curated on other sections"
+        )
     result = score_joins(record_joins(record), truth)
     result["pose_rms_A"] = {}
     if dataset is not None and truth.poses:

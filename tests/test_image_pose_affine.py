@@ -214,3 +214,33 @@ def test_image_only_poses_keeps_a_large_real_stretch(monkeypatch):
     y = np.array([[x, z] for x in (64.0, 128.0, 192.0) for z in (64.0, 128.0, 192.0)])
     expected = y @ L_true.T + t_true
     assert np.abs(apply_pose(poses[1], y) - expected).max() < 1.5
+
+
+def test_image_only_poses_refuses_a_stretch_no_section_shows(monkeypatch):
+    # A fitted stretch far outside any real section (here 1.40 x 1.50, area 2.1) is an overfit:
+    # the rigid pose is kept and the interface is flagged for review. On the image-only path
+    # nothing else checks the stretch.
+    monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
+    face0 = _texture(256, seed=5)
+    face1 = _render(face0, np.eye(2), np.array([7.0, -4.0]), noise=3.0)
+    ds = io.Dataset(
+        folder="mem",
+        sections=[
+            _mem_section("s0", 0, np.repeat(face0[None], 3, axis=0), 1.0),
+            _mem_section("s1", 1, np.repeat(face1[None], 3, axis=0), 1.0),
+        ],
+    )
+    over = (np.diag([1.40, 1.50]), np.zeros(2), (1.40, 1.50), 50)
+    monkeypatch.setattr(ip, "_affine_refine", lambda *a, **k: over)
+    seen, logged = [], []
+    poses = ip.image_only_poses(
+        ds,
+        load_downscale=1,
+        n_slices=3,
+        match_search=40,
+        on_interface=lambda info: seen.append(info),
+        log=lambda msg, *a, **k: logged.append(str(msg)),
+    )
+    assert seen[0]["aniso_committed"] is False
+    assert np.linalg.det(linear_part(poses[1])) == pytest.approx(1.0, abs=1e-6)
+    assert any("NEEDS REVIEW (stretch)" in m for m in logged)

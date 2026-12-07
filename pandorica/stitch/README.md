@@ -101,7 +101,11 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    the rescue (match fraction, shift coherence); the decided joins feed the final
    warp, the QC certificate and the exported network.
 
-4. **Relative rigid fit + global pose solve.** Each interface yields a relative
+4. **Relative rigid fit + global pose solve.** The search matcher starts from the
+   coarse rotation twice, in place and with the two faces' centres of ends aligned,
+   and keeps the start that matches more ends (identity is the last fallback): the
+   matcher reaches at most 2,500 Å, and section frames can be offset by more
+   (1.5–4.9 µm on Monopoles). Each interface yields a relative
    rigid transform; absolute section poses come from a **global least-squares
    solve** (`transform/solver.py`, gauge-anchored at section 0) rather than
    greedy center-out chaining. Greedy chaining drifts — most damagingly in

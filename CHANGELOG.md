@@ -34,8 +34,11 @@ written before 1.8.0.
 * **💾 Amira I/O:**
   * *✨ New*: `read_serial_section_stack` reads the joins and end states of an Amira Serial
     Section Aligner `SerialSectionStack` file.
-  * *🐛 Bugfixes*: reading a spatial graph no longer warns `invalid value encountered in cast`.
-    Amira marks missing values in optional fields with signalling NaNs; they still read as NaN.
+  * *🐛 Bugfixes*:
+    * Reading a spatial graph no longer warns `invalid value encountered in cast`. Amira marks
+      missing values in optional fields with signalling NaNs; they still read as NaN.
+    * A binary file with a `byte`, `short`, `ushort` or `double` field is read past it; reading
+      stopped at the first such field, and the fields after it were missing.
   * *🗑️ Removed*: `SpatialGraph.coordinate_unit` (coordinates are always Å after reading).
 * **🧵 Stitcher:**
   * *✨ New*: every export writes `stitch_record.json`: section names, poses, and each exported
@@ -51,7 +54,9 @@ written before 1.8.0.
       3.5 µm; FemalePN sections really differ in area by 0.84–1.17. FemalePN sec12→sec13, which the
       microtubule stage did not recover, now decides 47 joins (was 27), 37 of the 41 decided from
       the hand-recorded pose (was 19). MaleMeiosis, Monopoles and the curated stack are unchanged
-      (curated F1 0.937). The microtubule scale gate remains the check on the stretch.
+      (curated F1 0.937). A stretch outside 0.75–1.33 (per axis or in area), far beyond any real
+      section, is refused: the rigid pose is kept and the interface flagged for review
+      (`stretch`). On the microtubule path the scale gate also checks it.
     * The graph-only path connects all 10 Monopoles interfaces (was 4; the other 6 had 0–7 joins).
       Its rotation seed turned the moving face in place, with no shift, and the matcher reaches only
       2,500 Å, but Monopoles' section frames are offset by 1.5–4.9 µm. The seed is now tried in
@@ -59,6 +64,9 @@ written before 1.8.0.
       kept. Monopoles now has 772–1,097 joins per interface, 64–80% matched; 10,044 of the 10,538
       joins of the image path are shared. FemalePN sec12→sec13 goes from 0 to 24 joins. The image
       path does not use this seed.
+    * The export carries the fine warp into the output frame by the section pose's full 2×2 part.
+      It used the pose's mean rotation and scale, so on a stretched pose the warp's correction
+      was off by that stretch (up to 17% on FemalePN). Graph and volume still agree.
   * *🗑️ Removed*:
     * Options: `zblend` (the Z-blend is always on), `trim_to_mts` / `mt_pad_frac`,
       `qc_max_tangent_deg`, the pose-smoothness prior (`lambda_smooth`) and the affine pose solve
@@ -81,7 +89,9 @@ written before 1.8.0.
   * *🐛 Bugfixes*: the Coarse GT Recorder stores each pose's rotation centre (`cx`, `cy`) in
     `coarse_gt.json` and shows a saved pose about it. It turned a saved pose about the centroid of
     today's face ends, which since 1.6.0 are not the ends it was recorded with: up to 1,343 Å off
-    on a large rotation (FemalePN sec12→sec13), 2–242 Å elsewhere (EXP-005).
+    on a large rotation (FemalePN sec12→sec13), 2–242 Å elsewhere (EXP-005). A
+    `coarse_gt.json` that cannot be read is refused; it was read as empty, so the next save
+    overwrote every pose in it.
   * *🗑️ Removed*: the face-image checks of *Run stitch*, the *Z-blend warp* checkbox (always
     on), the WasSplit filter, and reading the `scale` key of `coarse_gt.json` (it holds `sx`, `sy`).
 * **⌨️ CLI:**
@@ -89,7 +99,9 @@ written before 1.8.0.
     truth (a `SerialSectionStack` file or a truth JSON): join recall, precision and F1, the wrong
     joins by kind, and with `--data` the pose error against `coarse_gt.json`, each pose read about
     its stored rotation centre. Every interface is listed, also one without joins. Joins the
-    curator marked as unsure are counted apart and left out of the score.
+    curator marked as unsure, and temporary matches of a `SerialSectionStack`, are counted apart
+    and left out of the score. A truth JSON may list its `sections`; a stitch of other sections,
+    or with fewer interfaces than the truth, is refused.
 * **📝 Docs**: the READMEs, `HOW_IT_WORKS.md` and the stitch map describe only what the code does;
   experiment EXP-004 records the shape-context measurement, EXP-005 the check of the hand-recorded
   poses.

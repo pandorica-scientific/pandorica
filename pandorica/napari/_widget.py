@@ -721,22 +721,29 @@ class CoarseGTWidget(QWidget):
         # previous one (interface counts and section identities won't match).
         self._cancel_prefill()
         self._hybrid_angles = None
-        self.gt = self._read_gt()
-        labels = [self.dataset.interface_label(k) for k in range(len(self.dataset) - 1)]
-        no_centre = [
-            lab for lab in labels if lab in self.gt and not {"cx", "cy"} <= set(self.gt[lab])
-        ]
-        if no_centre:
-            # Without its centre a saved pose cannot be shown as it was recorded, and saving
-            # would overwrite the file: refuse the dataset.
+        # A file that cannot be read, or a saved pose without its centre, refuses the dataset:
+        # the pose could not be shown as recorded, and saving would overwrite the file.
+        problem = None
+        try:
+            self.gt = self._read_gt()
+        except (OSError, ValueError) as e:
+            problem = f"cannot be read ({e})"
+        else:
+            labels = [self.dataset.interface_label(k) for k in range(len(self.dataset) - 1)]
+            no_centre = [
+                lab for lab in labels if lab in self.gt and not {"cx", "cy"} <= set(self.gt[lab])
+            ]
+            if no_centre:
+                problem = (
+                    "has poses without a rotation centre (cx, cy), written before 1.8.0: "
+                    f"{', '.join(no_centre)}. Add the centres to the file first"
+                )
+        if problem:
             self.dataset = None
+            self.gt = {}
             self.iface_combo.clear()
             self._clear_layers()
-            self._log(
-                f"Not loaded: {join(folder, GT_FILENAME)} has poses without a rotation centre "
-                f"(cx, cy), written before 1.8.0: {', '.join(no_centre)}. "
-                "Add the centres to the file first."
-            )
+            self._log(f"Not loaded: {join(folder, GT_FILENAME)} {problem}.")
             return
         self.iface_combo.blockSignals(True)
         self.iface_combo.clear()
@@ -1135,14 +1142,15 @@ class CoarseGTWidget(QWidget):
         return join(self.dataset.folder, GT_FILENAME)
 
     def _read_gt(self) -> Dict[str, dict]:
+        """The saved poses, or ``{}`` when there is no file yet; raises if it cannot be read."""
         p = self._gt_path()
-        if os.path.isfile(p):
-            try:
-                with open(p) as f:
-                    return json.load(f)
-            except Exception:  # noqa: BLE001
-                return {}
-        return {}
+        if not os.path.isfile(p):
+            return {}
+        with open(p) as f:
+            gt = json.load(f)
+        if not isinstance(gt, dict):
+            raise ValueError("not a JSON object")
+        return gt
 
     def _save_interface(self) -> None:
         if self.dataset is None:

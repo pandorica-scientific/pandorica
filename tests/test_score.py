@@ -134,6 +134,15 @@ def test_truth_from_stack_has_joins_and_unmatched_ends(stack_path):
     assert truth.unmatched_ends == {(0, 1, 1, 0)}
 
 
+def test_temporary_stack_matches_are_unsure_not_truth(tmp_path):
+    # Amira match type 2 is "temporary": not confirmed by the curator, so not a truth join.
+    p = tmp_path / "SerialSectionStack.am"
+    p.write_text(_STACK.replace("@10\n0\n1\n0\n", "@10\n0\n2\n0\n"), encoding="iso-8859-1")
+    truth = sc.load_truth(str(p))
+    assert truth.joins == {(0, 0, 1, 2, 0), (1, 0, 1, 0, 0)}
+    assert truth.unsure == {(0, 1, 1, 0, 0)}
+
+
 def test_truth_json_round_trip(tmp_path):
     truth = sc.Truth(
         joins={(0, 3, 1, 4, 0)},
@@ -141,6 +150,7 @@ def test_truth_json_round_trip(tmp_path):
         ignore={(1, 7)},
         unsure={(1, 2, 0, 3, 1)},
         poses={"a->b": {"angle": 2.0, "tx": 1.0, "ty": -1.0, "cx": 5.0, "cy": 6.0}},
+        sections=["a", "b"],
     )
     path = str(tmp_path / "truth.json")
     sc.save_truth(truth, path)
@@ -355,3 +365,23 @@ def test_cli_lists_an_interface_without_joins(tmp_path, monkeypatch):
     assert res.exit_code == 0, res.output
     row = next(line for line in res.output.splitlines() if line.startswith("sec0->sec1"))
     assert row.split() == ["sec0->sec1", "0", "0", "0", "60"]
+
+
+def test_score_rejects_a_truth_for_other_sections(tmp_path):
+    record = {
+        "sections": ["sec0", "sec1"],
+        "poses": [make_pose()] * 2,
+        "interfaces": [{"label": "sec0->sec1", "chained": True, "joins": []}],
+    }
+    with pytest.raises(ValueError, match="truth sections"):
+        sc.score(record, sc.Truth(joins=set(), sections=["sec1", "sec2"]))
+    with pytest.raises(ValueError, match="interface 3"):
+        sc.score(record, sc.Truth(joins={(3, 0, 1, 0, 0)}))
+
+
+def test_cli_reports_a_missing_record_without_a_traceback(tmp_path):
+    tpath = str(tmp_path / "truth.json")
+    sc.save_truth(sc.Truth(joins=set()), tpath)
+    res = CliRunner().invoke(main, ["score", str(tmp_path), tpath])
+    assert res.exit_code == 1
+    assert "stitch_record.json" in res.output and "Traceback" not in res.output
