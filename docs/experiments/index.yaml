@@ -28,3 +28,19 @@ experiments:
     refs: ["docs/experiments/EXP-003-join-decision-vs-curated-amira.md", "CHANGELOG.md [1.6.0]"]
     output: "Image-coarse path F1 0.787 (1.5.0) -> 0.928 (1.6.0), wrong-partner joins 82 -> 6; graph-only path F1 0.574 -> 0.936; one curated 5-section stack."
     source: local-scratch
+  - id: EXP-004
+    date: "2026-12-07"
+    intent: "Shape-context term of the search matcher (constellation_weight, off by default) against the curated stack, before its removal in 1.8.0"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-004-shape-context-term-before-removal.md", "CHANGELOG.md [1.8.0]"]
+    output: "Best weight 0.3: +3 (image path) and +4 (graph-only) of 1,226 curated joins, one wrong partner fewer, F1 0.937 -> 0.938 and 0.936 -> 0.938; weight 0.5: image path worse (F1 0.935). Removed; one curated stack."
+    source: local-scratch
+  - id: EXP-005
+    date: "2026-12-07"
+    intent: "Hand-recorded poses (coarse_gt.json) of FemalePN, MaleMeiosis and Monopoles, checked against the joins' affine and the image overlap"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-005-hand-recorded-poses-checked.md", "CHANGELOG.md [1.8.0]"]
+    output: "MaleMeiosis and Monopoles hand poses within 160-640 A of the reference; all four FemalePN hand poses off by 900-3,200 A. Image coarse pose wrong on 3 of 18 interfaces; FemalePN sec12->sec13 not recovered (27 joins, 41 from the hand pose, 19 shared). The scorer reads hand poses about the wrong centre (up to 1,343 A)."
+    source: local-scratch

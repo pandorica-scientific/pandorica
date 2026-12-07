@@ -28,9 +28,7 @@ def main(argv=None) -> None:
     viewer = napari.Viewer(title="PANDORICA — Serial Section Stitcher")
     validator = StitchValidatorWidget(viewer)
     gt = CoarseGTWidget(viewer)
-    viewer.window.add_dock_widget(
-        validator, name="Serial Section Stitcher", area="right"
-    )
+    viewer.window.add_dock_widget(validator, name="Serial Section Stitcher", area="right")
     viewer.window.add_dock_widget(gt, name="Coarse GT Recorder", area="right")
 
     if folder:

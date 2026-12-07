@@ -14,20 +14,19 @@ Runs in any conda env with napari installed.
 2. **Run stitch** → solves per-section poses, overlays the **aligned**
    microtubules (toggle the `raw:*` layers to compare), aligns the volume image
    layers in place (via layer affine — no resampling), and fills a per-interface
-   **QC table** (match fraction, incoherence, warp/QC pass, plus the hybrid
-   coarse angle + intensity verdict).
+   **QC table** (match fraction, incoherence, tangent, warp/QC pass, plus the hybrid
+   coarse angle and its flag).
 3. **Export** → warps the volumes and graphs under the solved poses into
    `<folder>/stitched_output/` (`stitched_volume.am`, `stitched_spatialGraph.am`,
    `stitch_log.txt`). Use *Export downscale* > 1 to validate a multi-GB stack fast.
 
 **Warp options (export box):**
 - *Apply TPS warp* — the fine guarded deformation (vorticity-bounded; softness via
-  the *Warp vorticity max* knob in the Run box — lower = smoother).
-- *Z-blend warp* — Z-varying symmetric warp (each section's two faces carry
-  half their interface residual, blended through Z) instead of one warp per section.
+  the *Warp vorticity max* knob in the Run box — lower = smoother). Each interface
+  warp is split half-and-half between the two sections it joins and blended through Z.
 - *Image-fill MT-free regions* — fits an extra image-derived warp (masked block
   matching) only in the gaps with no microtubules, confined there (zero-anchored at
-  MTs) and carried through the same Z-blend. *Image-fill metric*: `mi` (mutual
+  MTs) and blended through Z the same way. *Image-fill metric*: `mi` (mutual
   information — default, contrast/blur-robust), `grad` (edges), `ncc` (CLAHE).
 
 **Performance (export box):**
@@ -58,7 +57,11 @@ Step through each interface *n→n+1*: the **fixed** top-face endpoints of *n* (
 and the **moving** bottom-face endpoints of *n+1* (orange ×) are shown. Dial in the
 **angle** (slider / spinbox, rotation about the moving centroid) and **translation**
 (spinboxes, or tick *Grab* and drag in the canvas) until the microtubules line up,
-then **Save GT for interface**. Writes/updates `<folder>/coarse_gt.json`:
+then **Save GT for interface**. Writes/updates `<folder>/coarse_gt.json`, with the
+rotation centre `cx`, `cy` (Å) next to the pose: which ends count as face ends has
+changed between versions, so the centre is stored rather than recomputed. A saved pose
+is shown about its stored centre. A file written before 1.8.0 has no centre and is
+refused, so nothing in it is overwritten.
 
 **Boundary-face images** (recommended for precise alignment): *Load face
 projections (slow)* reads each volume once and makes a **Z-max projection** of the
@@ -71,7 +74,8 @@ endpoint markers; toggle/hide them like any napari layer, and flip a layer's
 contrast in napari if features read inverted.
 
 ```json
-{ "sec10->sec11": { "angle": -42.0, "tx": 130.5, "ty": -88.2, "n_fixed": 61, "n_moving": 58 } }
+{ "sec10->sec11": { "angle": -42.0, "tx": 130.5, "ty": -88.2, "sx": 1.0, "sy": 0.94,
+                    "cx": 58199.0, "cy": 52456.3, "n_fixed": 61, "n_moving": 58 } }
 ```
 
 *Prefill from auto coarse* seeds the angle from the hybrid coarse estimate so you

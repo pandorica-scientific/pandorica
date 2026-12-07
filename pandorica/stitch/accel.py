@@ -27,10 +27,8 @@ from pandorica.stitch.transform.solver import Pose, linear_part
 
 def gpu_available() -> bool:
     """True if a non-CPU torch device (CUDA or MPS) is usable."""
-    try:
-        import torch
-    except Exception:  # noqa: BLE001
-        return False
+    import torch
+
     return bool(torch.cuda.is_available() or torch.backends.mps.is_available())
 
 
@@ -38,10 +36,8 @@ def pick_device(prefer_gpu: bool = True) -> str:
     """Choose a torch device string: 'cuda' > 'mps' > 'cpu'."""
     if not prefer_gpu:
         return "cpu"
-    try:
-        import torch
-    except Exception:  # noqa: BLE001
-        return "cpu"
+    import torch
+
     if torch.cuda.is_available():
         return "cuda"
     if torch.backends.mps.is_available():
@@ -71,13 +67,11 @@ def device_free_bytes(device: str) -> Optional[int]:
     Free device memory in bytes, or ``None`` when the device has no query API.
 
     CUDA exposes :func:`torch.cuda.mem_get_info` (free, total). MPS has no
-    free-memory API as of torch 2.12 — return ``None`` and let callers choose
-    a conservative fallback.
+    free-memory API — return ``None`` and let callers choose a conservative
+    fallback.
     """
-    try:
-        import torch
-    except Exception:  # noqa: BLE001
-        return None
+    import torch
+
     if device == "cuda" and torch.cuda.is_available():
         try:
             free, _ = torch.cuda.mem_get_info()
@@ -206,9 +200,7 @@ def warp_volume_torch(
         gx = 2.0 * src[..., 0] / max(w_in - 1, 1) - 1.0
         gy = 2.0 * src[..., 1] / max(h_in - 1, 1) - 1.0
         grid_xy = torch.stack([gx, gy], dim=-1).reshape(z1 - z0, hc, wc, 2)
-        vin = torch.as_tensor(
-            np.asarray(volume[z0:z1], np.float32), device=dev
-        ).unsqueeze(
+        vin = torch.as_tensor(np.asarray(volume[z0:z1], np.float32), device=dev).unsqueeze(
             1
         )  # [n,1,Hin,Win]
         sampled = F.grid_sample(

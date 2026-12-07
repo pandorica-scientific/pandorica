@@ -17,8 +17,9 @@ import numpy as np
 from pandorica.io.amira import read_spatial_graph
 from pandorica.stitch.dataset import Dataset, Section
 from pandorica.stitch.stitch import export_stitched
+from pandorica.stitch.transform.solver import make_pose
 
-_IDENTITY = {"Angle": 0.0, "Tx": 0.0, "Ty": 0.0, "Scale": 1.0}
+_IDENTITY = make_pose(0.0, 0.0, 0.0, 1.0)
 
 
 def _steep_piece(x0: float, dx: float, z0: float) -> np.ndarray:
@@ -33,8 +34,9 @@ def _steep_piece(x0: float, dx: float, z0: float) -> np.ndarray:
 
 
 def _section(idx: int, coords: np.ndarray) -> Section:
-    return Section(name=f"sec{idx}", index=idx, image_path=None, coord_path=None,
-                   coords=coords, pixel_size=1.0)
+    return Section(
+        name=f"sec{idx}", index=idx, image_path=None, coord_path=None, coords=coords, pixel_size=1.0
+    )
 
 
 def test_steep_join_with_opposite_xy_wobble_stays_one_edge(tmp_path):
@@ -45,8 +47,12 @@ def test_steep_join_with_opposite_xy_wobble_stays_one_edge(tmp_path):
     ds = Dataset(folder=str(tmp_path), sections=[s0, s1])
 
     written = export_stitched(
-        ds, [_IDENTITY, _IDENTITY], str(tmp_path), write_volume=False,
-        interface_id_pairs=[[(0, 0, 1.0)]], interface_accepted=[True],
+        ds,
+        [_IDENTITY, _IDENTITY],
+        str(tmp_path),
+        write_volume=False,
+        interface_id_pairs=[[(0, 0, 1.0)]],
+        interface_accepted=[True],
     )
 
     g = read_spatial_graph(written["graph"])

@@ -27,6 +27,12 @@ def _grid(n=41, lo=-5.0, hi=5.0):
     return x, y, x[1] - x[0], y[1] - y[0]
 
 
+def _sample(d, x, y):
+    """Displacement of the deformation ``d`` on the grid ``x`` × ``y`` as ``U[H, W, 2]``."""
+    X, Y = np.meshgrid(x, y)
+    return d.displacement(np.column_stack([X.ravel(), Y.ravel()])).reshape(len(y), len(x), 2)
+
+
 def _field_from_uxy(x, y, ux_fn, uy_fn):
     """Build U[H, W, 2] from analytic u_x(x, y), u_y(x, y)."""
     X, Y = np.meshgrid(x, y)
@@ -53,7 +59,7 @@ def test_pure_rotation():
     x, y, dx, dy = _grid()
     angle = 10.0
     d = syn.rigid(angle, (0.0, 0.0))
-    U = dg.displacement_grid(d, x, y, is_displacement=True)
+    U = _sample(d, x, y)
     assert np.allclose(dg.jacobian_det(U, dx, dy), 1.0, atol=1e-6)
     expected_curl = 2.0 * np.sin(np.deg2rad(angle))
     assert np.allclose(dg.curl(U, dx, dy), expected_curl, atol=1e-6)
@@ -91,7 +97,7 @@ def test_simple_shear():
 def test_strong_vortex_folds_and_fails_certificate():
     x, y, dx, dy = _grid(n=81, lo=-8.0, hi=8.0)
     d = syn.vortex(center=(0.0, 0.0), strength=5.0, radius=3.0)
-    U = dg.displacement_grid(d, x, y, is_displacement=True)
+    U = _sample(d, x, y)
 
     assert dg.min_det_j(U, dx, dy) < 0.0  # genuine foldover
     assert dg.okubo_weiss(U, dx, dy).min() < 0.0  # rotation-dominated core
@@ -109,7 +115,7 @@ def test_moderate_swirl_passes_detj_but_vorticity_gate_catches_it():
     """
     x, y, dx, dy = _grid(n=81, lo=-8.0, hi=8.0)
     d = syn.vortex(center=(0.0, 0.0), strength=1.5, radius=3.0)
-    U = dg.displacement_grid(d, x, y, is_displacement=True)
+    U = _sample(d, x, y)
 
     assert dg.min_det_j(U, dx, dy) > 0.05  # no foldover — det J gate would pass
     assert dg.vorticity_max(U, dx, dy) > 1.0  # but it swirls hard
@@ -133,32 +139,6 @@ def test_weak_smooth_field_passes_certificate():
 
 
 # --------------------------------------------------------------------------- #
-# Inverse consistency
-# --------------------------------------------------------------------------- #
-def test_inverse_consistency_true_inverse_is_zero():
-    angle, t = 12.0, np.array([2.0, -1.0])
-    a = np.deg2rad(angle)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
-
-    def fwd(p):
-        return p @ R.T + t
-
-    def inv(p):
-        return (p - t) @ R  # R^T applied on the right == inverse rotation
-
-    pts = np.random.default_rng(0).uniform(-5, 5, size=(50, 2))
-    res = dg.inverse_consistency(fwd, inv, pts, rho=2.0)
-    assert res["max_rho"] == pytest.approx(0.0, abs=1e-9)
-
-
-def test_inverse_consistency_wrong_inverse_is_nonzero():
-    d = syn.rigid(20.0, (3.0, 3.0))
-    pts = np.random.default_rng(1).uniform(-5, 5, size=(50, 2))
-    res = dg.inverse_consistency(d.apply_xy, lambda p: p, pts, rho=1.0)
-    assert res["max_rho"] > 1.0
-
-
-# --------------------------------------------------------------------------- #
 # Validation
 # --------------------------------------------------------------------------- #
 def test_partials_rejects_bad_shape():
@@ -166,6 +146,8 @@ def test_partials_rejects_bad_shape():
         dg.jacobian_det(np.zeros((4, 4)))
 
 
-def test_resolve_rejects_unusable_object():
-    with pytest.raises(TypeError):
-        dg.inverse_consistency(object(), object(), np.zeros((3, 2)))
+def test_padded_grid_covers_the_padded_box():
+    pts, dx, dy, lo, hi = dg.padded_grid([0.0, 10.0], [4.0, 10.0], 5, 0.25)
+    assert np.allclose(lo, [-1.0, 9.75]) and np.allclose(hi, [5.0, 10.25])
+    assert pts.shape == (25, 2) and dx == pytest.approx(1.5) and dy == pytest.approx(0.125)
+    assert np.allclose(pts[:5, 1], 9.75) and np.allclose(pts[:5, 0], np.linspace(-1, 5, 5))

@@ -5,7 +5,7 @@
 # See LICENSE for details.
 
 """
-Tests for the ρ scale unit (``scale.py``) and boundary-end extraction (``mt_endpoints.py``).
+Tests for boundary-end extraction (``mt_endpoints.py``).
 
 All cases use small hand-built synthetic graphs so the expected values are
 exact; no dataset required.
@@ -15,44 +15,12 @@ import numpy as np
 import pytest
 
 from pandorica.stitch.matching.mt_endpoints import face_endpoints
-from pandorica.stitch.transform.scale import rho
 
 
 def _line_mt(mt_id, xy, z_vals):
     """One straight MT: column-0 id, fixed (x, y), varying z → [n, 4]."""
     x, y = xy
     return np.array([[mt_id, x, y, z] for z in z_vals], dtype=float)
-
-
-# --------------------------------------------------------------------------- #
-# rho
-# --------------------------------------------------------------------------- #
-def test_rho_uniform_spacing():
-    """
-    On a 1-D chain spaced 2.0 apart every nearest-neighbour distance is 2.0,
-    so ρ (the mean NN distance) is exactly 2.0.
-    """
-    coords = np.array(
-        [
-            [0, 0.0, 0.0, 0.0],
-            [0, 2.0, 0.0, 0.0],
-            [0, 4.0, 0.0, 0.0],
-            [0, 6.0, 0.0, 0.0],
-        ],
-        dtype=float,
-    )
-    assert rho(coords) == pytest.approx(2.0)
-
-
-def test_rho_accepts_xyz_only():
-    """rho works on a bare [N, 3] cloud as well as the [N, 4] contract."""
-    xyz = np.array([[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [6.0, 0.0, 0.0]], dtype=float)
-    assert rho(xyz) == pytest.approx(3.0)
-
-
-def test_rho_rejects_bad_shape():
-    with pytest.raises(ValueError):
-        rho(np.zeros((5, 2)))
 
 
 # --------------------------------------------------------------------------- #
@@ -70,8 +38,9 @@ def _vertical(mt_id, xy, z0, z1, step=100.0):
 
 def _section():
     """Two vertical MTs spanning the whole section, so each has a tip at both faces."""
-    return np.vstack([_vertical(0, (0.0, 0.0), 0.0, 2000.0),
-                      _vertical(1, (500.0, 0.0), 0.0, 2000.0)])
+    return np.vstack(
+        [_vertical(0, (0.0, 0.0), 0.0, 2000.0), _vertical(1, (500.0, 0.0), 0.0, 2000.0)]
+    )
 
 
 def test_top_face_takes_high_z_tips_and_bottom_low_z():
@@ -107,8 +76,9 @@ def test_zone_on_the_bottom_face_measures_up_from_the_bottom():
 
 def test_tip_is_found_along_the_path_not_by_z():
     """A wavy MT whose highest point is interior: its tip is the path end, not that point."""
-    wavy = _path(2, [(0.0, 900.0, 0.0), (0.0, 900.0, 900.0), (300.0, 900.0, 1990.0),
-                     (600.0, 900.0, 1900.0)])
+    wavy = _path(
+        2, [(0.0, 900.0, 0.0), (0.0, 900.0, 900.0), (300.0, 900.0, 1990.0), (600.0, 900.0, 1900.0)]
+    )
     coords = np.vstack([_section(), wavy])
     tip = {e["id"]: e for e in face_endpoints(coords, "top")}[2]
     assert tip["pos"] == pytest.approx([600.0, 900.0, 1900.0])

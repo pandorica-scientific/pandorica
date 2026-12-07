@@ -215,9 +215,7 @@ def load_dataset(folder: str) -> Dataset:
     else:
         pairs = [(None, c) for c in sorted(coord_paths)]
 
-    names = _derive_names(
-        [_stem(coord or img, i) for i, (img, coord) in enumerate(pairs)]
-    )
+    names = _derive_names([_stem(coord or img, i) for i, (img, coord) in enumerate(pairs)])
     sections: List[Section] = []
     load_errors: List[str] = []
     for i, (img, coord) in enumerate(pairs):
@@ -231,9 +229,7 @@ def load_dataset(folder: str) -> Dataset:
             if c is not None and len(c):
                 coords = np.asarray(c, dtype=float)
         sections.append(
-            Section(
-                name=names[i], index=i, image_path=img, coord_path=coord, coords=coords
-            )
+            Section(name=names[i], index=i, image_path=img, coord_path=coord, coords=coords)
         )
 
     # Files were found but none yielded usable content (no image volume and no

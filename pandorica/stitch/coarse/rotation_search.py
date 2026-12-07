@@ -29,11 +29,9 @@ from dataclasses import dataclass
 import numpy as np
 
 from pandorica.stitch.matching.matcher import match_sections
-from pandorica.stitch.coarse.cpd import (
-    cpd_rotation_search,
-    _consensus,
-    _median_nn,
-)
+from pandorica.stitch.transform.solver import rotation_matrix
+from pandorica.stitch import geometry as geo
+from pandorica.stitch.coarse.cpd import cpd_rotation_search, _consensus
 
 # Degeneracy thresholds (tunable; defaults from the two validation datasets).
 _FLIP_RATIO_MIN = 1.3  # peak/180°-lag below this ⇒ 180° (sign) ambiguous
@@ -41,24 +39,6 @@ _ANISOTROPY_MAX = 12.0  # PCA λmax/λmin above this ⇒ near-collinear (bundle)
 _ANGULAR_UNIFORMITY_MAX = 0.85  # axial resultant above this ⇒ strongly oriented
 _MARGIN_MIN = 1.5  # peak/2nd-basin below this ⇒ weakly determined
 _MATCH_MIN = 0.3  # absolute matched-fraction floor
-
-
-def _xy(eps) -> np.ndarray:
-    return np.array([e["pos"][:2] for e in eps], dtype=float)
-
-
-def _rotate_endpoints(eps, angle_deg, center, target):
-    """Rotate endpoints about ``center`` by ``angle_deg``, then shift center→target."""
-    a = np.deg2rad(angle_deg)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
-    out = []
-    for e in eps:
-        p = e["pos"].copy()
-        d = e["dir"].copy()
-        p[:2] = R @ (p[:2] - center) + target
-        d[:2] = R @ d[:2]
-        out.append({**e, "pos": p, "dir": d})
-    return out
 
 
 def _regime(xy: np.ndarray):
@@ -77,12 +57,9 @@ class RotationEstimate:
 
     angle: float
     match_fraction: float
-    peak_margin: float  # peak / 2nd-best basin (≥40° away)
     flip_ratio: float  # peak / 180°-lag basin (low ⇒ sign-ambiguous)
     anisotropy: float
     angular_uniformity: float
-    n_ref: int
-    n_mov: int
 
     @property
     def degenerate(self) -> bool:
@@ -96,16 +73,13 @@ class RotationEstimate:
     @property
     def confident(self) -> bool:
         # Gate on the matched fraction + the robust degeneracy flags (which include
-        # the 180° flip-ratio). peak_margin is reported but NOT gated on: with the
-        # loose coarse gate its chance floor is high, so it is advisory
-        # only. Tight-gate inlier-significance is a later matcher-hardening step.
+        # the 180° flip-ratio).
         return self.match_fraction >= _MATCH_MIN and not self.degenerate
 
 
 def _rot_consensus(mov_xy, ref_xy, angle_deg, mc, rc, tol):
     """Rotation-only consensus inliers at ``angle_deg`` (centroid-aligned)."""
-    a = np.deg2rad(angle_deg)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    R = rotation_matrix(angle_deg)
     mapped = (mov_xy - mc) @ R.T + rc
     n, _ = _consensus(mapped, ref_xy, tol)
     return n
@@ -118,12 +92,12 @@ _CPD_BASIN_MARGIN_MIN = 1.5
 
 def _cpd_estimate(ref_eps, mov_eps, rxy, w, n_seeds, quantile) -> RotationEstimate:
     """RotationEstimate from the multi-seed CPD search, with flip diagnostics."""
-    mxy = _xy(mov_eps)
+    mxy = geo.endpoints_xy(mov_eps)
     est = cpd_rotation_search(rxy, mxy, w=w, n_seeds=n_seeds, inlier_quantile=quantile)
     aniso, ang_u = _regime(rxy)
     # flip_ratio: consensus at the chosen angle vs its 180° branch (the bundle
     # sign-ambiguity diagnostic the hybrid fusion gates on).
-    tol = 0.6 * _median_nn(rxy)
+    tol = 0.6 * geo.median_nn_spacing(rxy)
     rc, mc = rxy.mean(0), mxy.mean(0)
     n_peak = _rot_consensus(mxy, rxy, est.angle, mc, rc, tol)
     n_flip = _rot_consensus(mxy, rxy, est.angle + 180.0, mc, rc, tol)
@@ -137,12 +111,9 @@ def _cpd_estimate(ref_eps, mov_eps, rxy, w, n_seeds, quantile) -> RotationEstima
     return RotationEstimate(
         angle=est.angle,
         match_fraction=n_peak / denom,
-        peak_margin=est.basin_margin,
         flip_ratio=flip_ratio,
         anisotropy=aniso,
         angular_uniformity=ang_u,
-        n_ref=len(ref_eps),
-        n_mov=len(mov_eps),
     )
 
 
@@ -177,12 +148,12 @@ def global_rotation_search(
     """
     n_ref, n_mov = len(ref_eps), len(mov_eps)
     if n_ref < 3 or n_mov < 3:
-        return RotationEstimate(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, n_ref, n_mov)
+        return RotationEstimate(0.0, 0.0, 0.0, 0.0, 0.0)
 
-    rxy = _xy(ref_eps)
+    rxy = geo.endpoints_xy(ref_eps)
     if use_cpd:
         return _cpd_estimate(ref_eps, mov_eps, rxy, cpd_w, cpd_seeds, cpd_quantile)
-    rc, mc = rxy.mean(0), _xy(mov_eps).mean(0)
+    rc, mc = rxy.mean(0), geo.endpoints_xy(mov_eps).mean(0)
     angles = np.arange(0.0, 360.0, step)
     denom = max(1, min(n_ref, n_mov))
 
@@ -193,7 +164,7 @@ def global_rotation_search(
     # accumulates many inliers. Count (not fraction) avoids the decoy-inflated
     # denominator.
     def inlier_count(th, gate):
-        movc = _rotate_endpoints(mov_eps, th, mc, rc)
+        movc = geo.transform_endpoints(mov_eps, geo.centroid_pose(th, *(rc - mc), mc))
         _, rx, _, _, _ = match_sections(ref_eps, movc, rho, max_dist_rho=gate)
         return len(rx)
 
@@ -202,8 +173,6 @@ def global_rotation_search(
     peak_th = float(angles[i])
     peak_count = float(counts[i])
 
-    sep = np.abs((angles - peak_th + 180.0) % 360.0 - 180.0)
-    second = float(counts[sep >= 40.0].max()) if np.any(sep >= 40.0) else 0.0
     j = int(np.argmin(np.abs((angles - (peak_th + 180.0)) % 360.0)))
     flip = float(counts[j])
 
@@ -214,7 +183,7 @@ def global_rotation_search(
         fine_gate = min(coarse_gate_rho, 3.0)  # tight gate → precise angle
 
         def fine_residual(th):
-            movc = _rotate_endpoints(mov_eps, th, mc, rc)
+            movc = geo.transform_endpoints(mov_eps, geo.centroid_pose(th, *(rc - mc), mc))
             _, rx, mxc, _, _ = match_sections(ref_eps, movc, rho, max_dist_rho=fine_gate)
             if len(rx) < 3:
                 return np.inf
@@ -231,10 +200,7 @@ def global_rotation_search(
     return RotationEstimate(
         angle=angle,
         match_fraction=final_count / denom,
-        peak_margin=peak_count / max(second, 1e-6),
         flip_ratio=peak_count / max(flip, 1e-6),
         anisotropy=aniso,
         angular_uniformity=ang_u,
-        n_ref=n_ref,
-        n_mov=n_mov,
     )

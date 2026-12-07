@@ -24,6 +24,8 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from pandorica.stitch.geometry import id_groups
+
 # An end deeper than this below the face is not a boundary end (100 nm).
 FACE_ZONE_A = 1000.0
 # Direction window along the path, measured from the tip: skip the first 15 nm, then take
@@ -64,7 +66,8 @@ def face_endpoints(
     :param zone_A: keep a tip only if it lies within this distance of the face, in Å.
     :param dir_skip_A / dir_len_A: direction window along the path from the tip, in Å. Falls
         back to the chord over the whole path when the path is shorter than ``dir_skip_A``.
-    :return: one dict per kept microtubule: ``id``; ``pos``, the tip ``[x, y, z]``; ``dir``,
+    :return: one dict per kept microtubule: ``id``; ``end``, which path end the tip is
+        (``0`` the first point, ``1`` the last); ``pos``, the tip ``[x, y, z]``; ``dir``,
         the unit 3D direction of travel, signed so that a microtubule continuing across the
         gap has nearly equal directions on its two sides (its z component is positive unless
         the path turns back just behind the tip);
@@ -79,12 +82,8 @@ def face_endpoints(
     top = face == "top"
     z_face = coords[:, 3].max() if top else coords[:, 3].min()
     sign = 1.0 if top else -1.0
-    ids = coords[:, 0].astype(int)
-    order = np.argsort(ids, kind="stable")  # stable: keeps each microtubule's path order
-    groups = np.split(order, np.flatnonzero(np.diff(ids[order])) + 1)
-
     out = []
-    for g in groups:
+    for g in id_groups(coords[:, 0].astype(int)):
         p = coords[g, 1:4]
         if len(p) < 2:
             continue
@@ -101,6 +100,13 @@ def face_endpoints(
             d = _chord(p, arc, 0.0, arc[-1])
         if d is None:
             d = np.array([0.0, 0.0, sign])
-        out.append({"id": int(ids[g[0]]), "pos": p[0].copy(), "dir": sign * d,
-                    "zgap": float(zgap)})
+        out.append(
+            {
+                "id": int(coords[g[0], 0]),
+                "end": int(last_is_tip),
+                "pos": p[0].copy(),
+                "dir": sign * d,
+                "zgap": float(zgap),
+            }
+        )
     return out

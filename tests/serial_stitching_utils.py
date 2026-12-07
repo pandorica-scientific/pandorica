@@ -32,16 +32,10 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
 import numpy as np
+from pandorica.stitch.transform.solver import rotation_matrix
 
 # In-plane 90° rotation, used to build the tangential (swirl) displacement.
 _J90 = np.array([[0.0, -1.0], [1.0, 0.0]])
-
-
-def _rot2d(angle_deg: float) -> np.ndarray:
-    """2x2 in-plane rotation matrix for ``angle_deg`` degrees (CCW)."""
-    a = np.deg2rad(angle_deg)
-    c, s = np.cos(a), np.sin(a)
-    return np.array([[c, -s], [s, c]])
 
 
 @dataclass
@@ -74,7 +68,7 @@ class Deformation:
 # --------------------------------------------------------------------------- #
 def rigid(angle_deg: float, t: "tuple[float, float]") -> Deformation:
     """Rotation about Z by ``angle_deg`` then in-plane translation ``t``."""
-    R = _rot2d(angle_deg)
+    R = rotation_matrix(angle_deg)
     t = np.asarray(t, dtype=float)
 
     def fn(xy):
@@ -118,9 +112,7 @@ def smooth_rbf(centers: np.ndarray, amps: np.ndarray, sigma: float) -> Deformati
     )
 
 
-def vortex(
-    center: "tuple[float, float]", strength: float, radius: float
-) -> Deformation:
+def vortex(center: "tuple[float, float]", strength: float, radius: float) -> Deformation:
     """
     Whirlpool stressor: tangential displacement decaying with radius.
 
@@ -220,9 +212,7 @@ def _angle_diff_deg(a: float, b: float) -> float:
     return abs(d)
 
 
-def recovery_error(
-    estimated: Dict, ground_truth: Dict, rho: float = 1.0
-) -> Dict[str, float]:
+def recovery_error(estimated: Dict, ground_truth: Dict, rho: float = 1.0) -> Dict[str, float]:
     """
     Compare a recovered rigid(+scale) transform to the known truth.
 
@@ -242,9 +232,7 @@ def recovery_error(
         gt = np.asarray(ground_truth["t"], dtype=float)
         out["trans_rho"] = float(np.linalg.norm(et - gt) / rho)
     if "scale" in ground_truth:
-        out["scale_err"] = abs(
-            float(estimated.get("scale", 1.0)) - float(ground_truth["scale"])
-        )
+        out["scale_err"] = abs(float(estimated.get("scale", 1.0)) - float(ground_truth["scale"]))
     return out
 
 

@@ -8,31 +8,91 @@
 Geometry helpers for the serial-section stitching pipeline.
 
 The pipeline works on ``[id, x, y, z]`` graphs and 2-D in-plane poses
-``{Angle, Tx, Ty, Scale}`` (physical units). This module:
+(``solver.Pose``, physical units). This module:
 
-* lists boundary-face endpoint positions,
+* lists boundary-face endpoint positions, measures their spacing ρ and maps them
+  through a pose,
 * projects the boundary slices of a volume to a 2-D face image,
-* builds a centroid-anchored pose for the manual GT recorder, and
+* builds a centroid-anchored pose (coarse seeds and the manual GT recorder), and
 * converts a physical-unit pose to the pixel-unit pose the volume applier needs.
 
 The napari-only display glue (pose→napari affine, point reordering, overlay
-colors) lives in ``napari_stitch._geometry``.
+colors) lives in ``pandorica.napari._geometry``.
 """
 
 from typing import Dict, List
 
 import numpy as np
+from scipy.spatial import cKDTree
 
-from pandorica.stitch.transform.solver import Pose, pose_from_matrix
+from pandorica.stitch.transform.solver import (
+    Pose,
+    apply_pose,
+    linear_part,
+    pose_from_matrix,
+    rotation_matrix,
+)
 
 
 def endpoints_xy(endpoints: List[Dict]) -> np.ndarray:
     """``[M, 2]`` XY positions of boundary endpoints (empty if none)."""
     return (
-        np.array([e["pos"][:2] for e in endpoints], dtype=float)
-        if endpoints
-        else np.empty((0, 2))
+        np.array([e["pos"][:2] for e in endpoints], dtype=float) if endpoints else np.empty((0, 2))
     )
+
+
+def id_groups(ids: np.ndarray) -> List[np.ndarray]:
+    """Row indices of each filament id, ids ascending.
+
+    The sort is stable, so each group keeps the input row order: a filament's path
+    order in an ``[id, x, y, z]`` graph.
+    """
+    ids = np.asarray(ids)
+    order = np.argsort(ids, kind="stable")
+    return np.split(order, np.flatnonzero(np.diff(ids[order])) + 1)
+
+
+def median_nn_spacing(xy: np.ndarray, fallback: float = 1.0) -> float:
+    """Median nearest-neighbour distance of a 2-D point set.
+
+    :return: the spacing, or ``fallback`` when there are fewer than two points or
+        the spacing is zero (duplicated points).
+    """
+    xy = np.asarray(xy, dtype=float)
+    if len(xy) < 2:
+        return fallback
+    d, _ = cKDTree(xy).query(xy, k=2)
+    return float(np.median(d[:, 1])) or fallback
+
+
+def endpoint_rho(endpoints: List[Dict]) -> float:
+    """
+    ρ: the median nearest-neighbour spacing of boundary *endpoints* (not section points).
+
+    Matching operates on one endpoint per MT, so the relevant scale is the
+    spacing *between* endpoints — typically thousands of Å — not the dense
+    along-spline point spacing (~100 Å) that the full-section ρ would give. Using
+    the wrong scale shrinks the matcher's distance gate by ~20× and starves it of
+    matches.
+    """
+    return median_nn_spacing(endpoints_xy(endpoints))
+
+
+def transform_endpoints(endpoints: List[Dict], pose: Pose) -> List[Dict]:
+    """Copy endpoints with ``pos`` mapped by the pose and ``dir`` by its linear part.
+
+    A direction is a tangent, so it follows the pose's 2x2 linear map (rotation and any
+    stretch) and is renormalised to a unit 3D vector.
+    """
+    lin = linear_part(pose)
+    out = []
+    for e in endpoints:
+        pos = np.array(e["pos"], dtype=float)
+        d = np.array(e["dir"], dtype=float)
+        pos[:2] = apply_pose(pose, pos[:2][None, :])[0]
+        d[:2] = lin @ d[:2]
+        out.append({**e, "pos": pos, "dir": d / max(np.linalg.norm(d), 1e-12)})
+    return out
 
 
 def pose_to_pixel(pose: Pose, pixel_size: float) -> Pose:
@@ -52,25 +112,29 @@ def pose_to_pixel(pose: Pose, pixel_size: float) -> Pose:
     return out
 
 
-def zmax_face(
+def face_slab(
     volume: np.ndarray, face: str, n_slices: int = 10, invert_z: bool = False
 ) -> np.ndarray:
     """
-    Z-max projection of the ``n_slices`` boundary slices of a ``[Z, Y, X]`` volume.
+    The ``n_slices`` boundary slices of a ``[Z, Y, X]`` volume at ``face``.
 
     With the Z-up convention (array index increasing with Z) the **top** face is the
     high-Z end (last slices) and the **bottom** face the low-Z end (first slices).
     ``invert_z`` swaps the two ends for stacks stored high-Z-first.
 
-    :return: a ``[Y, X]`` maximum-intensity projection of the chosen face slab.
+    :return: ``[n, Y, X]`` with ``1 <= n <= Z``.
     """
     volume = np.asarray(volume)
-    z = volume.shape[0]
-    n = max(1, min(int(n_slices), z))
-    high_is_top = not invert_z
-    take_high = (face == "top") == high_is_top
-    sl = volume[-n:] if take_high else volume[:n]
-    return sl.max(axis=0)
+    n = max(1, min(int(n_slices), volume.shape[0]))
+    take_high = (face == "top") == (not invert_z)
+    return volume[-n:] if take_high else volume[:n]
+
+
+def zmax_face(
+    volume: np.ndarray, face: str, n_slices: int = 10, invert_z: bool = False
+) -> np.ndarray:
+    """``[Y, X]`` maximum-intensity projection of :func:`face_slab`."""
+    return face_slab(volume, face, n_slices, invert_z).max(axis=0)
 
 
 def centroid_pose(
@@ -86,20 +150,16 @@ def centroid_pose(
     Pose that scales then rotates by ``angle_deg`` about ``center_xy``, then
     translates by ``(tx, ty)``.
 
-    Natural parametrisation for the GT recorder: rotating and scaling the moving
-    face about its own centroid keeps it near the fixed face while the operator
-    dials in angle / scale, then ``(tx, ty)`` nudges it into place. Equivalent to
-    ``x' = R · diag(sx, sy) · (x − c) + c + (tx, ty)`` — a centred affine.
+    Rotating and scaling the moving face about its own centroid keeps it near the
+    fixed face (so the matcher's distance gate still engages, and the GT recorder's
+    operator can dial in angle / scale), then ``(tx, ty)`` nudges it into place.
+    Equivalent to ``x' = R · diag(sx, sy) · (x − c) + c + (tx, ty)`` — a centred affine.
 
-    ``sx``/``sy`` default to ``scale`` (isotropic), so the prior similarity
-    signature ``centroid_pose(angle, tx, ty, c, scale)`` is preserved exactly. Pass
-    independent ``sx, sy`` to record anisotropic in-plane compression (the linear
-    part becomes ``R · diag(sx, sy)``, matching ``napari._geometry``'s aniso
-    convention). The full linear part is stored in the ``L*`` keys; ``Angle``/``Scale``
-    are its polar-decomposition view.
+    ``sx``/``sy`` default to ``scale`` (isotropic). Pass independent ``sx, sy`` to
+    record anisotropic in-plane compression (the linear part becomes
+    ``R · diag(sx, sy)``, matching ``napari._geometry``'s aniso convention).
     """
-    a = np.deg2rad(angle_deg)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    R = rotation_matrix(angle_deg)
     sx = float(scale) if sx is None else float(sx)
     sy = float(scale) if sy is None else float(sy)
     L = R @ np.diag([sx, sy])

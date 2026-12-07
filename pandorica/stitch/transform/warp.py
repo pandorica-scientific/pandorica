@@ -29,9 +29,10 @@ from typing import Optional, Sequence
 
 import numpy as np
 from scipy.interpolate import RBFInterpolator
-from scipy.spatial import Delaunay, QhullError, cKDTree
+from scipy.spatial import Delaunay, QhullError
 
-from pandorica.stitch.transform.diagnostics import FieldCertificate
+from pandorica.stitch.geometry import median_nn_spacing
+from pandorica.stitch.transform.diagnostics import FieldCertificate, padded_grid
 
 # Smoothing ladder, in ρ-normalised units (see fit_guarded_warp). 0 = exact
 # interpolation; escalate toward smoother (more diffeomorphism-friendly) fits if
@@ -39,14 +40,6 @@ from pandorica.stitch.transform.diagnostics import FieldCertificate
 # more smoothing than this to satisfy the vorticity bound (it would have to be
 # flattened away entirely), so it is rejected rather than silently over-smoothed.
 _DEFAULT_SMOOTHINGS = (0.0, 1.0, 5.0, 20.0, 100.0)
-
-
-def _median_nn(pts: np.ndarray) -> float:
-    """Median nearest-neighbour distance of a point set (the warp's ρ fallback)."""
-    if len(pts) < 2:
-        return 1.0
-    d, _ = cKDTree(pts).query(pts, k=2)
-    return float(np.median(d[:, 1])) or 1.0
 
 
 @dataclass
@@ -74,11 +67,6 @@ class GuardedWarp:
             return np.zeros_like(xy)
         # Fit lives in ρ-normalised coordinates; map in, evaluate, scale back out.
         return self._rbf((xy - self._center) / self._scale) * self._scale
-
-    def apply_xy(self, xy: np.ndarray) -> np.ndarray:
-        """Map ``[M, 2]`` points through the warp: ``f(x) = x + u(x)``."""
-        xy = np.asarray(xy, dtype=float)
-        return xy + self.displacement(xy)
 
 
 def _identity_warp() -> GuardedWarp:
@@ -211,7 +199,7 @@ def fit_guarded_warp(
     if len(src) < 4:
         return _identity_warp()
 
-    scale = float(rho) if rho else _median_nn(src)
+    scale = float(rho) if rho else median_nn_spacing(src)
     center = src.mean(0)
     srcn = (src - center) / scale
     dstn = (dst - center) / scale
@@ -228,14 +216,7 @@ def fit_guarded_warp(
         fit_dispn = np.vstack([dispn, aug_disp])
 
     # Diagnostic grid over the padded (normalised) source bounding box (original points only).
-    lo, hi = srcn.min(0), srcn.max(0)
-    ext = np.where(hi - lo > 1e-9, hi - lo, 1.0)
-    lo, hi = lo - pad * ext, hi + pad * ext
-    x = np.linspace(lo[0], hi[0], grid_n)
-    y = np.linspace(lo[1], hi[1], grid_n)
-    dx, dy = x[1] - x[0], y[1] - y[0]
-    X, Y = np.meshgrid(x, y)
-    grid_pts = np.column_stack([X.ravel(), Y.ravel()])
+    grid_pts, dx, dy, _, _ = padded_grid(srcn.min(0), srcn.max(0), grid_n, pad)
     mesh_pts = _mesh_check_points(fit_srcn)
 
     last: Optional[GuardedWarp] = None

@@ -21,7 +21,6 @@ BoundingBox Z-origin (up to 8 slices on the metaphase stacks). Covered here:
 """
 
 import numpy as np
-import pytest
 
 from pandorica.io.amira import read_amira_volume, read_segmented_points
 from pandorica.stitch import dataset as io
@@ -156,8 +155,9 @@ def test_slice_inverse_weights_uniform_and_none():
 # end to end: the image of a microtubule sits under its graph point
 # --------------------------------------------------------------------------- #
 def _mem_section(name, i, vol, px, coords, origin=None):
-    s = io.Section(name=name, index=i, image_path="mem", coord_path=None,
-                   coords=coords, pixel_size=px)
+    s = io.Section(
+        name=name, index=i, image_path="mem", coord_path=None, coords=coords, pixel_size=px
+    )
     s._volume = vol
     if origin is not None:
         s.origin = np.asarray(origin, float)
@@ -177,23 +177,26 @@ def _centroid(img, x, y, r=6):
     return np.array([(win * xx).sum(), (win * yy).sum()]) / win.sum()
 
 
-@pytest.mark.parametrize("zblend", [False, True])
-def test_export_puts_microtubule_image_under_its_graph_point(tmp_path, monkeypatch, zblend):
+def test_export_puts_microtubule_image_under_its_graph_point(tmp_path, monkeypatch):
     # Section 1 images one vertical microtubule at (60, 60) on all 9 slices; interface 0
-    # warps it by D(u) = 0.2·(u − 20): the graph puts it at (68, 68) (uniform) or a
-    # depth-dependent share of that (Z-blend). The first-order inverse put the image
-    # ~2.8 px away (uniform); the exact inverse puts it under the graph point.
+    # warps it by D(u) = 0.2·(u − 20): the Z-blend moves the graph point by a
+    # depth-dependent share of that. The exact inverse puts the image under the graph
+    # point, which the first-order inverse did not.
     monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
     z, hw, px = 9, 96, 1.0
     mt0 = np.array([[0, 10.0, 10.0, 0.0], [0, 10.0, 10.0, 8.0]])
     mt1 = np.array([[0, 60.0, 60.0, float(k)] for k in range(z)])
-    ds = io.Dataset(folder=str(tmp_path), sections=[
-        _mem_section("s0", 0, np.zeros((z, hw, hw), np.uint8), px, mt0),
-        _mem_section("s1", 1, _blob_volume(z, hw, 60.0, 60.0), px, mt1),
-    ])
+    ds = io.Dataset(
+        folder=str(tmp_path),
+        sections=[
+            _mem_section("s0", 0, np.zeros((z, hw, hw), np.uint8), px, mt0),
+            _mem_section("s1", 1, _blob_volume(z, hw, 60.0, 60.0), px, mt1),
+        ],
+    )
     lin = _Field(lambda u: 0.2 * (u - 20.0))
-    written = st.export_stitched(ds, [dict(IDENTITY), dict(IDENTITY)], str(tmp_path / "out"),
-                                 write_volume=True, warps=[lin], warp_zblend=zblend)
+    written = st.export_stitched(
+        ds, [dict(IDENTITY), dict(IDENTITY)], str(tmp_path / "out"), write_volume=True, warps=[lin]
+    )
 
     vol = read_amira_volume(written["volume"])[0]
     pts = read_segmented_points(written["graph"])
@@ -201,9 +204,8 @@ def test_export_puts_microtubule_image_under_its_graph_point(tmp_path, monkeypat
     assert len(sec1) == z
     for row in sec1:
         k = int(round(row[3] / px)) - z  # slice within section 1
-        if zblend:
-            share = 0.5 * (1.0 - k / (z - 1))  # +½ W at the low-Z face, none at the top
-            assert np.allclose(row[1:3], 60.0 + share * 0.2 * 40.0, atol=1e-6)
+        share = 0.5 * (1.0 - k / (z - 1))  # +½ W at the low-Z face, none at the top
+        assert np.allclose(row[1:3], 60.0 + share * 0.2 * 40.0, atol=1e-6)
         c = _centroid(vol[z + k], row[1], row[2])
         assert np.linalg.norm(c - row[1:3]) < 0.3, f"slice {k}: image {c}, graph {row[1:3]}"
 
@@ -214,9 +216,12 @@ def test_export_graph_z_starts_at_volume_origin(tmp_path, monkeypatch):
     monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
     px = 2.0
     c = np.array([[0, 20.0, 20.0, 4.0], [0, 20.0, 20.0, 12.0]])
-    ds = io.Dataset(folder=str(tmp_path), sections=[
-        _mem_section("s0", 0, np.zeros((5, 30, 30), np.uint8), px, c, origin=[0, 0, 4.0]),
-    ])
+    ds = io.Dataset(
+        folder=str(tmp_path),
+        sections=[
+            _mem_section("s0", 0, np.zeros((5, 30, 30), np.uint8), px, c, origin=[0, 0, 4.0]),
+        ],
+    )
     written = st.export_stitched(ds, [dict(IDENTITY)], str(tmp_path / "out"), write_volume=True)
     z = np.sort(read_segmented_points(written["graph"])[:, 3])
     np.testing.assert_allclose(z, [0.0, 8.0], atol=1e-4)
@@ -228,25 +233,27 @@ def test_export_graph_z_starts_at_volume_origin(tmp_path, monkeypatch):
 def _write_tiny_am(path, origin, unit="\xc5"):
     nx, ny, nz = 4, 3, 2
     ox, oy, oz = origin
-    head = "\n".join([
-        "# AmiraMesh BINARY-LITTLE-ENDIAN 2.1",
-        "",
-        f"define Lattice {nx} {ny} {nz}",
-        "",
-        "Parameters {",
-        "    Units {",
-        f'        Coordinates "{unit}"',
-        "    }",
-        f"    BoundingBox {ox} {ox + 30} {oy} {oy + 20} {oz} {oz + 10},",
-        '    CoordType "uniform"',
-        "}",
-        "",
-        "Lattice { byte Data } @1",
-        "",
-        "# Data section follows",
-        "@1",
-        "",
-    ]).encode("latin1")
+    head = "\n".join(
+        [
+            "# AmiraMesh BINARY-LITTLE-ENDIAN 2.1",
+            "",
+            f"define Lattice {nx} {ny} {nz}",
+            "",
+            "Parameters {",
+            "    Units {",
+            f'        Coordinates "{unit}"',
+            "    }",
+            f"    BoundingBox {ox} {ox + 30} {oy} {oy + 20} {oz} {oz + 10},",
+            '    CoordType "uniform"',
+            "}",
+            "",
+            "Lattice { byte Data } @1",
+            "",
+            "# Data section follows",
+            "@1",
+            "",
+        ]
+    ).encode("latin1")
     with open(path, "wb") as f:  # Amira ends the data with a newline
         f.write(head + bytes(range(1, nx * ny * nz + 1)) + b"\n")
 

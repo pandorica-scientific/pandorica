@@ -49,7 +49,7 @@ def make_inverse_map(pose: Pose, warp=None) -> Callable[[np.ndarray], np.ndarray
 
     def inverse_map(out_xy: np.ndarray) -> np.ndarray:
         y = np.asarray(out_xy, dtype=float)
-        if warp is not None and getattr(warp, "accepted", False):
+        if warp is not None and warp.accepted:
             y = y - warp.displacement(y)  # warp⁻¹ (small-displacement)
         return apply_pose(inv_pose, y)
 

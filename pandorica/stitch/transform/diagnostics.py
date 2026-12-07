@@ -20,54 +20,34 @@ synthetic test fields and production warps alike.
 
 The map under test is ``f(x) = x + u(x)``; its Jacobian is ``J = I + grad u``.
 Gradients of displacement are dimensionless (displacement and coordinate share a
-length unit), so **det J and curl are already scale-invariant** — only the
-inverse-consistency residual, a length, is normalised by ρ.
+length unit), so **det J and curl are already scale-invariant**.
 """
 
 from dataclasses import dataclass
-from typing import Callable, Dict, Tuple, Union
+from typing import Tuple
 
 import numpy as np
-
-# A map xy->xy may be passed as a plain callable or anything with ``apply_xy``
-# (e.g. a Deformation object).
-MapLike = Union[Callable[[np.ndarray], np.ndarray], object]
 
 
 # --------------------------------------------------------------------------- #
 # Grid sampling
 # --------------------------------------------------------------------------- #
-def displacement_grid(
-    disp: MapLike, x: np.ndarray, y: np.ndarray, is_displacement: bool = True
-) -> np.ndarray:
+def padded_grid(lo, hi, n: int, pad: float):
     """
-    Sample a displacement (or map) onto the regular grid ``x`` × ``y``.
+    Regular ``n × n`` sample grid over the box ``[lo, hi]``, grown by ``pad`` of its
+    extent on every side (a zero extent counts as 1).
 
-    :param disp: A callable (or object with ``displacement``/``apply_xy``) giving
-        either the displacement ``u(x)`` (``is_displacement=True``) or the map
-        ``f(x)`` (``is_displacement=False``) at ``[M, 2]`` points.
-    :param x: 1-D array of grid x-coordinates (columns).
-    :param y: 1-D array of grid y-coordinates (rows).
-    :param is_displacement: Whether ``disp`` returns ``u`` (else the map ``f``).
-    :return: ``U`` of shape ``[len(y), len(x), 2]``.
+    :return: ``(pts, dx, dy, lo, hi)``: ``pts`` is ``[n*n, 2]`` ``(x, y)`` in row-major
+        order, so ``u(pts).reshape(n, n, 2)`` is a field ``U`` for the metrics below;
+        ``lo`` and ``hi`` are the padded corners.
     """
-    X, Y = np.meshgrid(np.asarray(x, float), np.asarray(y, float))  # 'xy' indexing
-    pts = np.column_stack([X.ravel(), Y.ravel()])
-    fn = _resolve(disp, is_displacement)
-    vals = np.asarray(fn(pts), dtype=float)
-    u = vals if is_displacement else vals - pts
-    return u.reshape(Y.shape[0], Y.shape[1], 2)
-
-
-def _resolve(disp: MapLike, is_displacement: bool) -> Callable:
-    """Return the right callable from a callable / Deformation-like object."""
-    if callable(disp):
-        return disp
-    if is_displacement and hasattr(disp, "displacement"):
-        return disp.displacement
-    if not is_displacement and hasattr(disp, "apply_xy"):
-        return disp.apply_xy
-    raise TypeError("disp must be callable or expose displacement/apply_xy")
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    ext = np.where(hi - lo > 1e-9, hi - lo, 1.0)
+    lo, hi = lo - pad * ext, hi + pad * ext
+    x = np.linspace(lo[0], hi[0], n)
+    y = np.linspace(lo[1], hi[1], n)
+    X, Y = np.meshgrid(x, y)
+    return np.column_stack([X.ravel(), Y.ravel()]), x[1] - x[0], y[1] - y[0], lo, hi
 
 
 # --------------------------------------------------------------------------- #
@@ -121,38 +101,14 @@ def _trim(a: np.ndarray, border: int) -> np.ndarray:
     return a[border:-border, border:-border]
 
 
-def min_det_j(
-    U: np.ndarray, dx: float = 1.0, dy: float = 1.0, border: int = 1
-) -> float:
+def min_det_j(U: np.ndarray, dx: float = 1.0, dy: float = 1.0, border: int = 1) -> float:
     """Minimum det J over the interior (most negative = worst foldover)."""
     return float(_trim(jacobian_det(U, dx, dy), border).min())
 
 
-def vorticity_max(
-    U: np.ndarray, dx: float = 1.0, dy: float = 1.0, border: int = 1
-) -> float:
+def vorticity_max(U: np.ndarray, dx: float = 1.0, dy: float = 1.0, border: int = 1) -> float:
     """Maximum absolute vorticity over the interior."""
     return float(np.abs(_trim(curl(U, dx, dy), border)).max())
-
-
-# --------------------------------------------------------------------------- #
-# Inverse consistency
-# --------------------------------------------------------------------------- #
-def inverse_consistency(
-    fwd: MapLike, inv: MapLike, points: np.ndarray, rho: float = 1.0
-) -> Dict[str, float]:
-    """
-    Round-trip residual of ``inv(fwd(x))`` against identity, in units of ρ.
-
-    A genuine forward/inverse pair returns points to themselves (residual ~0); a
-    bad inverse leaves a residual. ``fwd``/``inv`` are maps ``f(x)`` (callables or
-    objects exposing ``apply_xy``).
-    """
-    points = np.asarray(points, dtype=float)
-    f = _resolve(fwd, is_displacement=False)
-    g = _resolve(inv, is_displacement=False)
-    res = np.linalg.norm(g(f(points)) - points, axis=1)
-    return {"max_rho": float(res.max() / rho), "mean_rho": float(res.mean() / rho)}
 
 
 # --------------------------------------------------------------------------- #

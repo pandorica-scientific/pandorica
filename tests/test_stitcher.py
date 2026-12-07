@@ -12,6 +12,7 @@ import pytest
 from pandorica.stitch.pipeline import stitcher
 from pandorica.stitch.transform.solver import (
     IDENTITY,
+    make_pose,
     apply_pose,
     invert_pose,
     compose_poses,
@@ -22,7 +23,7 @@ def _make_stack(n_sections=4, m=12, seed=0):
     """Serial sections with genuine cross-gap continuity (small known rotations)."""
     rng = np.random.default_rng(seed)
     gt = [dict(IDENTITY)]
-    step = {"Angle": 0.5, "Tx": 6.0, "Ty": -3.0, "Scale": 1.0}
+    step = make_pose(0.5, 6.0, -3.0, 1.0)
     for _ in range(n_sections - 1):
         gt.append(compose_poses(gt[-1], step))
     rows = [[] for _ in range(n_sections)]
@@ -47,10 +48,9 @@ def test_candidate_c_runs_and_certifies_clean_stack():
     res = stitcher.stitch_sections(coords)
     assert len(res.poses) == len(coords)
     assert res.poses[0] == IDENTITY
-    assert res.accepted  # no images → intensity not gated; base accepts
+    assert res.accepted
     # hybrid coarse produced one record per interface
     assert len(res.hybrid.records) == len(coords) - 1
-    assert res.intensity == [None] * (len(coords) - 1)
 
 
 def test_candidate_c_recovers_poses():

@@ -7,17 +7,16 @@
 """
 Pandorica's command-line interface.
 
-A ``pandorica`` console script with subcommands; the only one wired today is
-``pandorica stitch``. Flags for ``stitch`` are derived at import time from
-:func:`pandorica.stitch.cli.run_stitch` (same introspection pattern as the
-``tardis_stitch`` wrapper in ``tardis_em``) — adding/renaming a parameter in
+A ``pandorica`` console script with two subcommands: ``pandorica stitch`` and
+``pandorica score`` (a stitch against a curated ground truth). Flags for ``stitch``
+are derived at import time from
+:func:`pandorica.stitch.cli.run_stitch` — adding/renaming a parameter in
 ``run_stitch`` automatically updates the CLI without code changes here.
 
 Rich rendering lives **only in this module**. :func:`pandorica.stitch.cli
-.run_stitch` stays library-pure and continues to default ``log=print``, so
-external callers (e.g. ``tardis_stitch``) keep their existing output style
-without any rich frames colliding with theirs. The rich panel + styled log
-callback are wired up by this CLI alone.
+.run_stitch` stays library-pure and defaults to ``log=print``, so scripts that
+call it get plain output. The rich panel + styled log callback are wired up by
+this CLI alone.
 """
 
 from __future__ import annotations
@@ -36,10 +35,7 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
-try:
-    from pandorica._version import version as _VERSION
-except Exception:  # noqa: BLE001
-    _VERSION = "?"
+from pandorica._version import version as _VERSION
 
 warnings.simplefilter("ignore", UserWarning)
 
@@ -80,9 +76,7 @@ class _PrettyLog:
         if not self._warn_buf:
             return
         text = "\n".join(self._warn_buf).strip()
-        self.console.print(
-            Panel(text, title="warning", border_style="yellow", expand=False)
-        )
+        self.console.print(Panel(text, title="warning", border_style="yellow", expand=False))
         self._warn_buf = []
 
     def _style_status_tokens(self, line: str) -> Text:
@@ -163,9 +157,7 @@ def _summary_panel(console: Console, written: dict) -> None:
             table.add_row(k, str(written[k]))
     if "seconds" in written:
         table.add_row("elapsed", f"{written['seconds']:.1f} s")
-    console.print(
-        Panel(table, title="done", border_style="green", expand=False)
-    )
+    console.print(Panel(table, title="done", border_style="green", expand=False))
 
 
 def _error_panel(console: Console, message: str, title: str = "error") -> None:
@@ -234,7 +226,10 @@ def _build_stitch_options() -> list[click.Option]:
             # an explicit ``default=None`` silently satisfies it (the callback would
             # then run with None). So omit ``default`` for required params.
             opt_kwargs = dict(
-                type=ann, required=required, show_default=True, help=help_text,
+                type=ann,
+                required=required,
+                show_default=True,
+                help=help_text,
             )
             if has_default:
                 opt_kwargs["default"] = default
@@ -246,10 +241,7 @@ def _stitch_short_help() -> str:
     from pandorica.stitch.cli import run_stitch
 
     d = _parse_docstring(inspect.getdoc(run_stitch) or "")
-    return (
-        d.short_description
-        or "Stitch serial-section tomograms into one volume + merged graph."
-    )
+    return d.short_description or "Stitch serial-section tomograms into one volume + merged graph."
 
 
 def _stitch_callback(**kwargs) -> None:
@@ -301,6 +293,79 @@ def main() -> None:
 
 
 main.add_command(_build_stitch_command())
+
+
+@main.command("score", no_args_is_help=True)
+@click.argument("output", type=click.Path(exists=True))
+@click.argument("truth", type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "--data",
+    type=click.Path(exists=True, file_okay=False),
+    default=None,
+    help="Input dataset folder; enables pose errors (truth poses, else <data>/coarse_gt.json).",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print the full result as JSON.")
+def _score_command(output: str, truth: str, data: str | None, as_json: bool) -> None:
+    """Score a stitch against a curated ground truth.
+
+    OUTPUT is the stitch output folder (or its stitch_record.json). TRUTH is a truth
+    JSON or an Amira SerialSectionStack .am file.
+    """
+    import json
+    import os
+
+    from pandorica.stitch import score as sc
+
+    record = sc.load_record(output)
+    gt = sc.load_truth(truth)
+    dataset = None
+    if data is not None:
+        from pandorica.stitch.dataset import load_dataset
+
+        dataset = load_dataset(data)
+        coarse_gt = os.path.join(data, "coarse_gt.json")
+        if not gt.poses and os.path.isfile(coarse_gt):
+            with open(coarse_gt) as f:
+                gt.poses = json.load(f)
+    try:
+        result = sc.score(record, gt, dataset)
+    except ValueError as e:
+        _error_panel(Console(), str(e), title="cannot score")
+        raise SystemExit(1)
+    if as_json:
+        click.echo(json.dumps(result, indent=1))
+        return
+
+    console = Console(highlight=False)
+    console.print(
+        f"[bold]joins[/bold]  {result['predicted']} predicted · {result['truth']} in the truth · "
+        f"{result['correct']} correct · {result['wrong_partner']} wrong partner · "
+        f"{result['unmatched_end']} unmatched end · {result['ignored']} ignored piece · "
+        f"{result['no_evidence']} no evidence · {result['missed']} missed"
+        + (f" · {result['unsure']} unsure (not scored)" if result["unsure"] else "")
+    )
+    console.print(
+        f"[bold]recall[/bold] {result['recall']:.3f}  [bold]precision[/bold] "
+        f"{result['precision']:.3f}  [bold]F1[/bold] {result['f1']:.3f}"
+    )
+    # Every interface of the record, with or without joins (an unchained one still has a pose).
+    labels = [it["label"] for it in record["interfaces"]]
+    rows = {r["interface"]: r for r in result["interfaces"]}
+    table = Table(box=None, pad_edge=False)
+    for col in ("interface", "predicted", "correct", "truth", "pose RMS (Å)"):
+        table.add_column(col, justify="left" if col == "interface" else "right")
+    for k in sorted(set(range(len(labels))) | set(rows)):
+        row = rows.get(k, {"predicted": 0, "correct": 0, "truth": 0})
+        label = labels[k] if k < len(labels) else str(k)
+        rms = result["pose_rms_A"].get(label)
+        table.add_row(
+            label,
+            str(row["predicted"]),
+            str(row["correct"]),
+            str(row["truth"]),
+            "" if rms is None else f"{rms:,.0f}",
+        )
+    console.print(table)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,6 @@ import pytest
 def test_package_imports():
     """The package and its core reusables import cleanly."""
     import pandorica.io.amira  # noqa: F401
-    from pandorica.utils.pointcloud import pc_median_dist  # noqa: F401
     from pandorica.stitch.matching.mt_endpoints import face_endpoints  # noqa: F401
 
 
@@ -28,9 +27,8 @@ def test_rng_is_seeded(rng):
 
 
 @pytest.mark.data
-def test_dataset_graphs_load(section_graphs, rho):
-    """When the dataset is present, graphs load as [N, 4] and ρ is positive."""
+def test_dataset_graphs_load(section_graphs):
+    """When the dataset is present, graphs load as [N, 4]."""
     assert len(section_graphs) >= 1
     for name, coords in section_graphs.items():
         assert coords.ndim == 2 and coords.shape[1] == 4, name
-    assert rho > 0.0

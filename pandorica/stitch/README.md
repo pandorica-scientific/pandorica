@@ -2,7 +2,7 @@
   <img alt="pandorica.stitch" src="../../resources/assets/pandorica-tile-512.png" width="120">
 </p>
 
-# `serial_stitch` — serial-section tomogram stitcher
+# `pandorica.stitch` — serial-section tomogram stitcher
 
 Automatic, no-landmark, whirlpool-safe stitching of a stack of serial-section
 electron tomograms into one volume with a merged microtubule (MT) network.
@@ -35,7 +35,7 @@ run_stitch("path/to/sections")          # writes <dir>/stitched_output/
 * Coordinates are in **Å**. Gates that depend on how densely microtubules are
   sampled (search distances, outlier residuals, warp safety) are expressed in
   **ρ**, the median nearest-neighbour spacing between the boundary ends of a face
-  (`pipeline/core.py`, `_endpoint_rho`), which keeps them **portable across voxel sizes**. Lengths that describe
+  (`geometry.endpoint_rho`), which keeps them **portable across voxel sizes**. Lengths that describe
   microtubule *geometry* are physical constants in Å: the boundary zone (100 nm),
   the direction window behind a tip (15–115 nm), and the join model's candidate
   radius (250 nm) and neighbour width (200 nm).
@@ -58,18 +58,15 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    (`coarse/rotation_search.py`). A rigid **Coherent Point Drift** matcher
    (`coarse/cpd.py`) provides a decoy-robust, gate-free multi-seed search that
    recovers ±90° from a cold start. The search reports **degeneracy diagnostics**
-   (peak margin, ±180° flip-ratio, PCA anisotropy, angular uniformity) so an
+   (±180° flip-ratio, PCA anisotropy, angular uniformity) so an
    ambiguous interface is *known* to be ambiguous.
 
 2. **Sign resolution + ABSTAIN.** Bundled/symmetric endpoint constellations have
-   a 180° flip ambiguity the point clouds can't resolve. The biological
-   **anterior–posterior polarity** of the specimen — a signed, every-section
-   density asymmetry (`coarse/ap_polarity.py`) — is used as the sign authority
-   to pick the correct branch (`coarse/coarse_fusion.py`). When neither the MT
-   search nor the A–P hint resolves an interface confidently, it **abstains**
-   (is flagged) rather than silently mis-signing. A stack-wide **continuity**
-   pass resolves a flagged interface toward the trend of the confident ones only
-   when one of its branches clearly fits (`coarse/coarse_hybrid.py`).
+   a 180° flip ambiguity the point clouds can't resolve. An interface whose search
+   is not confident **abstains** (is flagged) rather than silently mis-signing. A
+   stack-wide **continuity** pass resolves a flagged interface toward the trend of
+   the confident ones only when one of its two 180° branches clearly fits and the
+   other does not (`coarse/coarse_hybrid.py`).
 
 3. **Boundary ends, then two matchers.** A microtubule's **tip** at a face is the end
    of its traced path nearer that face, found along the path (sorting points by Z
@@ -108,9 +105,9 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    rigid transform; absolute section poses come from a **global least-squares
    solve** (`transform/solver.py`, gauge-anchored at section 0) rather than
    greedy center-out chaining. Greedy chaining drifts — most damagingly in
-   **scale**, which it multiplies section-to-section. The global solve adds a
-   **scale→1 prior** and an optional **pose-smoothness prior** that couple the
-   sections and beat greedy on accumulated drift.
+   **scale**, which it multiplies section-to-section. With `allow_scale` the global
+   solve adds a **scale→1 prior** that couples the sections and beats greedy on
+   accumulated scale drift.
 
 5. **Guarded non-rigid warp.** A regularised **thin-plate-spline** displacement
    field is fit from the correspondences and **guarded by a diffeomorphism
@@ -123,14 +120,11 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    field is never applied. The curl bound matters as much as det J: a swirl can
    keep det J > 0 yet still be pathological.
 
-6. **Verification + QC certificate.** Each interface gets a certificate
-   (`pipeline/qc.py`) fusing the warp diffeomorphism gate and the matcher
-   confidence, plus an **independent dense-intensity check** ("splines match,
-   intensity verifies", `pipeline/intensity_qc.py`): the proposed rotation is
-   applied to the moving boundary-face image and accepted only if it improves
-   image agreement with the reference *and* beats the 180° flip. The gate is
-   conservative — an interface is **accepted only if every gating check passes**,
-   otherwise **flagged with reasons**, never silently stitched.
+6. **QC certificate.** Each interface gets a certificate (`pipeline/qc.py`) fusing
+   the warp diffeomorphism gate and the decided-join confidence (match fraction and
+   shift coherence). The gate is conservative — an interface is **accepted only if
+   every gating check passes**, otherwise **flagged with reasons**, never silently
+   stitched.
 
 7. **Image-only fallback.** Sections without MT graphs are coarsely posed from
    image content alone (`image_pose.py`). Both rotation and translation come from one
@@ -145,40 +139,22 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    flag stays), when geometry disagrees, or when too few cells are rigid inliers to trust
    the shift (it then keeps a rotation-only rigid) — never silently committed.
 
-   **Dual-chain cross-check (MT *and* volumes present).** When a stack has both MT
-   graphs and volumes the same image path runs a *second* time, now as an independent
-   check on the solved MT poses rather than a fallback (`reconcile_image_mt`). Per
-   interface it keeps the MT pose **unless** the image disagrees and is the more certain
-   side, deciding rotation and translation separately. **Rotation/sign:** agreement
-   within tolerance keeps MT; on disagreement the sign-confident side wins (MT: QC-clean
-   and not hybrid-flagged; image: shift-trusted and not branch-ambiguous), tie-broken by
-   inlier fraction and defaulting to MT — the 180° sign is where the image RANSAC support
-   is a strong independent vote. **Translation:** *gated on the image's own confidence* —
-   if the image abstained across the gap the check stays silent (keeps MT, raises no
-   flag), so a decorrelated gap can't inject noise; only a confident image shift that
-   differs by more than a drift-scaled tolerance can override, and only when MT is itself
-   weak or the image has the larger inlier fraction. A good MT result is therefore never
-   made worse by a low-confidence image guess; genuine disagreements are **flagged for
-   visual review**. The image and MT poses are compared in the same Å frame on *where
-   each moves the shared face-centre point* (`_pose_center_shift`), so the comparison is
-   invariant to how each side parametrised its translation.
-
-8. **Volume export.** Solved poses (and the guarded warps) are applied
-   slice-wise into a shared canvas with optional Z-blended warp and image-fill of
+8. **Volume export.** Solved poses and the guarded warps are applied slice-wise
+   into a shared canvas — each interface warp is split half-and-half between the two
+   sections it joins and blended linearly through Z — with optional image-fill of
    MT-free regions (`stitch.py`, `transform/applier.py`, `image_warp.py`); GPU is
    auto-selected and memory-bounded (`accel.py`). Outputs: a stitched `.am`
    volume, a merged `*_spatialGraph.am`, and a detailed log.
 
-   Three export kwargs (all surfaced as `run_stitch` and CLI flags) tune cost vs
+   Two export kwargs (both surfaced as `run_stitch` and CLI flags) tune cost vs
    fidelity:
 
    | kwarg | default | what it does |
    |---|---|---|
-   | `warp_coarse_px` | `8` | TPS displacement is sampled on an `(Hc/N) × (Wc/N)` coarse grid and bilinearly upsampled to canvas pixels (`_CanvasGrid`); the exact inverse of each slice's warp is solved on the same grid (`_SliceInverse`). The guarded TPS is smooth by construction, so sub-pixel error scales ~ `coarse_px² · field_curvature`. Set to `0` for full per-pixel RBF eval. ~21× faster on a full-res canvas. Applies to both the Z-blend and uniform-warp branches. |
+   | `warp_coarse_px` | `8` | TPS displacement is sampled on an `(Hc/N) × (Wc/N)` coarse grid and bilinearly upsampled to canvas pixels (`_CanvasGrid`); the exact inverse of each slice's warp is solved on the same grid (`_SliceInverse`). The guarded TPS is smooth by construction, so sub-pixel error scales ~ `coarse_px² · field_curvature`. Set to `0` for full per-pixel RBF eval. ~21× faster on a full-res canvas. |
    | `gpu_chunk` | `None` → auto | Z-slices per `grid_sample` call in `accel.warp_volume_torch`. `None` budgets ~50 % of free CUDA memory (`accel.auto_gpu_chunk`); MPS has no free-memory API so it falls back to 4. Hard-coded `4` left ~10× throughput on the table on 24 GB+ cards. |
-   | `trim_to_mts` (+ `mt_pad_frac`) | `False` (5 %) | Sizes the canvas to the MT-bbox + padding (`_mt_bbox`) instead of every section's corners. Drops empty-corner pixels — warp + disk-write scale with output area. Opt-in: a no-MT or sparse-MT section's volume would lose pixels otherwise. Falls back to corner-bbox when no section has MTs. |
 
-   All three are independent (any subset can be set), and the `Settings (full
+   They are independent, and the `Settings (full
    kwargs for reproduction)` block of `stitch_log.txt` records the values
    actually used, so a re-run with the same flags is exact.
 
@@ -238,13 +214,21 @@ A few further behaviours are specific to the image-coarse path:
   that has no reliable in-plane direction to judge it by).
 
 **Measured accuracy.** On a curated five-section stack (an Amira Serial Section
-Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path in 1.7.0 reaches
-recall 0.976, precision 0.900 and F1 0.937 (1.6.1: 0.970 / 0.894 / 0.930; 1.6.0:
+Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path in 1.8.0 reaches
+recall 0.976, precision 0.900 and F1 0.937, as in 1.7.0 (1.6.1: 0.970 / 0.894 / 0.930; 1.6.0:
 0.958 / 0.900 / 0.928, which cut 26 decided joins at export; 1.5.0: 0.749 / 0.829 /
 0.787); wrong-partner joins fall from 82 (1.5.0) to 1, and 124 of the 133 joins outside
-the curation go to pieces the curator deleted. The graph-only path reached F1 0.936 on
-1.6.1 (1.5.0 matcher: 0.574); it has not been measured again on 1.7.0.
+the curation go to pieces the curator deleted. The graph-only path reaches F1 0.935
+(recall 0.977, precision 0.897, 2 wrong-partner joins; 1.5.0 matcher: 0.574). Both
+numbers were measured with `pandorica score`.
 Learned along/across slack ratios on that stack: 1.2–2.7.
+
+**Scoring a run.** Every export writes `stitch_record.json` (section names, poses, and each
+exported join as Amira edge ends). `pandorica score OUTPUT TRUTH [--data DIR]` compares it with a
+curated truth — an Amira `SerialSectionStack` file or a truth JSON (`score.py`) — and reports
+recall, precision, F1, the wrong joins by kind (wrong partner, unmatched end, outside the
+curation, no evidence), and with `--data` the pose error against `coarse_gt.json` (each pose is
+read about the rotation centre it was recorded with, stored as `cx`, `cy`).
 
 **Inspecting a run.** `run_stitch(..., save_inspect=True)` (CLI `--save-inspect`) writes
 `stitch_inspect.npz` — per-interface MT match lines, the warp field, `|curl|`, and QC —
@@ -254,26 +238,29 @@ which the napari **Warp / Match Inspector** overlays without re-running the stit
 
 ```
 cli              headless run_stitch orchestration + reporting
-io               dataset discovery / loading (Dataset, load_dataset)
+dataset          dataset discovery / loading (Dataset, load_dataset)
 stitch           result accessors + stitched-output export
+chain            cross-section MT chaining for the merged network
 inspect          per-interface match + warp bundle for the napari inspector (--save-inspect)
+score            score a stitch record against a curated ground truth (pandorica score)
 image_pose       image-coarse poses (primary with volumes; sole pose source with no MTs)
 contour_rotation image-only rotation cross-check (nuclear contour + organelle constellation)
 image_warp       image-fill residual warps for MT-free regions
-geometry         pose <-> pixel math
+geometry         endpoint, face-slab and pose helpers (ρ, centroid pose, pose -> pixel)
 match            image block-matching metrics (multiprocessing-safe)
 accel            GPU/CPU device selection, memory-capped warp
-coarse/          rotation search (CPD, sweep, A–P polarity, fusion, hybrid)
-matching/        boundary ends (mt_endpoints), search matcher + join decision (matcher)
-transform/       rigid solve, guarded TPS warp, slice applier, scale, diagnostics
-pipeline/        registration core, serial-section orchestrator, QC + verification
+coarse/          rotation search (CPD, sweep, hybrid)
+matching/        boundary ends (mt_endpoints), search matcher + join decision (matcher),
+                 point-pair rigid / affine fits (mt_transform)
+transform/       pose algebra + global solve, guarded TPS warp, slice applier, diagnostics
+pipeline/        registration core, serial-section orchestrator, QC
 ```
 
 ## Related work
 
-`serial_stitch` is a from-scratch Python reimplementation in the serial-section
+`pandorica.stitch` is a from-scratch Python reimplementation in the serial-section
 EM lineage; it does not include code from any of the projects listed below.
-Each entry combines the citation with what `serial_stitch` does differently.
+Each entry combines the citation with what `pandorica.stitch` does differently.
 Citing any of these is a scholarly courtesy for positioning context, not a
 legal obligation imposed by pandorica's license.
 
@@ -288,18 +275,18 @@ stacks from serial-section electron tomography,"* *Journal of Microscopy*
 The direct ancestor: per-interface MT ends + 3D directions → 2D
 corresponding-point pairs → non-rigid alignment — the same core recipe used
 here. SerialSectionAligner is *semi-automatic* (operator validates and
-corrects); `serial_stitch` automates that workflow.
+corrects); `pandorica.stitch` automates that workflow.
 
-| | SerialSectionAligner (Amira rigid-MLS) | `serial_stitch` |
+| | SerialSectionAligner (Amira rigid-MLS) | `pandorica.stitch` |
 |---|---|---|
 | Deformation | rigid Moving Least Squares — can fold/swirl ("whirlpools") | regularised TPS guarded by `det J ≥ ε ∧ \|curl\| ≤ Ω`; unsafe fields rejected, never applied |
 | Thresholds | hard-coded pixel constants | sampling gates in **ρ** (median end spacing) → voxel-size portable; microtubule geometry in physical Å |
 | Bad correspondences | clustered/duplicate matches triggered whirlpools | explicit outlier/duplicate rejection before warping |
 | Which ends join | operator decides | per-interface mixture model (same microtubule vs unrelated end); ends may stay unmatched |
-| Section poses | greedy chaining → exponential scale drift | global least-squares solve with scale→1 + smoothness priors |
+| Section poses | greedy chaining → exponential scale drift | global least-squares solve with a scale→1 prior |
 | Coarse rotation | local seed; large/ambiguous rotations missed | global endpoint search + rigid CPD with degeneracy diagnostics |
-| Sign ambiguity | resolved implicitly / can mis-stitch | biological A–P-polarity authority + ABSTAIN (never silently mis-signs) |
-| Trust | operator review | per-interface QC certificate + independent dense-intensity verification |
+| Sign ambiguity | resolved implicitly / can mis-stitch | ABSTAIN + stack-wide continuity (never silently mis-signs) |
+| Trust | operator review | per-interface QC certificate (warp guard + join confidence) |
 
 ### Earlier ZIB tool — microtubulestitching
 
@@ -321,11 +308,10 @@ reconstruction in IMOD,"* *Journal of Structural Biology* **197**(2),
 The dominant serial-section tomogram joining workflow today. Image-only:
 `xfalign` for cross-correlation coarse alignment, `midas` for manual GUI
 fix-up, `tomojoin` for rigid join with optional linear stretch.
-`serial_stitch` adds an MT-graph prior (biology-aware, not only image-driven),
+`pandorica.stitch` adds an MT-graph prior (biology-aware, not only image-driven),
 a global pose solve instead of per-section chaining, a regularised TPS warp
 guarded by the diffeomorphism invariant (rather than rigid + linear stretch),
-A–P-polarity as sign authority, and ABSTAIN + per-interface QC instead of
-relying on operator review in `midas`.
+and ABSTAIN + per-interface QC instead of relying on operator review in `midas`.
 
 ### Contemporary Python sibling — msemalign
 
@@ -336,10 +322,10 @@ Neuroscience* (2023),
 — [`mpinb/msemalign`](https://github.com/mpinb/msemalign). License: GPL-3.0.
 
 The most prominent contemporary Python serial-section aligner. Image-only,
-petabyte-scale mSEM — different EM modality and scale from `serial_stitch`'s
+petabyte-scale mSEM — different EM modality and scale from `pandorica.stitch`'s
 tomograms. Shares the "register then refine" structure; does not address the
-rotational sign degeneracies that motivate `serial_stitch`'s A–P-polarity
-and ABSTAIN machinery, since those don't arise in mSEM imaging the same way.
+rotational sign degeneracies that motivate `pandorica.stitch`'s ABSTAIN
+machinery, since those don't arise in mSEM imaging the same way.
 
 ### napari-EM precedent — Okapi-EM
 
@@ -373,10 +359,6 @@ deformation modes, and biological priors all differ.
 
 ## Future work
 
-- [ ] **Tune A–P-polarity on real EM volumes** — the density definition
-  (`dense_is_dark`), frame/nucleus masking, and low-pass scale in
-  `coarse/ap_polarity.py` are still calibrated on limited data and need
-  validation across stains/contrasts.
 - [ ] **Resolve flagged interfaces beyond ABSTAIN** — add a stronger sign
   authority and/or an operator-assisted path so a genuinely ambiguous large
   rotation is corrected, not just flagged.

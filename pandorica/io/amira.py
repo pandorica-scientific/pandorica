@@ -7,9 +7,7 @@
 """
 Native AmiraMesh I/O for pandorica.
 
-Replaces the previous dependency on ``tardis_em.utils.load_data`` /
-``export_data`` with a self-contained reader/writer for the two file kinds
-the stitcher touches:
+A self-contained reader/writer for the two file kinds the stitcher touches:
 
     * **Image lattice** (``.am`` volume) — :func:`read_amira_volume`,
       :func:`write_amira_volume_streamed`.
@@ -23,10 +21,9 @@ written back verbatim (when handed a :class:`SpatialGraph`) or supplied
 explicitly via the writer's ``*_int_fields`` / ``*_float_fields`` kwargs.
 
 The parser is single-pass and confines the ``@N`` lookup to the data
-section, which removes a class of misclassification bugs the older code
-was prone to: Amira's ``Parameters`` block embeds literal strings like
-``@5`` in its TCL history log, and a naïve ``list.index("@5")`` could
-pick those up before the real data marker.
+section: Amira's ``Parameters`` block embeds literal strings like ``@5`` in
+its TCL history log, and a naïve ``list.index("@5")`` could pick those up
+before the real data marker.
 """
 
 from __future__ import annotations
@@ -41,6 +38,8 @@ from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 
+from pandorica._version import version as __version__
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -52,12 +51,13 @@ _ENC = "iso-8859-1"
 _DATA_MARKER_TXT = "# Data section follows"
 _DATA_MARKER_BIN = b"# Data section follows\n"
 
-# Field declaration: ``VERTEX|EDGE|POINT { float|int[K]? Name } @N``.
+# Field declaration: ``LOCATION { float|int[K]? Name } @N``, where LOCATION is a declared
+# row set (``VERTEX``, ``EDGE``, ``POINT`` in a spatial graph; ``MATCHINGS`` etc. in a
+# serial-section stack).
 _DECL_RE = re.compile(
-    r"^\s*(VERTEX|EDGE|POINT)\s*\{\s*"
-    r"(float|int)(?:\[(\d+)\])?\s+(\w+)\s*\}\s*@(\d+)\s*$"
+    r"^\s*([A-Za-z_]\w*)\s*\{\s*" r"(float|int)(?:\[(\d+)\])?\s+(\w+)\s*\}\s*@(\d+)\s*$"
 )
-_DEFINE_RE = re.compile(r"^\s*define\s+(VERTEX|EDGE|POINT)\s+(\d+)\s*$")
+_DEFINE_RE = re.compile(r"^\s*define\s+([A-Za-z_]\w*)\s+(\d+)\s*$")
 _AT_LINE_RE = re.compile(r"^@(\d+)\s*$")
 
 
@@ -94,7 +94,6 @@ class SpatialGraph:
     edge_float_fields: Dict[str, np.ndarray] = field(default_factory=dict)
     point_int_fields: Dict[str, np.ndarray] = field(default_factory=dict)
     point_float_fields: Dict[str, np.ndarray] = field(default_factory=dict)
-    coordinate_unit: str = "A"
 
     # ----- convenience ------------------------------------------------------
 
@@ -113,8 +112,8 @@ class SpatialGraph:
     def segmented_points(self) -> np.ndarray:
         """Return ``[seg_id, x, y, z]`` per polyline point as ``(P, 4)``.
 
-        Mirrors the legacy ``ImportDataFromAmira.get_segmented_points`` shape
-        used throughout the stitcher.
+        The segment id is the Amira edge index; this is the graph layout used
+        throughout the stitcher.
         """
         if self.n_edges == 0:
             return np.zeros((0, 4), dtype=float)
@@ -140,9 +139,7 @@ class SpatialGraph:
         """
         coords = np.asarray(coords)
         if coords.ndim != 2 or coords.shape[1] != 4:
-            raise ValueError(
-                f"coords must be (N, 4) [seg_id, x, y, z]; got {coords.shape}"
-            )
+            raise ValueError(f"coords must be (N, 4) [seg_id, x, y, z]; got {coords.shape}")
         coords = _drop_single_point_filaments(coords)
         coords = _reorder_segments_id(coords)
 
@@ -197,8 +194,8 @@ def _parse_header_lines(
 ) -> Tuple[Dict[str, int], "Dict[int, Tuple[str, int, np.dtype, str]]"]:
     """Return ``(counts, specs)`` for every ``@N`` block declared in ``lines``.
 
-    ``counts`` maps ``VERTEX|EDGE|POINT`` to its declared row count.
-    ``specs[N]`` is ``(section, ncols, dtype, field_name)``.
+    ``counts`` maps each declared location (``VERTEX``, ``EDGE``, ...) to its row count.
+    ``specs[N]`` is ``(location, ncols, dtype, field_name)``.
     """
     counts: Dict[str, int] = {}
     specs: Dict[int, Tuple[str, int, np.dtype, str]] = {}
@@ -216,23 +213,32 @@ def _parse_header_lines(
     return counts, specs
 
 
+_COORDINATES_RE = re.compile(r'^\s*Coordinates\s+"([^"]+)"')
+_UNIT_ALIASES = {
+    "\u00c5": "A",
+    "A": "A",
+    "angstrom": "A",
+    "Angstrom": "A",
+    "nm": "nm",
+    "nanometer": "nm",
+    "um": "um",
+    "\u03bcm": "um",
+    "\u00b5m": "um",
+    "micron": "um",
+    "m": "m",
+}
+
+
 def _coordinate_unit(lines: List[str]) -> str:
-    """Best-effort read of the ``Coordinates "<unit>"`` field. Defaults to ``A``."""
+    """The header's ``Coordinates "<unit>"`` field as ``A``/``nm``/``um``/``m``.
+
+    Defaults to ``A`` when absent; an unknown unit is returned unchanged.
+    """
     for line in lines:
-        stripped = line.lstrip()
-        if stripped.startswith("Coordinates"):
-            m = re.search(r'Coordinates\s+"([^"]+)"', stripped)
-            if m:
-                u = m.group(1).strip()
-                if u in ("\xc5", "Å", "A", "angstrom", "Angstrom"):
-                    return "A"
-                if u in ("nm", "nanometer"):
-                    return "nm"
-                if u == "m":
-                    return "m"
-                if u in ("um", "μm", "\xb5m", "micron"):
-                    return "um"
-                return u
+        m = _COORDINATES_RE.match(line)
+        if m:
+            u = m.group(1).strip()
+            return _UNIT_ALIASES.get(u, u)
     return "A"
 
 
@@ -254,18 +260,21 @@ def _scale_to_A(coords: np.ndarray, unit: str) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
-def _read_ascii_sg(p: str) -> SpatialGraph:
+_Blocks = Tuple[
+    List[str], Dict[str, int], Dict[int, Tuple[str, int, np.dtype, str]], Dict[int, np.ndarray]
+]
+
+
+def _read_ascii_blocks(p: str) -> _Blocks:
+    """``(header_lines, counts, specs, blocks)`` of an ASCII AmiraMesh file."""
     raw = open(p, "r", encoding=_ENC).read()
     try:
         header_end = raw.index(_DATA_MARKER_TXT)
     except ValueError as e:
-        raise AmiraFormatError(
-            f"{_osp.basename(p)}: '{_DATA_MARKER_TXT}' marker not found"
-        ) from e
+        raise AmiraFormatError(f"{_osp.basename(p)}: '{_DATA_MARKER_TXT}' marker not found") from e
 
     header_lines = [ln for ln in raw[:header_end].splitlines() if ln.strip()]
     counts, specs = _parse_header_lines(header_lines)
-    unit = _coordinate_unit(header_lines)
 
     # Body = everything after the marker line. Walk it once, slicing each
     # block according to the row count its spec implies; a stray "@N"
@@ -294,9 +303,8 @@ def _read_ascii_sg(p: str) -> SpatialGraph:
         rows = counts.get(section, 0)
         # Parse ASCII floats into float64: the wire dtype (<f4) is only a hint
         # about the original binary precision, not the precision of the textual
-        # decimal in the file. Storing into a float32 buffer truncates by ~7
-        # decimal digits, which shows up against tardis_em's float64 reader as
-        # ~1e-13 disagreement on small coordinates.
+        # decimal in the file; a float32 buffer would truncate it to ~7 significant
+        # digits.
         parse_dtype = np.dtype(np.float64) if dtype.kind == "f" else np.dtype(np.int64)
         rows_buf = np.empty((rows, ncols), dtype=parse_dtype)
         r = 0
@@ -324,8 +332,7 @@ def _read_ascii_sg(p: str) -> SpatialGraph:
                 ]
             except ValueError as e:
                 raise AmiraFormatError(
-                    f"{_osp.basename(p)}: malformed value in block @{n} "
-                    f"row {r}: {tok_line!r}"
+                    f"{_osp.basename(p)}: malformed value in block @{n} " f"row {r}: {tok_line!r}"
                 ) from e
             r += 1
             i += 1
@@ -336,7 +343,7 @@ def _read_ascii_sg(p: str) -> SpatialGraph:
             )
         blocks[n] = rows_buf
 
-    return _assemble_spatial_graph(p, counts, specs, blocks, unit)
+    return header_lines, counts, specs, blocks
 
 
 # ---------------------------------------------------------------------------
@@ -344,34 +351,32 @@ def _read_ascii_sg(p: str) -> SpatialGraph:
 # ---------------------------------------------------------------------------
 
 
-def _read_binary_sg(p: str) -> SpatialGraph:
+def _read_binary_blocks(p: str) -> _Blocks:
+    """``(header_lines, counts, specs, blocks)`` of a little-endian binary AmiraMesh file."""
     with open(p, "rb") as f:
         raw = f.read()
     pos = raw.find(_DATA_MARKER_BIN)
     if pos < 0:
-        raise AmiraFormatError(
-            f"{_osp.basename(p)}: binary '{_DATA_MARKER_TXT}' marker not found"
-        )
+        raise AmiraFormatError(f"{_osp.basename(p)}: binary '{_DATA_MARKER_TXT}' marker not found")
     header_text = raw[:pos].decode(_ENC, errors="ignore")
     header_lines = [ln for ln in header_text.splitlines() if ln.strip()]
     counts, specs = _parse_header_lines(header_lines)
-    unit = _coordinate_unit(header_lines)
 
-    body = raw[pos + len(_DATA_MARKER_BIN):]
+    body = raw[pos + len(_DATA_MARKER_BIN) :]
     blocks: Dict[int, np.ndarray] = {}
     p_idx = 0
     n_body = len(body)
     while p_idx < n_body:
-        if body[p_idx:p_idx + 1] == b"\n":
+        if body[p_idx : p_idx + 1] == b"\n":
             p_idx += 1
             continue
-        if body[p_idx:p_idx + 1] != b"@":
+        if body[p_idx : p_idx + 1] != b"@":
             break
         nl = body.find(b"\n", p_idx)
         if nl < 0:
             break
         try:
-            n = int(body[p_idx + 1:nl])
+            n = int(body[p_idx + 1 : nl])
         except ValueError:
             break
         p_idx = nl + 1
@@ -386,19 +391,31 @@ def _read_binary_sg(p: str) -> SpatialGraph:
                 f"{_osp.basename(p)}: block @{n} truncated "
                 f"(expected {nbytes} bytes, body has {n_body - p_idx})"
             )
-        arr = np.frombuffer(body[p_idx:p_idx + nbytes], dtype=dtype)
+        arr = np.frombuffer(body[p_idx : p_idx + nbytes], dtype=dtype)
         blocks[n] = arr.reshape(rows, ncols)
         p_idx += nbytes
 
-    return _assemble_spatial_graph(p, counts, specs, blocks, unit)
+    return header_lines, counts, specs, blocks
+
+
+def _read_blocks(p: str) -> _Blocks:
+    """Read any AmiraMesh data file, ASCII or binary, into its declared blocks."""
+    head = _peek_header(p)
+    if "AmiraMesh BINARY-LITTLE-ENDIAN" in head:
+        return _read_binary_blocks(p)
+    if "ASCII" in head.split("\n", 1)[0]:
+        return _read_ascii_blocks(p)
+    raise AmiraFormatError(
+        f"{_osp.basename(p)}: not a recognised AmiraMesh header (first bytes: {head[:64]!r})"
+    )
 
 
 def _assemble_spatial_graph(
     p: str,
+    header_lines: List[str],
     counts: Dict[str, int],
     specs: Dict[int, Tuple[str, int, np.dtype, str]],
     blocks: Dict[int, np.ndarray],
-    unit: str,
 ) -> SpatialGraph:
     """Common reducer: extract the four core fields and route everything else."""
 
@@ -445,8 +462,8 @@ def _assemble_spatial_graph(
 
     # Upcast to float64 regardless of source: binary blocks are float32 on the
     # wire, ASCII blocks are parsed as float64 directly. Coordinate arrays end
-    # up at the same precision either way, which keeps round-trips bit-equal
-    # against tardis_em's loader.
+    # up at the same precision either way.
+    unit = _coordinate_unit(header_lines)
     vertices = _scale_to_A(vertices.astype(np.float64), unit)
     pt_coords = _scale_to_A(pt_coords.astype(np.float64), unit)
 
@@ -470,9 +487,11 @@ def _assemble_spatial_graph(
             arr = arr.ravel()
         # Promote floats to float64 for consistency across binary / ASCII
         # sources; ints stay int32 (their wire type) since precision isn't
-        # at stake.
+        # at stake. Amira marks missing values in optional fields with signalling
+        # NaNs; they stay NaN, without numpy's "invalid value" warning.
         if dtype.kind == "f":
-            arr = arr.astype(np.float64)
+            with np.errstate(invalid="ignore"):
+                arr = arr.astype(np.float64)
         if section == "VERTEX":
             (vertex_int if dtype.kind == "i" else vertex_float)[name] = arr
         elif section == "EDGE":
@@ -491,7 +510,6 @@ def _assemble_spatial_graph(
         edge_float_fields=edge_float,
         point_int_fields=point_int,
         point_float_fields=point_float,
-        coordinate_unit="A",
     )
 
 
@@ -501,24 +519,14 @@ def read_spatial_graph(p: str) -> SpatialGraph:
     All declared per-element fields are decoded into the typed dicts on the
     returned :class:`SpatialGraph`. Coordinates are normalised to Ångströms.
     """
-    head = _peek_header(p)
-    if "AmiraMesh BINARY-LITTLE-ENDIAN" in head:
-        return _read_binary_sg(p)
-    if ("AmiraMesh 3D ASCII" in head) or ("# ASCII Spatial Graph" in head):
-        return _read_ascii_sg(p)
-    raise AmiraFormatError(
-        f"{_osp.basename(p)}: not a recognised AmiraMesh spatial-graph "
-        f"header (first bytes: {head[:64]!r})"
-    )
+    return _assemble_spatial_graph(p, *_read_blocks(p))
 
 
 def read_segmented_points(p: str) -> np.ndarray:
-    """Convenience: return ``(N, 4)`` ``[seg_id, x, y, z]`` in Å.
+    """``(N, 4)`` ``[seg_id, x, y, z]`` of a spatial graph, in Å.
 
-    Mirrors the contract of the historical
-    ``ImportDataFromAmira.get_segmented_points()`` when called without a
-    paired image volume — i.e. no transformation offset is subtracted and
-    no pixel-size scaling is applied.
+    ``seg_id`` is the Amira edge index. Coordinates are as stored: no volume
+    offset is subtracted and no pixel-size scaling is applied.
     """
     return read_spatial_graph(p).segmented_points()
 
@@ -537,11 +545,76 @@ _BBOX_RE = re.compile(
 )
 
 
+# ---------------------------------------------------------------------------
+# Serial Section Aligner stack (curated Amira stitch)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SerialSectionStack:
+    """
+    The microtubule joins of an Amira Serial Section Aligner ``SerialSectionStack`` file.
+
+    One entry per interface ``k`` (section ``k`` to section ``k + 1``):
+
+    * ``matches[k]`` — ``[m, 4]`` rows ``(edge_a, end_a, edge_b, end_b)``: ``a`` on section
+      ``k``, ``b`` on section ``k + 1``; ``edge`` is the Amira edge index in that section's
+      spatial graph, ``end`` is ``0`` for its first point and ``1`` for its last.
+    * ``match_types[k]`` — ``[m]``: ``0`` manual, ``1`` automatic, ``2`` temporary.
+    * ``end_states[k]`` — ``(states_a, states_b)``, one state per end of every edge of the
+      two sections (index ``2 · edge + end``): ``0`` undefined, ``1`` matched, ``11``
+      matched automatically, ``2`` unmatched (no partner across this interface).
+    """
+
+    matches: List[np.ndarray]
+    match_types: List[np.ndarray]
+    end_states: List[Tuple[np.ndarray, np.ndarray]]
+
+    UNMATCHED = 2
+
+
+def read_serial_section_stack(p: str) -> SerialSectionStack:
+    """Read the joins and end states of an Amira ``SerialSectionStack`` file.
+
+    The layout follows the Serial Section Aligner's ``HxSerialSectionStack::saveAmiraMesh``
+    (zibamira/SerialSectionAligner); landmarks, colours and section boxes are not read.
+    """
+    _header, counts, specs, blocks = _read_blocks(p)
+    by_name = {(s[0], s[3]): blocks[n] for n, s in specs.items() if n in blocks}
+
+    def data(location: str, name: str, ncols: int) -> np.ndarray:
+        if (location, name) in by_name:
+            return np.asarray(by_name[(location, name)]).reshape(-1, ncols).astype(np.int64)
+        if location in counts and counts[location] == 0:
+            return np.zeros((0, ncols), np.int64)
+        raise AmiraFormatError(
+            f"{_osp.basename(p)}: not a SerialSectionStack (no {location} {{ {name} }})"
+        )
+
+    n_match = data("SECTION_CHANGES", "Matchings", 1).ravel()
+    n_ends = data("SECTION_CHANGES", "MicrotubuleEnds", 2)
+    matches = data("MATCHINGS", "Matches", 4)
+    types = data("MATCHINGS", "Types", 1).ravel()
+    states = data("MICROTUBULE_ENDS", "States", 1).ravel() & 0x7FFF  # bit 15: "forbidden"
+    if n_match.sum() != len(matches) or n_ends.sum() != len(states):
+        raise AmiraFormatError(f"{_osp.basename(p)}: per-interface counts do not add up")
+
+    m_off = np.concatenate([[0], np.cumsum(n_match)])
+    e_off = np.concatenate([[0], np.cumsum(n_ends.sum(1))])
+    return SerialSectionStack(
+        matches=[matches[m_off[k] : m_off[k + 1]] for k in range(len(n_match))],
+        match_types=[types[m_off[k] : m_off[k + 1]] for k in range(len(n_match))],
+        end_states=[
+            (states[e_off[k] : e_off[k] + a], states[e_off[k] + a : e_off[k + 1]])
+            for k, (a, _b) in enumerate(n_ends)
+        ],
+    )
+
+
 def _parse_volume_header(text: str, p: str):
     lines = text.splitlines()
     nx = ny = nz = None
     bbox = None
-    coordinate_unit = "A"
     dtype: Optional[np.dtype] = None
     is_ascii = "AmiraMesh 3D ASCII" in text
     for line in lines:
@@ -553,21 +626,6 @@ def _parse_volume_header(text: str, p: str):
         if m:
             bbox = [float(g) for g in m.groups()]
             continue
-        stripped = line.lstrip()
-        if stripped.startswith("Coordinates"):
-            mm = re.search(r'Coordinates\s+"([^"]+)"', stripped)
-            if mm:
-                u = mm.group(1).strip()
-                if u in ("\xc5", "Å", "A", "angstrom", "Angstrom"):
-                    coordinate_unit = "A"
-                elif u == "nm":
-                    coordinate_unit = "nm"
-                elif u == "m":
-                    coordinate_unit = "m"
-                elif u in ("um", "μm", "\xb5m", "micron"):
-                    coordinate_unit = "um"
-                else:
-                    coordinate_unit = u
         if "Lattice { byte Data }" in line:
             dtype = np.dtype(np.uint8)
         elif "Lattice { sbyte Data }" in line:
@@ -576,15 +634,13 @@ def _parse_volume_header(text: str, p: str):
             dtype = np.dtype("<f4")
 
     if nx is None or ny is None or nz is None:
-        raise AmiraFormatError(
-            f"{_osp.basename(p)}: 'define Lattice nx ny nz' not found"
-        )
+        raise AmiraFormatError(f"{_osp.basename(p)}: 'define Lattice nx ny nz' not found")
     if dtype is None:
         raise AmiraFormatError(
             f"{_osp.basename(p)}: unsupported or missing Lattice data type "
             f"(expected byte, sbyte or float)"
         )
-    return nx, ny, nz, bbox, dtype, coordinate_unit, is_ascii
+    return nx, ny, nz, bbox, dtype, _coordinate_unit(lines), is_ascii
 
 
 def _pixel_size_A(
@@ -624,9 +680,7 @@ def read_amira_volume(
     if is_ascii:
         data_offset = _find_ascii_lattice_offset(p)
         if data_offset < 0:
-            raise AmiraFormatError(
-                f"{_osp.basename(p)}: ASCII data section (@1) not found"
-            )
+            raise AmiraFormatError(f"{_osp.basename(p)}: ASCII data section (@1) not found")
         with open(p, "rb") as f:
             f.seek(data_offset)
             img = np.fromfile(f, dtype=dtype, sep=" ", count=voxels)
@@ -636,9 +690,7 @@ def read_amira_volume(
         # would read that newline as a voxel and shift the volume one voxel in x.
         offset = head.find("\n@1\n")
         if offset < 0:
-            raise AmiraFormatError(
-                f"{_osp.basename(p)}: binary '@1' data marker not found"
-            )
+            raise AmiraFormatError(f"{_osp.basename(p)}: binary '@1' data marker not found")
         offset += 4
         img = np.fromfile(p, dtype=dtype, offset=offset, count=voxels)
 
@@ -705,26 +757,13 @@ def _drop_single_point_filaments(coord: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
-def _try_pandorica_version() -> str:
-    try:
-        from pandorica._version import version as v  # type: ignore
-
-        return str(v)
-    except Exception:  # noqa: BLE001
-        return "?"
-
-
 def _default_sg_banner(binary: bool = False) -> List[str]:
     year = datetime.now().year
-    magic = (
-        "# AmiraMesh BINARY-LITTLE-ENDIAN 3.0"
-        if binary
-        else "# ASCII Spatial Graph"
-    )
+    magic = "# AmiraMesh BINARY-LITTLE-ENDIAN 3.0" if binary else "# ASCII Spatial Graph"
     return [
         magic,
         "# PANDORICA - Serial Stitcher",
-        f"# pandorica v{_try_pandorica_version()}",
+        f"# pandorica v{__version__}",
         f"# PolyForm Noncommercial 1.0.0 * 2026-{year} * Robert Kiewisz",
     ]
 
@@ -895,11 +934,7 @@ def write_spatial_graph(
     if not p.endswith(".am"):
         raise ValueError(f"spatial graph path must end in .am: {p!r}")
 
-    sg = (
-        data
-        if isinstance(data, SpatialGraph)
-        else SpatialGraph.from_segmented_points(data)
-    )
+    sg = data if isinstance(data, SpatialGraph) else SpatialGraph.from_segmented_points(data)
 
     v_int = _merge_extra_fields(sg.vertex_int_fields, vertex_int_fields)
     v_flt = _merge_extra_fields(sg.vertex_float_fields, vertex_float_fields)
@@ -1103,7 +1138,7 @@ def _default_lattice_banner() -> List[str]:
     return [
         "# AmiraMesh BINARY-LITTLE-ENDIAN 3.0",
         "# PANDORICA - Serial Stitcher",
-        f"# pandorica v{_try_pandorica_version()}",
+        f"# pandorica v{__version__}",
         f"# PolyForm Noncommercial 1.0.0 * 2026-{year} * Robert Kiewisz",
     ]
 
@@ -1235,11 +1270,7 @@ def sort_tomogram_files(path: str) -> Tuple[List[str], List[Optional[str]]]:
             except OSError:
                 continue  # skip unreadable files
 
-            is_graph = (
-                "hxspatialgraph" in head
-                or "define vertex" in head
-                or "define edge" in head
-            )
+            is_graph = "hxspatialgraph" in head or "define vertex" in head or "define edge" in head
             if "define lattice" in head and not is_graph:
                 images.append(fpath)
             else:
@@ -1266,6 +1297,8 @@ def sort_tomogram_files(path: str) -> Tuple[List[str], List[Optional[str]]]:
 __all__ = [
     "AmiraFormatError",
     "SpatialGraph",
+    "SerialSectionStack",
+    "read_serial_section_stack",
     "read_spatial_graph",
     "read_segmented_points",
     "read_amira_volume",

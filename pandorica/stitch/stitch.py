@@ -14,17 +14,20 @@ microtubule graphs, writing a single stitched ``.am`` volume + merged
 ``*_spatialGraph.am`` in the same coordinate frame.
 """
 
-from os import makedirs
+import json
+from os import makedirs, remove
 from os.path import join
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.ndimage import map_coordinates
 
+from pandorica._version import version
 from pandorica.stitch.transform.solver import (
     Pose,
     apply_pose,
     invert_pose,
+    make_pose,
 )
 from pandorica.stitch.geometry import pose_to_pixel
 from pandorica.stitch.dataset import Dataset
@@ -45,7 +48,7 @@ def result_warps(result) -> List:
     return [it.warp for it in result.base.interfaces]
 
 
-class _FramedWarp:
+class FramedWarp:
     """
     Adapt an interface-local guarded warp to a section's absolute output frame.
 
@@ -62,15 +65,10 @@ class _FramedWarp:
     """
 
     def __init__(self, base, frame_pose: Pose, coord_to_A: float = 1.0):
-        self.accepted = bool(getattr(base, "accepted", False))
+        self.accepted = bool(base.accepted)
         self._base = base
         self._inv = invert_pose(frame_pose)
-        self._rot = {
-            "Angle": frame_pose["Angle"],
-            "Tx": 0.0,
-            "Ty": 0.0,
-            "Scale": frame_pose["Scale"],
-        }
+        self._rot = make_pose(frame_pose["Angle"], 0.0, 0.0, frame_pose["Scale"])
         self._k = coord_to_A
 
     def displacement(self, xy: np.ndarray) -> np.ndarray:
@@ -89,9 +87,7 @@ class _SumWarp:
     """
 
     def __init__(self, warps):
-        self._warps = [
-            w for w in warps if w is not None and getattr(w, "accepted", False)
-        ]
+        self._warps = [w for w in warps if w is not None and w.accepted]
         self.accepted = len(self._warps) > 0
 
     def displacement(self, xy: np.ndarray) -> np.ndarray:
@@ -106,8 +102,8 @@ def interface_rows(result, dataset: Dataset) -> List[Dict]:
     """
     Flatten a stitch result into per-interface rows for the QC table.
 
-    Core columns come from the registration ``base``; the hybrid coarse angle/flag
-    and the intensity-verification verdict are added when available.
+    Core columns come from the registration ``base``; the hybrid coarse angle and flag
+    are added when available.
     """
     base = result.base
     rows: List[Dict] = []
@@ -128,8 +124,6 @@ def interface_rows(result, dataset: Dataset) -> List[Dict]:
         ang = result.hybrid.angles
         row["hybrid_deg"] = ang[k] if k < len(ang) else float("nan")
         row["hybrid_flag"] = bool(rec.flagged) if rec is not None else False
-        v = result.intensity[k] if k < len(result.intensity) else None
-        row["intensity_ok"] = None if v is None else bool(v.verified)
         rows.append(row)
     return rows
 
@@ -301,8 +295,8 @@ def _warp_volume_zblend(
     ``inv_pose(y − E_k(y))``, where ``E_k = slice_inverse(k)`` is the node field of the
     exact inverse displacement (see :class:`_SliceInverse`), upsampled bilinearly to
     every pixel. A microtubule point the graph moves to ``y`` therefore shows in the
-    volume at ``y``. When consecutive slices share one field (the uniform export) the
-    sampling grid is built once.
+    volume at ``y``. When consecutive slices share one field (a section without a warp)
+    the sampling grid is built once.
 
     :param inv_pose: inverse of the section's absolute (pixel, canvas-offset) pose.
     :param out_pts: ``[M, 2]`` output-grid ``(x, y)`` points (M = Hc*Wc).
@@ -328,9 +322,7 @@ def _warp_volume_zblend(
     return out
 
 
-def _corner_bbox(
-    poses_px: Sequence[Pose], h: int, w: int
-) -> Tuple[int, int, np.ndarray]:
+def _corner_bbox(poses_px: Sequence[Pose], h: int, w: int) -> Tuple[int, int, np.ndarray]:
     """Common output canvas (Hc, Wc) and pixel offset for pixel-poses over an (h, w) frame."""
     corners = np.array([[0, 0], [w, 0], [0, h], [w, h]], dtype=float)  # (x, y)
     pts = np.vstack([apply_pose(p, corners) for p in poses_px])
@@ -338,59 +330,6 @@ def _corner_bbox(
     wc = int(np.ceil(mx[0] - mn[0]))
     hc = int(np.ceil(mx[1] - mn[1]))
     return hc, wc, -mn  # offset (ox, oy) maps bbox-min -> (0, 0)
-
-
-def _mt_bbox(
-    dataset: Dataset,
-    poses_px: Sequence[Pose],
-    px: float,
-    pad_frac: float = 0.05,
-    fallback_hw: Optional[Tuple[int, int]] = None,
-) -> Tuple[int, int, np.ndarray]:
-    """
-    Canvas ``(Hc, Wc)`` and offset sized to enclose every microtubule after pose
-    transform, padded by ``pad_frac`` of the MT-bbox span on each side.
-
-    The corner-bbox (:func:`_corner_bbox`) sizes the canvas to fit every input
-    frame after pose transform, which is conservative: with N sections drifting
-    apart, most of the canvas is empty corners. Trimming to the MT bbox cuts the
-    output volume to just the spatial region that carries microtubules, and the
-    warp / disk-write cost drops in proportion.
-
-    MT coords on a section are stored in physical units (Å, columns 1 and 2 of
-    the ``[id, x, y, z]`` graph); ``poses_px`` is in canvas pixels, so we divide
-    by ``px`` first to get pixel-frame inputs.
-
-    :param dataset: loaded sections (their ``.coords`` are read here).
-    :param poses_px: pixel-frame absolute poses (length == n sections).
-    :param px: pixel size in physical units (Å/pixel).
-    :param pad_frac: padding as a fraction of the MT-bbox span (per axis). ``0.05``
-        gives 5 % context on every side, scaling with the stack.
-    :param fallback_hw: ``(h, w)`` to use for the corner-bbox fallback when no
-        section has microtubules. ``None`` → return ``(0, 0, zeros(2))``.
-    :return: ``(Hc, Wc, offset)`` in the same shape as :func:`_corner_bbox`.
-    """
-    all_xy = []
-    for i, s in enumerate(dataset.sections):
-        c = getattr(s, "coords", None)
-        if c is None or len(c) == 0:
-            continue
-        xy_px = c[:, 1:3] / max(px, 1e-12)  # MT (x, y) in input pixel coords
-        all_xy.append(apply_pose(poses_px[i], xy_px))
-
-    if not all_xy:
-        if fallback_hw is not None:
-            return _corner_bbox(poses_px, fallback_hw[0], fallback_hw[1])
-        return 0, 0, np.zeros(2)
-
-    pts = np.vstack(all_xy)
-    mn, mx = pts.min(0), pts.max(0)
-    pad = (mx - mn) * float(max(pad_frac, 0.0))
-    mn = mn - pad
-    mx = mx + pad
-    wc = int(np.ceil(mx[0] - mn[0]))
-    hc = int(np.ceil(mx[1] - mn[1]))
-    return hc, wc, -mn
 
 
 def export_stitched(
@@ -401,13 +340,10 @@ def export_stitched(
     progress: ProgressCb = None,
     write_volume: bool = True,
     warps: Optional[Sequence] = None,
-    warp_zblend: bool = False,
     image_warps: Optional[Sequence] = None,
     use_gpu: bool = False,
     gpu_chunk: Optional[int] = None,
     warp_coarse_px: int = 8,
-    trim_to_mts: bool = False,
-    mt_pad_frac: float = 0.05,
     interface_id_pairs: Optional[Sequence] = None,
     interface_accepted: Optional[Sequence[bool]] = None,
 ) -> Dict[str, str]:
@@ -428,48 +364,34 @@ def export_stitched(
     :param progress: optional ``(message, fraction)`` callback for a progress bar.
     :param write_volume: if False, only merge/export the spatial graph (fast).
     :param warps: optional per-interface guarded warps (length ``n-1``, from
-        :func:`result_warps`). When given, section ``i`` (the moving side of
-        interface ``i-1``) additionally gets that interface's **local TPS
-        deformation** applied — to both its volume slices and its microtubules —
-        so the export reflects the fine alignment, not just the rigid poses. The
-        reference (top) face of each section is intentionally not warped, matching
-        how the warp was fit (moving→ref).
-    :param warp_zblend: **Z-varying symmetric warp** (requires ``warps``).
-        Instead of one warp applied uniformly across a section's Z, each interface
-        residual is split half/half between its two adjacent faces, which meet at
-        the mid-plane: section ``i``'s low-Z (bottom) face gets ``+½ W[i-1]`` and
-        its high-Z (top) face ``-½ W[i]``, linearly blended through Z: slice ``k``
-        of ``nz`` gets ``1 − k/(nz−1)`` of the bottom share, and a microtubule point
-        the same weight for the slice it lies on (its Z measured from the volume's
-        BoundingBox origin). This decouples the interfaces (warping one join no
-        longer perturbs the next) at the cost of deforming every face including the
-        gauge. Applied to both the volume slices and the microtubules; the volume
-        samples through the exact inverse of the microtubules' displacement, so the
-        two stay on the same pixel. When False, the uniform warp above is used.
+        :func:`result_warps`), applied as a **Z-varying symmetric warp** to both the
+        volume slices and the microtubules, so the export reflects the fine alignment,
+        not just the poses. Each interface residual is split half/half between its two
+        adjacent faces, which meet at the mid-plane: section ``i``'s low-Z (bottom)
+        face gets ``+½ W[i-1]`` and its high-Z (top) face ``-½ W[i]``, linearly
+        blended through Z: slice ``k`` of ``nz`` gets ``1 − k/(nz−1)`` of the bottom
+        share, and a microtubule point the same weight for the slice it lies on (its
+        Z measured from the volume's BoundingBox origin). This decouples the
+        interfaces (warping one join does not perturb the next). The volume samples
+        through the exact inverse of the microtubules' displacement, so the two stay
+        on the same pixel.
     :param image_warps: optional per-interface **image-fill** warps (length
         ``n-1``, from :func:`.image_warp.image_residual_warps`) aligning the
         MT-free regions from image content. Summed with the MT warp per interface
-        (same section-k frame) and carried through identically, including the
-        Z-blend. May be given with or without ``warps`` (latter = image-only).
-    :param trim_to_mts: if True, size the canvas to the bounding box of the
-        microtubules (with ``mt_pad_frac`` padding) instead of every section's
-        corners. Drops empty-corner pixels — speeds the warp + reduces output
-        size by the same factor. Falls back to the corner-bbox when no section
-        has microtubules. Default ``False`` (no behaviour change for callers
-        that did not opt in).
-    :param mt_pad_frac: padding fraction of the MT-bbox span on each axis when
-        ``trim_to_mts=True``. ``0.05`` = 5 % context on each side.
+        (same section-k frame) and carried through identically. May be given with
+        or without ``warps`` (latter = image-only).
     :param interface_id_pairs: optional per-interface MT correspondences
         (length ``n-1``). When provided together with ``interface_accepted``,
         the merged spatial graph chains MTs across accepted joints into single
         global filaments — so a microtubule crossing four sections appears as
         one connected spline, not four. Chains break at flagged interfaces.
-        When omitted the legacy per-section id-bump is used (each section's
-        MTs stay independent in the output).
+        When omitted (image-only stitching) each section's MTs stay independent
+        in the output.
     :param interface_accepted: parallel ``[n-1]`` booleans (one per interface)
         telling the chain builder which joints to extend across. Required
         whenever ``interface_id_pairs`` is given.
-    :return: dict of written paths (``volume``, ``graph``, ``log`` as available).
+    :return: dict of written paths (``volume``, ``graph``, ``record``, ``log`` as
+        available). ``record`` is ``stitch_record.json`` (see :func:`write_stitch_record`).
     """
     from pandorica.io.amira import (
         write_amira_volume_streamed,
@@ -483,12 +405,8 @@ def export_stitched(
     makedirs(output_dir, exist_ok=True)
     n = len(dataset.sections)
     assert n == len(poses), f"poses ({len(poses)}) must match sections ({n})"
-    try:
-        from pandorica._version import version as _PV
-    except Exception:  # noqa: BLE001
-        _PV = "?"
     log: List[str] = [
-        f"PANDORICA serial-section stitch export  (pandorica v{_PV})",
+        f"PANDORICA serial-section stitch export  (pandorica v{version})",
         f"folder:     {dataset.folder}",
         f"sections:   {n}",
         f"downscale:  {downscale}",
@@ -539,34 +457,13 @@ def export_stitched(
     z_origin = [0.0] * n
     on_slices = [False] * n  # section i's volume was written: the graph follows its slices
     if write_volume and h is not None:
-        if trim_to_mts:
-            hc, wc, offset = _mt_bbox(
-                dataset,
-                poses_px,
-                px=px,
-                pad_frac=mt_pad_frac,
-                fallback_hw=(h, w),
-            )
-            full_hc, full_wc, _ = _corner_bbox(poses_px, h, w)
-            full_area = max(full_hc * full_wc, 1)
-            ratio = (hc * wc) / full_area
-            delta_pct = abs(100.0 * (1.0 - ratio))
-            verb = "smaller" if ratio <= 1.0 else "larger"
-            log += [
-                f"pixel size: {px:g}",
-                f"canvas HxW: {hc} x {wc}  (MT-trim, pad={mt_pad_frac:.0%})",
-                f"  vs corner: {full_hc} x {full_wc}  -> {delta_pct:.1f}% {verb}",
-                f"offset px:  ({offset[0]:.1f}, {offset[1]:.1f})",
-                "",
-            ]
-        else:
-            hc, wc, offset = _corner_bbox(poses_px, h, w)
-            log += [
-                f"pixel size: {px:g}",
-                f"canvas HxW: {hc} x {wc}",
-                f"offset px:  ({offset[0]:.1f}, {offset[1]:.1f})",
-                "",
-            ]
+        hc, wc, offset = _corner_bbox(poses_px, h, w)
+        log += [
+            f"pixel size: {px:g}",
+            f"canvas HxW: {hc} x {wc}",
+            f"offset px:  ({offset[0]:.1f}, {offset[1]:.1f})",
+            "",
+        ]
 
         def _frame_off(j: int) -> Pose:
             """Section j's absolute pixel pose, shifted by the canvas offset."""
@@ -602,9 +499,7 @@ def export_stitched(
                     if free_bytes is not None
                     else "no memory query"
                 )
-                log.append(
-                    f"GPU chunk    : auto -> {effective_chunk} slices  ({free_str})"
-                )
+                log.append(f"GPU chunk    : auto -> {effective_chunk} slices  ({free_str})")
             else:
                 log.append(f"GPU chunk    : {effective_chunk} slices  (manual)")
 
@@ -617,7 +512,7 @@ def export_stitched(
                 continue
             vol = s.load_volume(downscale=downscale)
             z_thickness[i] = vol.shape[0]
-            z_origin[i] = float(np.asarray(getattr(s, "origin", np.zeros(3)))[2])
+            z_origin[i] = float(s.origin[2])
             on_slices[i] = True
             wb, wt = _section_warp(i), _upper_warp(i)
             # Stream the warped section straight to a raw temp via f.write — regular
@@ -626,33 +521,20 @@ def export_stitched(
             # keeps its pages resident). Assembled into the .am by to_am_streamed.
             tf = join(output_dir, f"_tmp_sec{i:02d}.dat")
             with open(tf, "wb") as fout:
-                # The warp fields of this section on the node grid (canvas px). Two regimes:
-                #   * warp_zblend: the low-Z face carries +½·W[i-1] (its own interface),
-                #     the high-Z face -½·W[i] (the next interface), blended linearly
-                #     through Z with the weight the graph uses.
-                #   * uniform (warp_zblend=False): only the lower interface W[i-1]
-                #     applies, identically at every Z (bottom is top).
-                # Either way the volume samples through the EXACT inverse of the
-                # displacement the graph applies (_SliceInverse), so a microtubule and
-                # the image of it land on the same output pixel.
-                if warp_zblend:
-                    bottom = (
-                        0.5 * grid.field(_FramedWarp(wb, _frame_off(i - 1), px))
-                        if wb is not None
-                        else None
-                    )
-                    top = (
-                        -0.5 * grid.field(_FramedWarp(wt, _frame_off(i), px))
-                        if wt is not None
-                        else None
-                    )
-                else:
-                    bottom = (
-                        grid.field(_FramedWarp(wb, _frame_off(i - 1), px))
-                        if wb is not None
-                        else None
-                    )
-                    top = bottom
+                # The warp fields of this section on the node grid (canvas px): the low-Z
+                # face carries +½·W[i-1] (its own interface), the high-Z face -½·W[i] (the
+                # next interface), blended linearly through Z with the weight the graph
+                # uses. The volume samples through the EXACT inverse of the displacement
+                # the graph applies (_SliceInverse), so a microtubule and the image of it
+                # land on the same output pixel.
+                bottom = (
+                    0.5 * grid.field(FramedWarp(wb, _frame_off(i - 1), px))
+                    if wb is not None
+                    else None
+                )
+                top = (
+                    -0.5 * grid.field(FramedWarp(wt, _frame_off(i), px)) if wt is not None else None
+                )
                 inverse = _SliceInverse(grid, bottom, top, vol.shape[0])
 
                 inv_i = invert_pose(_frame_off(i))
@@ -679,14 +561,11 @@ def export_stitched(
                         "microtubules there"
                     )
 
-                has_warp = wb is not None or (warp_zblend and wt is not None)
                 on_gpu = use_gpu and gpu_device not in (None, "cpu")
-                if not has_warp:
+                if wb is None and wt is None:
                     tag = "  (+GPU)" if on_gpu else ""
-                elif warp_zblend:
-                    tag = "  (+Zblend/GPU)" if on_gpu else "  (+Zblend)"
                 else:
-                    tag = "  (+TPS/GPU)" if on_gpu else "  (+TPS)"
+                    tag = "  (+Zblend/GPU)" if on_gpu else "  (+Zblend)"
             z = vol.shape[0]
             s.drop_volume()
             temp.append((tf, z))
@@ -697,14 +576,12 @@ def export_stitched(
         vol_path = join(output_dir, "stitched_volume.am")
         # Concatenate the raw section slabs into the .am (file -> file via
         # copyfileobj): no full volume in RAM, no resident memmap pages.
-        write_amira_volume_streamed(
-            vol_path, [tf for tf, _ in temp], (full_z, hc, wc), px
-        )
+        write_amira_volume_streamed(vol_path, [tf for tf, _ in temp], (full_z, hc, wc), px)
         written["volume"] = vol_path
         log.append(f"\nstitched volume: {(full_z, hc, wc)} -> {vol_path}")
         for tf, _ in temp:
             try:
-                __import__("os").remove(tf)
+                remove(tf)
             except OSError:
                 pass
     else:
@@ -727,8 +604,8 @@ def export_stitched(
     # interfaces become a single connected spline in the output (not one
     # disjoint spline per section they cross). Chains break at any interface
     # whose QC did not accept — losing connectivity is the correct response to
-    # an untrustworthy joint. Without those inputs we fall back to the legacy
-    # per-section id-bump (each section's MTs stay independent).
+    # an untrustworthy joint. Without those inputs (image-only stitching) each
+    # section's MTs keep their own ids, offset so they stay independent.
     _tick("merging microtubules", 0.95)
     use_chain = interface_id_pairs is not None and interface_accepted is not None
     id_map = None
@@ -758,36 +635,29 @@ def export_stitched(
             zc = c[:, 3] - z_origin[i]
             xy = apply_pose(poses[i], c[:, 1:3])  # in-plane pose (physical, Å)
             wb, wt = _section_warp(i), _upper_warp(i)
-            if n_iface and warp_zblend:
+            if n_iface:
                 # Z-varying: +½ bottom warp at low-Z, -½ top warp at high-Z, with the
                 # volume's own weight (slice k of nz -> 1 - k/(nz-1), clipped at the
                 # faces) when the volume was written; else across the MTs' Z-range.
                 nz = z_thickness[i]
                 if on_slices[i]:
                     alpha = (
-                        1.0 - np.clip(zc / px / (nz - 1), 0.0, 1.0)
-                        if nz > 1
-                        else np.ones_like(zc)
+                        1.0 - np.clip(zc / px / (nz - 1), 0.0, 1.0) if nz > 1 else np.ones_like(zc)
                     )
                 else:
                     z0, z1 = float(zc.min()), float(zc.max())
-                    alpha = (
-                        (1.0 - (zc - z0) / (z1 - z0)) if z1 > z0 else np.ones_like(zc)
-                    )
+                    alpha = (1.0 - (zc - z0) / (z1 - z0)) if z1 > z0 else np.ones_like(zc)
                 b = (
-                    0.5 * _FramedWarp(wb, poses[i - 1], 1.0).displacement(xy)
+                    0.5 * FramedWarp(wb, poses[i - 1], 1.0).displacement(xy)
                     if wb is not None
                     else np.zeros_like(xy)
                 )
                 t = (
-                    -0.5 * _FramedWarp(wt, poses[i], 1.0).displacement(xy)
+                    -0.5 * FramedWarp(wt, poses[i], 1.0).displacement(xy)
                     if wt is not None
                     else np.zeros_like(xy)
                 )
                 xy = xy + alpha[:, None] * b + (1.0 - alpha)[:, None] * t
-            elif wb is not None:
-                # Uniform: same TPS deformation as the volume, non-offset Å frame.
-                xy = xy + _FramedWarp(wb, poses[i - 1], 1.0).displacement(xy)
             c[:, 1:3] = xy
             c[:, 1] += float(offset[0]) * px  # canvas offset (px -> Å)
             c[:, 2] += float(offset[1]) * px
@@ -816,8 +686,9 @@ def export_stitched(
             # Stable-sort by gid (only): preserves the natural section order
             # for same-gid rows (sections are appended in stack order) AND
             # the original trace order within each section block. We then
-            # reverse per-section sub-blocks as needed so the chain reads
-            # continuously across joints. **Do NOT sort by Z** — a real MT
+            # reverse per-section sub-blocks as needed so each runs from its
+            # bottom-face tip to its top-face tip, the tips the join decision
+            # paired. **Do NOT sort the points by Z** — a real MT
             # bends through 3D space and its Z is not monotonic; Z-sorting
             # produces zigzags in any non-Z-monotonic spline.
             # Every join is exported as decided: the join decision already
@@ -840,7 +711,9 @@ def export_stitched(
             _uniq, _counts = np.unique(_ids, return_counts=True)
             _keep_ids = set(_uniq[_counts > 1].tolist())
             _keep_mask = np.fromiter(
-                (int(i) in _keep_ids for i in _ids), dtype=bool, count=_ids.size,
+                (int(i) in _keep_ids for i in _ids),
+                dtype=bool,
+                count=_ids.size,
             )
             merged_arr = merged_arr[_keep_mask]
             sec_arr = sec_arr[_keep_mask]
@@ -871,18 +744,73 @@ def export_stitched(
         graph_path = join(output_dir, "stitched_spatialGraph.am")
         write_spatial_graph(graph_path, merged_arr, **write_fields)
         written["graph"] = graph_path
-        n_units = (
-            n_filaments if use_chain else int(merged_arr[:, 0].max()) + 1
-        )
+        n_units = n_filaments if use_chain else int(merged_arr[:, 0].max()) + 1
         label = "filaments" if use_chain else "MTs"
         log.append(
-            f"merged graph: {merged_arr.shape[0]} pts / "
-            f"{n_units} {label} -> {graph_path}"
+            f"merged graph: {merged_arr.shape[0]} pts / " f"{n_units} {label} -> {graph_path}"
         )
 
+    written["record"] = write_stitch_record(
+        join(output_dir, "stitch_record.json"),
+        dataset,
+        poses,
+        interface_id_pairs if use_chain else None,
+        interface_accepted if use_chain else None,
+    )
     log_path = join(output_dir, "stitch_log.txt")
     with open(log_path, "w") as f:
         f.write("\n".join(log) + "\n")
     written["log"] = log_path
     _tick("done", 1.0)
     return written
+
+
+def write_stitch_record(
+    path: str,
+    dataset: Dataset,
+    poses: Sequence[Pose],
+    interface_id_pairs: Optional[Sequence] = None,
+    interface_accepted: Optional[Sequence[bool]] = None,
+) -> str:
+    """
+    Write ``stitch_record.json``: what the export did, in input terms, for scoring.
+
+    ``{"pandorica_version", "sections": [name, ...], "poses": [pose, ...] (Å),
+    "interfaces": [{"label", "chained", "joins": [[edge_a, end_a, edge_b, end_b], ...]}]}``.
+    A join links section ``k``'s edge ``edge_a`` (top face) to section ``k + 1``'s
+    ``edge_b`` (bottom face); the edge is the Amira edge index in that section's spatial
+    graph, and ``end`` is ``0`` for the edge's first point, ``1`` for its last. Only
+    chained interfaces carry joins: those are the joins in the merged graph.
+
+    :return: ``path``.
+    """
+    from pandorica.stitch.matching.mt_endpoints import face_endpoints
+
+    n = len(dataset.sections)
+    interfaces = []
+    for k in range(n - 1):
+        chained = bool(interface_accepted[k]) if interface_accepted is not None else False
+        joins = []
+        if chained:
+            top = {
+                e["id"]: e["end"] for e in face_endpoints(dataset.sections[k].coords, "top", np.inf)
+            }
+            bot = {
+                e["id"]: e["end"]
+                for e in face_endpoints(dataset.sections[k + 1].coords, "bottom", np.inf)
+            }
+            joins = [
+                [int(a), top[int(a)], int(b), bot[int(b)]]
+                for a, b, *_ in interface_id_pairs[k]
+                if int(a) in top and int(b) in bot
+            ]
+        interfaces.append({"label": dataset.interface_label(k), "chained": chained, "joins": joins})
+    record = {
+        "pandorica_version": version,
+        "sections": [s.name for s in dataset.sections],
+        "poses": [{key: float(v) for key, v in p.items()} for p in poses],
+        "interfaces": interfaces,
+    }
+    with open(path, "w") as f:
+        json.dump(record, f, indent=1)
+    return path

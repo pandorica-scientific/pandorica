@@ -18,7 +18,6 @@ signals — none sufficient alone, all cheap:
     * **MT tangent continuity (ADVISORY)** — reported but not gated: on real data
       it reads high even at the correct rotation (boundary MTs cross the gap
       near-perpendicular, so their in-plane tangent doesn't reliably continue).
-      The dense-intensity verification is the image-based check used instead.
 
 The gate is conservative: an interface is **accepted only if every (gating) check
 passes**; otherwise it is **flagged** with reasons, never silently stitched.
@@ -72,7 +71,6 @@ class InterfaceQC:
     """QC record for one serial-section interface."""
 
     accepted: bool
-    field_passed: bool
     chainable: bool
     match_fraction: float
     shift_incoherence_rho: float
@@ -87,7 +85,6 @@ def assess_interface(
     mov_dirs: np.ndarray,
     min_match_fraction: float = 0.3,
     max_shift_incoherence_rho: float = 2.5,
-    max_tangent_deg: float = 20.0,
 ) -> InterfaceQC:
     """
     Fuse warp / matcher / biology signals into an accept-or-flag certificate.
@@ -98,7 +95,6 @@ def assess_interface(
     :param ref_dirs / mov_dirs: matched tangents in a common frame (biology check).
     :param min_match_fraction: minimum acceptable matched fraction.
     :param max_shift_incoherence_rho: maximum acceptable shift incoherence (ρ).
-    :param max_tangent_deg: maximum acceptable mean tangent discontinuity (deg).
     :return: an ``InterfaceQC``; ``accepted`` iff every check passes.
     """
     reasons: List[str] = []
@@ -111,28 +107,22 @@ def assess_interface(
 
     match_fraction = float(confidence.get("match_fraction", 0.0))
     if match_fraction < min_match_fraction:
-        reasons.append(
-            f"low match fraction ({match_fraction:.2f} < {min_match_fraction})"
-        )
+        reasons.append(f"low match fraction ({match_fraction:.2f} < {min_match_fraction})")
 
     # shift_incoherence is the spread of matched-pair shifts around a single
     # rigid transform — i.e. the non-rigid residual the guarded warp absorbs.
-    # The bound is therefore generous (≈1.5ρ); det J / vorticity / tangent are
-    # the gates that catch genuinely bad alignments.
+    # The bound is therefore generous; det J and vorticity are the gates that
+    # catch genuinely bad alignments.
     incoherence = float(confidence.get("shift_incoherence_rho", np.inf))
     if incoherence > max_shift_incoherence_rho:
-        reasons.append(
-            f"incoherent shifts ({incoherence:.2g}ρ > {max_shift_incoherence_rho}ρ)"
-        )
+        reasons.append(f"incoherent shifts ({incoherence:.2g}ρ > {max_shift_incoherence_rho}ρ)")
 
     # MT tangent continuity is ADVISORY only, not a gate. On real data (FemalePN
     # sec12→13, MaleMeiosis sec4→5) it reads high (80°, 40°) at the *correct*
     # rotation, because boundary MTs cross the gap near-perpendicular and their
     # in-plane tangent direction does not reliably continue.
-    # It is reported for inspection but does not flag the interface; the dense-
-    # intensity verification is the image-based check that replaces it.
+    # It is reported for inspection but does not flag the interface.
     tangent = tangent_discontinuity_deg(ref_dirs, mov_dirs)
-    _ = max_tangent_deg  # retained for API/back-compat; intentionally not gated
 
     # Chaining trustworthiness is independent of the warp certificate: the warp
     # certificate governs whether the fine *pixel* warp is safe to apply, but MT
@@ -140,14 +130,10 @@ def assess_interface(
     # are coherent (fraction + shift) is safe to CHAIN even when its warp is too
     # twisty to apply — the volume already falls back to coarse there. Each
     # individual joint was already judged by the join decision.
-    chainable = (
-        match_fraction >= min_match_fraction
-        and incoherence <= max_shift_incoherence_rho
-    )
+    chainable = match_fraction >= min_match_fraction and incoherence <= max_shift_incoherence_rho
 
     return InterfaceQC(
         accepted=len(reasons) == 0,
-        field_passed=field_certificate.passed,
         chainable=chainable,
         match_fraction=match_fraction,
         shift_incoherence_rho=incoherence,

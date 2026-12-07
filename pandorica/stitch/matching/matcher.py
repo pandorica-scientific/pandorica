@@ -47,10 +47,8 @@ from scipy.optimize import linear_sum_assignment
 from pandorica.stitch.matching.mt_transform import (
     fit_rigid_transform_2d,
 )
-from pandorica.stitch.matching.constellation import (
-    descriptor_cost,
-    shape_context_descriptors,
-)
+from pandorica.stitch.geometry import endpoints_xy
+from pandorica.stitch.transform.solver import rotation_matrix
 
 
 def _vmf_direction_cost(d1: np.ndarray, d2: np.ndarray) -> float:
@@ -86,9 +84,7 @@ def _signed_inplane_cos(d1: np.ndarray, d2: np.ndarray, min_xy: float):
     return float(np.clip(np.dot(a, b) / (na * nb), -1.0, 1.0))
 
 
-def dedupe_endpoints(
-    endpoints: List[Dict], rho: float, dup_frac: float = 0.1
-) -> List[Dict]:
+def dedupe_endpoints(endpoints: List[Dict], rho: float, dup_frac: float = 0.1) -> List[Dict]:
     """
     Greedily drop near-coincident endpoints (within ``dup_frac * rho``).
 
@@ -128,9 +124,7 @@ def _resolve_max_dist(
     return float(np.clip(max_dist_rho * rho, min_dist_A, max_dist_A))
 
 
-def _cost_matrix(ref, mov, rho, max_dist, max_angle_deg, w_dist,
-                 sign_min_xy=0.2, sign_min_cos=0.0,
-                 ref_desc=None, mov_desc=None, w_const=0.0):
+def _cost_matrix(ref, mov, rho, max_dist, max_angle_deg, w_dist, sign_min_xy=0.2, sign_min_cos=0.0):
     """Pairwise cost; np.inf where the distance/angle/orientation gates are exceeded.
 
     ``max_dist`` is in the same units as the endpoint positions (Å in the
@@ -142,18 +136,11 @@ def _cost_matrix(ref, mov, rho, max_dist, max_angle_deg, w_dist,
     signed in-plane cosine is below ``sign_min_cos`` when both tangents are reliable
     (in-plane magnitude ≥ ``sign_min_xy``). Near-vertical pairs (unreliable in-plane
     sign) are exempt. Set ``sign_min_cos`` very negative to disable.
-
-    When ``w_const > 0`` and shape-context descriptors are supplied (``ref_desc`` /
-    ``mov_desc``, from :func:`constellation.shape_context_descriptors`), each gated
-    pair's distance+direction ``base`` is blended with the χ² distance between the two
-    MTs' local neighbourhood histograms: ``(1-w_const)·base + w_const·constellation``.
-    The constellation term breaks dense-parallel ties the lone-endpoint ``base`` cannot.
     """
     n_ref, n_mov = len(ref), len(mov)
     cost = np.full((n_ref, n_mov), np.inf)
     if max_dist <= 0.0:
         return cost
-    use_const = w_const > 0.0 and ref_desc is not None and mov_desc is not None
     angle_gate = 1.0 - np.cos(np.deg2rad(max_angle_deg))
     for i, r in enumerate(ref):
         for j, m in enumerate(mov):
@@ -166,12 +153,7 @@ def _cost_matrix(ref, mov, rho, max_dist, max_angle_deg, w_dist,
             sc = _signed_inplane_cos(r["dir"], m["dir"], sign_min_xy)
             if sc is not None and sc < sign_min_cos:  # reliable fold-back: reject
                 continue
-            base = w_dist * (d / max_dist) + (1.0 - w_dist) * dir_cost
-            if use_const:
-                base = (1.0 - w_const) * base + w_const * descriptor_cost(
-                    ref_desc[i], mov_desc[j]
-                )
-            cost[i, j] = base
+            cost[i, j] = w_dist * (d / max_dist) + (1.0 - w_dist) * dir_cost
     return cost
 
 
@@ -184,9 +166,7 @@ def _assign(cost) -> List[Tuple[int, int, float]]:
     filled = np.where(np.isfinite(cost), cost, big)
     row, col = linear_sum_assignment(filled)
     return [
-        (int(r), int(c), float(cost[r, c]))
-        for r, c in zip(row, col)
-        if np.isfinite(cost[r, c])
+        (int(r), int(c), float(cost[r, c])) for r, c in zip(row, col) if np.isfinite(cost[r, c])
     ]
 
 
@@ -258,11 +238,11 @@ def uncross_pairs(matches, ref, mov, rho, neighbour_rho=2.0, dir_veto_margin=0.2
         changed = False
         iters += 1
         for i in range(len(out)):
-            ri, mi, ci = out[i]
+            ri, mi, _ = out[i]
             p_r = ref[ri]["pos"][:2]
             p_m = mov[mi]["pos"][:2]
             for j in range(i + 1, len(out)):
-                rj, mj, cj = out[j]
+                rj, mj, _ = out[j]
                 q_r = ref[rj]["pos"][:2]
                 # Only consider neighbour pairs where the ref endpoints are
                 # geometrically close — the rung-swap is a local pathology.
@@ -273,12 +253,12 @@ def uncross_pairs(matches, ref, mov, rho, neighbour_rho=2.0, dir_veto_margin=0.2
                 if not _segments_cross_2d(p_r, p_m, q_r, q_m):
                     continue
                 # Direction-only cost of the two configurations.
-                cur = _pair_direction_cost(
-                    ref[ri]["dir"], mov[mi]["dir"]
-                ) + _pair_direction_cost(ref[rj]["dir"], mov[mj]["dir"])
-                swp = _pair_direction_cost(
-                    ref[ri]["dir"], mov[mj]["dir"]
-                ) + _pair_direction_cost(ref[rj]["dir"], mov[mi]["dir"])
+                cur = _pair_direction_cost(ref[ri]["dir"], mov[mi]["dir"]) + _pair_direction_cost(
+                    ref[rj]["dir"], mov[mj]["dir"]
+                )
+                swp = _pair_direction_cost(ref[ri]["dir"], mov[mj]["dir"]) + _pair_direction_cost(
+                    ref[rj]["dir"], mov[mi]["dir"]
+                )
                 # Uncross by default: take the swap unless the tangents clearly
                 # prefer staying crossed (a genuine crossing) by > dir_veto_margin.
                 if swp < cur + dir_veto_margin:
@@ -412,9 +392,7 @@ def reject_outliers(ref_xy, mov_xy, rho, max_resid_rho=2.0, iters=2):
         if keep.sum() < 3:
             break
         a, tx, ty, sc = fit_rigid_transform_2d(ref_xy[keep], mov_xy[keep])
-        theta = np.deg2rad(a)
-        R = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
-        pred = sc * (mov_xy @ R.T) + np.array([tx, ty])
+        pred = sc * (mov_xy @ rotation_matrix(a).T) + (tx, ty)
         resid = np.linalg.norm(pred - ref_xy, axis=1)
         new_keep = resid <= thresh
         if new_keep.sum() == keep.sum() and np.array_equal(new_keep, keep):
@@ -428,9 +406,7 @@ def _confidence(ref_xy, mov_xy, costs, n_ref, n_mov, rho) -> Dict:
     n = len(ref_xy)
     denom = max(1, min(n_ref, n_mov))
     shifts = ref_xy - mov_xy
-    incoherence = (
-        float(np.linalg.norm(np.std(shifts, axis=0)) / rho) if n > 1 else np.inf
-    )
+    incoherence = float(np.linalg.norm(np.std(shifts, axis=0)) / rho) if n > 1 else np.inf
     return {
         "n_matches": int(n),
         "match_fraction": float(n / denom),
@@ -458,9 +434,6 @@ def match_sections(
     smoothness_max_chord_tangent_deg: float = 60.0,
     smoothness_chord_check_rho: float = 1.0,
     smoothness_min_xy: float = 0.2,
-    constellation_weight: float = 0.0,
-    constellation_k: int = 10,
-    constellation_r_max_rho: float = 6.0,
 ):
     """
     Match two boundary-endpoint sets with ρ-scaled gates, vMF direction, and W1.
@@ -512,12 +485,6 @@ def match_sections(
         the tangent–tangent gate applies.
     :param smoothness_min_xy: minimum XY-tangent magnitude for the smoothness
         verdict to be considered reliable (near-vertical pairs are skipped).
-    :param constellation_weight: blend weight (0 = off, unchanged behaviour) for the
-        local shape-context (neighbourhood-pattern) term added to each gated pair's
-        cost. Breaks dense-parallel ties the lone endpoint+tangent cost cannot. ~0.3–0.5
-        is a reasonable range; 1.0 ignores distance+direction entirely (not advised).
-    :param constellation_k: number of nearest boundary neighbours in the descriptor.
-    :param constellation_r_max_rho: descriptor neighbour radius, in ρ.
     :return: ``(matches, ref_xy, mov_xy, confidence, id_pairs)``. ``matches`` is
         the list of ``(ref_idx, mov_idx, cost)`` into the *deduped* endpoint
         lists; ``id_pairs`` is the parallel ``(ref_mt_id, mov_mt_id, cost)``
@@ -528,26 +495,29 @@ def match_sections(
     if len(ref) == 0 or len(mov) == 0:
         return _result([], ref, mov, rho)
 
-    ref_desc = mov_desc = None
-    if constellation_weight > 0.0:
-        ref_desc = shape_context_descriptors(
-            ref, rho, k=constellation_k, r_max_rho=constellation_r_max_rho
-        )
-        mov_desc = shape_context_descriptors(
-            mov, rho, k=constellation_k, r_max_rho=constellation_r_max_rho
-        )
-
     max_dist = _resolve_max_dist(rho, max_dist_rho, min_dist_A, max_dist_A)
-    cost = _cost_matrix(ref, mov, rho, max_dist, max_angle_deg, w_dist,
-                        sign_min_xy=sign_min_xy, sign_min_cos=sign_min_cos,
-                        ref_desc=ref_desc, mov_desc=mov_desc,
-                        w_const=constellation_weight)
+    cost = _cost_matrix(
+        ref,
+        mov,
+        rho,
+        max_dist,
+        max_angle_deg,
+        w_dist,
+        sign_min_xy=sign_min_xy,
+        sign_min_cos=sign_min_cos,
+    )
     matches = _assign(cost)
     if not matches:
         return _result([], ref, mov, rho)
 
-    matches = uncross_pairs(matches, ref, mov, rho, neighbour_rho=uncross_neighbour_rho,
-                            dir_veto_margin=uncross_dir_veto_margin)
+    matches = uncross_pairs(
+        matches,
+        ref,
+        mov,
+        rho,
+        neighbour_rho=uncross_neighbour_rho,
+        dir_veto_margin=uncross_dir_veto_margin,
+    )
     matches = filter_pair_smoothness(
         matches,
         ref,
@@ -590,19 +560,19 @@ _PRIOR_WEIGHT = 20.0
 # Depth bins (sum of both tips' face distances; lower edges in Å, the last open-ended) for
 # fitting how the offset spread grows with depth.
 _DEPTH_BINS_A = (0.0, 150.0, 300.0, 600.0, 1000.0)
-_T_DOF = 4.0              # Student-t degrees of freedom of the offset (heavy tails)
+_T_DOF = 4.0  # Student-t degrees of freedom of the offset (heavy tails)
 _EM_ITERATIONS = 15
-_ANGLE_BINS = 12          # background angle histogram
-_MIN_INPLANE = 0.25       # mean in-plane direction shorter than this: no "along" axis
+_ANGLE_BINS = 12  # background angle histogram
+_MIN_INPLANE = 0.25  # mean in-plane direction shorter than this: no "along" axis
 _ALONG_START, _ALONG_BOUNDS = 2.0, (1.0, 4.0)
-_NEIGHBOUR_SHRINK = 2.0   # pseudo-count pulling the neighbour shift towards zero
-_NEIGHBOUR_START = 2      # EM iteration from which the neighbour shift is used
+_NEIGHBOUR_SHRINK = 2.0  # pseudo-count pulling the neighbour shift towards zero
+_NEIGHBOUR_START = 2  # EM iteration from which the neighbour shift is used
 
 
 def _offset_distance(disp, along_unit, tilted, ratio):
     """Offset length with the along-microtubule component divided by ``ratio``."""
     along = (disp * along_unit).sum(2)
-    side2 = np.maximum((disp ** 2).sum(2) - along ** 2, 0.0)
+    side2 = np.maximum((disp**2).sum(2) - along**2, 0.0)
     return np.sqrt(side2 + (along / np.where(tilted, ratio, 1.0)) ** 2)
 
 
@@ -617,16 +587,15 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
         set (in-plane offset above ``search_radius_A`` or 3D angle above ``max_angle_deg``).
     """
     n, m = len(ref), len(mov)
-    P = np.array([e["pos"][:2] for e in ref], float)
-    Q = np.array([e["pos"][:2] for e in mov], float)
+    P, Q = endpoints_xy(ref), endpoints_xy(mov)
     Dr = np.array([e["dir"] for e in ref], float)
     Dm = np.array([e["dir"] for e in mov], float)
     Dr /= np.maximum(np.linalg.norm(Dr, axis=1, keepdims=True), 1e-12)
     Dm /= np.maximum(np.linalg.norm(Dm, axis=1, keepdims=True), 1e-12)
-    za = np.array([e.get("zgap", 0.0) for e in ref], float)
-    zb = np.array([e.get("zgap", 0.0) for e in mov], float)
+    za = np.array([e["zgap"] for e in ref], float)
+    zb = np.array([e["zgap"] for e in mov], float)
 
-    disp0 = Q[None, :, :] - P[:, None, :]                        # raw offset ref -> mov
+    disp0 = Q[None, :, :] - P[:, None, :]  # raw offset ref -> mov
     angle = np.degrees(np.arccos(np.clip(Dr @ Dm.T, -1.0, 1.0)))  # both directions point +Z
     depth = za[:, None] + zb[None, :]
     mean_dir = 0.5 * (Dr[:, None, :2] + Dm[None, :, :2])
@@ -639,17 +608,19 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
         return np.full((n, m), -np.inf), _ALONG_START
 
     # Background: candidate density around each end, and the angle histogram of candidates.
-    area = np.pi * search_radius_A ** 2
+    area = np.pi * search_radius_A**2
     ln_bg_ref = np.log(np.maximum(cand0.sum(1), 1) / area)
     ln_bg_mov = np.log(np.maximum(cand0.sum(0), 1) / area)
-    hist, edges = np.histogram(angle[cand0], bins=_ANGLE_BINS, range=(0.0, max_angle_deg),
-                               density=True)
+    hist, edges = np.histogram(
+        angle[cand0], bins=_ANGLE_BINS, range=(0.0, max_angle_deg), density=True
+    )
     ln_bg_angle = np.log(np.maximum(hist, 1e-4))[
-        np.clip(np.digitize(angle, edges) - 1, 0, _ANGLE_BINS - 1)]
+        np.clip(np.digitize(angle, edges) - 1, 0, _ANGLE_BINS - 1)
+    ]
 
     q_prior = np.asarray(_PRIOR_CONTINUE)
     q = q_prior.copy()
-    bin_a = np.digitize(za, _FACE_BINS_A[1:])   # face-distance bin of every end
+    bin_a = np.digitize(za, _FACE_BINS_A[1:])  # face-distance bin of every end
     bin_b = np.digitize(zb, _FACE_BINS_A[1:])
     n_bins = len(_FACE_BINS_A)
     total = np.bincount(bin_a, minlength=n_bins) + np.bincount(bin_b, minlength=n_bins)
@@ -657,7 +628,7 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
 
     # Neighbour kernel over the reference ends (leave-one-out: zero diagonal).
     sq = ((P[:, None, :] - P[None, :, :]) ** 2).sum(2)
-    kernel = np.exp(-sq / (2.0 * neighbour_width_A ** 2))
+    kernel = np.exp(-sq / (2.0 * neighbour_width_A**2))
     np.fill_diagonal(kernel, 0.0)
 
     s0, kappa, s_angle, ratio = 300.0, 0.2, 12.0, _ALONG_START
@@ -666,11 +637,14 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
     nu = _T_DOF
 
     def pair_terms():
-        var = s0 ** 2 + (kappa * depth) ** 2
+        var = s0**2 + (kappa * depth) ** 2
         # The along axis of a tilted pair is stretched by ``ratio``; the density keeps unit mass.
-        ln_offset = (-(nu / 2 + 1) * np.log1p(dist ** 2 / (nu * var)) - np.log(2 * np.pi * var)
-                     - np.where(tilted, np.log(ratio), 0.0))
-        ln_angle = -angle ** 2 / (2 * s_angle ** 2) - np.log(np.sqrt(np.pi / 2) * s_angle)
+        ln_offset = (
+            -(nu / 2 + 1) * np.log1p(dist**2 / (nu * var))
+            - np.log(2 * np.pi * var)
+            - np.where(tilted, np.log(ratio), 0.0)
+        )
+        ln_angle = -(angle**2) / (2 * s_angle**2) - np.log(np.sqrt(np.pi / 2) * s_angle)
         return ln_offset + ln_angle - ln_bg_angle
 
     for it in range(_EM_ITERATIONS):
@@ -695,11 +669,15 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
             k = cand & tilted
             if resp[k].sum() > 10:
                 along = (disp * along_unit).sum(2)
-                side2 = np.maximum((disp ** 2).sum(2) - along ** 2, 0.0)
-                ratio = float(np.clip(
-                    np.sqrt((resp[k] * along[k] ** 2).sum()
-                            / max((resp[k] * side2[k]).sum(), 1e-9)),
-                    *_ALONG_BOUNDS))
+                side2 = np.maximum((disp**2).sum(2) - along**2, 0.0)
+                ratio = float(
+                    np.clip(
+                        np.sqrt(
+                            (resp[k] * along[k] ** 2).sum() / max((resp[k] * side2[k]).sum(), 1e-9)
+                        ),
+                        *_ALONG_BOUNDS,
+                    )
+                )
         dist = _offset_distance(disp, along_unit, tilted, ratio)
 
         # M-step: offset spread s(depth)^2 = s0^2 + (kappa * depth)^2, robust (Student-t) fit:
@@ -709,9 +687,14 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
             k = cand & (depth_bin == b)
             w = resp[k].sum()
             if w >= 5:
-                t_w = (nu + 2) / (nu + dist[k] ** 2 / (s0 ** 2 + (kappa * depth[k]) ** 2))
-                rows.append(((resp[k] * depth[k]).sum() / w,
-                             (resp[k] * t_w * dist[k] ** 2).sum() / (2 * w), w))
+                t_w = (nu + 2) / (nu + dist[k] ** 2 / (s0**2 + (kappa * depth[k]) ** 2))
+                rows.append(
+                    (
+                        (resp[k] * depth[k]).sum() / w,
+                        (resp[k] * t_w * dist[k] ** 2).sum() / (2 * w),
+                        w,
+                    )
+                )
         s0_floor2 = (0.05 * rho) ** 2
         if len(rows) >= 2:
             rows = np.array(rows)
@@ -725,17 +708,24 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
             # with depth: keep kappa and fit the spread at the face.
             d_bar, v, _ = rows[0]
             s0 = float(np.clip(np.sqrt(max(v - (kappa * d_bar) ** 2, s0_floor2)), 30.0, 600.0))
-        s_angle = float(np.clip(
-            np.sqrt((resp[cand] * angle[cand] ** 2).sum() / max(resp[cand].sum(), 1e-9)),
-            3.0, 30.0))
-        cont = (np.bincount(bin_a, weights=resp_r.sum(1), minlength=n_bins)
-                + np.bincount(bin_b, weights=resp_c.sum(0), minlength=n_bins))
+        s_angle = float(
+            np.clip(
+                np.sqrt((resp[cand] * angle[cand] ** 2).sum() / max(resp[cand].sum(), 1e-9)),
+                3.0,
+                30.0,
+            )
+        )
+        cont = np.bincount(bin_a, weights=resp_r.sum(1), minlength=n_bins) + np.bincount(
+            bin_b, weights=resp_c.sum(0), minlength=n_bins
+        )
         q = np.clip((cont + _PRIOR_WEIGHT * q_prior) / (total + _PRIOR_WEIGHT), 0.02, 0.98)
 
     qa, qb = q[bin_a], q[bin_b]
-    log_ratio = (pair_terms()
-                 - 0.5 * (ln_bg_ref[:, None] + ln_bg_mov[None, :])
-                 + 0.5 * (np.log(qa / (1 - qa))[:, None] + np.log(qb / (1 - qb))[None, :]))
+    log_ratio = (
+        pair_terms()
+        - 0.5 * (ln_bg_ref[:, None] + ln_bg_mov[None, :])
+        + 0.5 * (np.log(qa / (1 - qa))[:, None] + np.log(qb / (1 - qb))[None, :])
+    )
     return np.where(cand, log_ratio, -np.inf), ratio
 
 
@@ -782,7 +772,8 @@ def decide_joins(
     if not ref or not mov:
         return _result([], ref, mov, rho)
     log_ratio, along_ratio = _continuation_log_ratio(
-        ref, mov, rho, search_radius_A, max_angle_deg, neighbour_width_A)
+        ref, mov, rho, search_radius_A, max_angle_deg, neighbour_width_A
+    )
     out = _result(_assign_positive(log_ratio), ref, mov, rho)
     out[3]["along_ratio"] = float(along_ratio)
     return out

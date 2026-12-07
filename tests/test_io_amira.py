@@ -4,10 +4,12 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-"""File discovery and pairing in :func:`pandorica.io.amira.sort_tomogram_files`."""
+"""Amira file pairing (:func:`pandorica.io.amira.sort_tomogram_files`) and graph reading."""
 
 import os
+import warnings
 
+import numpy as np
 import pytest
 
 from pandorica.io import amira
@@ -50,3 +52,23 @@ def test_appledouble_companions_are_ignored(tmp_path, monkeypatch, hidden_first)
         "sec01.rec_spatialGraph.am",
         "sec02.rec_spatialGraph.am",
     ]
+
+
+def test_signalling_nan_in_an_optional_field_reads_as_nan_without_warning(tmp_path):
+    # Amira marks missing values in optional point fields with signalling NaNs.
+    path = str(tmp_path / "g.am")
+    coords = np.array([[0, 0.0, 0.0, 0.0], [0, 10.0, 0.0, 0.0], [0, 20.0, 0.0, 0.0]])
+    thickness = np.array([1.0, np.nan, 3.0])
+    amira.write_spatial_graph(
+        path, coords, binary=True, point_float_fields={"thickness": thickness}
+    )
+    raw = open(path, "rb").read()
+    quiet, signalling = np.float32(np.nan).tobytes(), np.uint32(0x7FA00000).tobytes()
+    assert raw.count(quiet) == 1
+    _write(path, raw.replace(quiet, signalling))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        g = amira.read_spatial_graph(path)
+    t = g.point_float_fields["thickness"]
+    assert t[0] == 1.0 and np.isnan(t[1]) and t[2] == 3.0

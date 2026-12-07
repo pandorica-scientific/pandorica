@@ -51,6 +51,9 @@ import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
+from pandorica.stitch.geometry import median_nn_spacing
+from pandorica.stitch.transform.solver import rotation_matrix
+
 
 def _wrap(a: float) -> float:
     """Wrap an angle to (−180°, 180°]."""
@@ -126,9 +129,7 @@ def _radial_signature(mask: np.ndarray, nbins: int = 360) -> Optional[np.ndarray
     return sig / sig.mean()
 
 
-def _contour_branches(
-    sig_fixed: np.ndarray, sig_moving: np.ndarray
-) -> Tuple[List[float], float]:
+def _contour_branches(sig_fixed: np.ndarray, sig_moving: np.ndarray) -> Tuple[List[float], float]:
     """
     Two 180°-separated rotation candidates + shape-match quality, from the signatures.
 
@@ -183,20 +184,18 @@ def _detect_organelles(
 
 def _blob_inliers(pf: np.ndarray, pb: np.ndarray, angle: float, tol: float) -> int:
     """Rotate moving blobs by ``angle`` (centroid-aligned to fixed); count NN matches ≤ tol."""
-    a = np.deg2rad(angle)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    R = rotation_matrix(angle)
     moved = (pb - pb.mean(0)) @ R.T + pf.mean(0)
     d, _ = cKDTree(pf).query(moved)
     return int((d <= tol).sum())
 
 
-def _resolve_flip(
-    branches: List[float], pf: np.ndarray, pb: np.ndarray
-) -> Tuple[float, float]:
-    """Pick the contour branch best matching the organelle constellation; return (angle, flip_ratio)."""
-    spacing = (
-        float(np.median(cKDTree(pf).query(pf, k=2)[0][:, 1])) if len(pf) > 2 else 50.0
-    )
+def _resolve_flip(branches: List[float], pf: np.ndarray, pb: np.ndarray) -> Tuple[float, float]:
+    """Pick the contour branch best matching the organelle constellation.
+
+    :return: ``(angle, flip_ratio)``.
+    """
+    spacing = median_nn_spacing(pf, fallback=50.0) if len(pf) > 2 else 50.0
     tol = 1.5 * spacing
     counts = [_blob_inliers(pf, pb, b, tol) for b in branches]
     i = int(np.argmax(counts))
@@ -212,7 +211,6 @@ class ContourRotationEstimate:
     branches: Tuple[float, float]  # the two 180°-separated contour candidates
     shape_corr: float  # contour-signature correlation (magnitude-match quality)
     flip_ratio: float  # organelle-vote margin between branches (sign confidence)
-    n_blobs: Tuple[int, int]  # organelles used (fixed, moving)
     flagged: bool  # weak flip / few blobs → needs human review
     source: str  # "contour+blob" | "contour+weakflip"
 
@@ -258,7 +256,6 @@ def contour_rotation(
             branches=(branches[0], branches[1]),
             shape_corr=shape_corr,
             flip_ratio=1.0,
-            n_blobs=(len(pf), len(pb)),
             flagged=True,
             source="contour+weakflip",
         )
@@ -269,7 +266,6 @@ def contour_rotation(
         branches=(branches[0], branches[1]),
         shape_corr=shape_corr,
         flip_ratio=flip_ratio,
-        n_blobs=(len(pf), len(pb)),
         flagged=flagged,
         source="contour+blob" if not flagged else "contour+weakflip",
     )

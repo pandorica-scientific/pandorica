@@ -31,6 +31,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from pandorica.stitch.geometry import median_nn_spacing
+from pandorica.stitch.transform.solver import rotation_matrix
+
 
 @dataclass
 class CPDResult:
@@ -39,9 +42,6 @@ class CPDResult:
     R: np.ndarray  # 2x2 rotation
     t: np.ndarray  # 2 translation
     s: float  # isotropic scale
-    P: np.ndarray  # [M, N] soft correspondence posteriors (rows = Y, cols = X)
-    sigma2: float  # final GMM variance
-    iterations: int
 
     def transform(self, Y: np.ndarray) -> np.ndarray:
         """Apply the fitted transform to ``[M, 2]`` moving points."""
@@ -83,9 +83,7 @@ def cpd_rigid(
     s = 1.0
     TY = s * (Yn @ R.T) + t
     # initial variance = mean squared all-pairs distance
-    sigma2 = (M * (Xn**2).sum() + N * (Yn**2).sum() - 2 * Xn.sum(0) @ Yn.sum(0)) / (
-        D * M * N
-    )
+    sigma2 = (M * (Xn**2).sum() + N * (Yn**2).sum() - 2 * Xn.sum(0) @ Yn.sum(0)) / (D * M * N)
     sigma2 = max(float(sigma2), 1e-9)
     c_const = (w / (1.0 - w)) * (M / N) if w < 1.0 else 0.0
 
@@ -135,9 +133,7 @@ def cpd_rigid(
     R_real = R
     s_real = s
     t_real = xm - s * (R @ xm) + scale * t
-    return CPDResult(
-        R_real, t_real, float(s_real), P, float(sigma2 * scale * scale), it
-    )
+    return CPDResult(R_real, t_real, float(s_real))
 
 
 def _angle_of(R: np.ndarray) -> float:
@@ -153,9 +149,7 @@ class CPDRotation:
     n_confident: int  # consensus inliers at the winning seed
     match_fraction: float
     result: CPDResult
-    basin_margin: float = (
-        1.0  # 2nd-best-basin residual / best residual (≥1; ~1 = ambiguous)
-    )
+    basin_margin: float = 1.0  # 2nd-best-basin residual / best residual (≥1; ~1 = ambiguous)
 
 
 def cpd_rotation_search(
@@ -203,12 +197,11 @@ def cpd_rotation_search(
     # minority and so its q-th residual is large. q (≈ the inlier fraction) sets the
     # outlier breakdown: q=0.5 tolerates ~50% decoys while jitter only lifts the
     # residual mildly. Reported confidence still uses an NN-tol consensus count.
-    tol = 1.0 * _median_nn(ref_xy)
+    tol = 1.0 * median_nn_spacing(ref_xy)
     seeds = np.linspace(0.0, 360.0, n_seeds, endpoint=False)
 
     def _eval_seed(seed):  # -> (score, angle, n_inl, res)
-        a = np.deg2rad(seed)
-        Rs = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+        Rs = rotation_matrix(seed)
         seeded = (mov_xy - mc) @ Rs.T + mc
         res = cpd_rigid(ref_xy, seeded, w=w, allow_scale=allow_scale)
         # CPD proposes the transform (seed pre-rotation composed in); the percentile
@@ -244,15 +237,6 @@ def cpd_rotation_search(
     return CPDRotation(angle, int(n_inl), n_inl / denom, res, basin_margin=margin)
 
 
-def _median_nn(xy: np.ndarray) -> float:
-    """Median nearest-neighbour spacing of a point cloud (fallback if <2 pts)."""
-    if len(xy) < 2:
-        return 1.0
-    d = np.sqrt(((xy[:, None, :] - xy[None, :, :]) ** 2).sum(-1))
-    np.fill_diagonal(d, np.inf)
-    return float(np.median(d.min(1))) or 1.0
-
-
 def _consensus(mapped: np.ndarray, ref_xy: np.ndarray, tol: float):
     """
     Greedy one-to-one consensus: # of mapped points within ``tol`` of a distinct
@@ -273,24 +257,3 @@ def _consensus(mapped: np.ndarray, ref_xy: np.ndarray, tol: float):
     if not dists:
         return 0, np.inf
     return len(dists), float(np.sqrt(np.mean(np.square(dists))))
-
-
-def correspondences(result: CPDResult, prob_threshold: float = 0.5):
-    """
-    Hard correspondences from the soft posterior: for each fixed point (column),
-    the most-likely moving point if that probability exceeds ``prob_threshold``.
-
-    :return: ``(pairs, confidence)`` — ``pairs`` is a list of ``(mov_idx, fix_idx,
-        prob)``; ``confidence`` is the mean accepted posterior (a calibrated score).
-    """
-    P = result.P
-    if P.size == 0:
-        return [], 0.0
-    pairs = []
-    for n in range(P.shape[1]):
-        m = int(P[:, n].argmax())
-        p = float(P[m, n])
-        if p >= prob_threshold:
-            pairs.append((m, n, p))
-    conf = float(np.mean([p for _, _, p in pairs])) if pairs else 0.0
-    return pairs, conf

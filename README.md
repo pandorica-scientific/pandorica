@@ -9,10 +9,10 @@
 
 Analytical tools for electron microscopy.
 
-Status (2026-12-06): version 1.7.0 is measured against one curated ground truth, an expert-reviewed
+Status (2026-12-07): version 1.8.0 is measured against one curated ground truth, an expert-reviewed
 five-section Amira stitch: the stitcher finds 98% of its microtubule joins (F1 0.937, up from 0.787 in 1.5.0).
 More curated stacks are needed before the numbers can be called general. A new version is published to
-PyPI automatically when it reaches main. Version 1.7.0 locks fixed releases of every package with a
+PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every package with a
 GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado). Open: how to
 credit the Bepler group's origin of the stitching work.
 
@@ -38,7 +38,7 @@ pip install "pandorica[napari]"      # add the napari validator widgets
 ## Use
 
 ```bash
-python -m pandorica.stitch.cli <input_dir>
+pandorica stitch --input-dir <input_dir>
 ```
 
 ```python
@@ -46,8 +46,15 @@ from pandorica.stitch.cli import run_stitch
 run_stitch("path/to/sections")       # writes <input_dir>/stitched_output/
 ```
 
-If `tardis_em` is also installed, the same entry point is exposed as the
-`tardis_stitch` console script.
+Score a stitch against a curated ground truth: an Amira Serial Section Aligner
+`SerialSectionStack` file, or a truth JSON (format in
+[`pandorica/stitch/score.py`](pandorica/stitch/score.py)). It reports join recall,
+precision and F1, splits the wrong joins by kind, and, with `--data`, gives each
+interface's pose error against the hand-recorded `coarse_gt.json`:
+
+```bash
+pandorica score <input_dir>/stitched_output SerialSectionStack.am --data <input_dir>
+```
 
 ## Citation
 
@@ -59,7 +66,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.7.0},
+  version = {1.8.0},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

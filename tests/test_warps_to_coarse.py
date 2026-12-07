@@ -23,6 +23,7 @@ The contract under test, which encodes the architecture decision:
 import numpy as np
 import pytest
 
+from pandorica.stitch import geometry as geo
 from pandorica.stitch.matching.mt_endpoints import face_endpoints
 from pandorica.stitch.pipeline import core
 from pandorica.stitch.pipeline.stitcher import stitch_sections
@@ -36,7 +37,7 @@ from pandorica.stitch.transform.solver import (
     linear_part,
 )
 
-_STEP = {"Angle": 0.5, "Tx": 6.0, "Ty": -3.0, "Scale": 1.0}
+_STEP = make_pose(0.5, 6.0, -3.0, 1.0)
 
 
 def _coarse_chain(n_sections):
@@ -71,7 +72,7 @@ def _stack(gt, m=14, seed=0, residual=None, spread=(40.0, 40.0)):
     for k in range(n - 1):
         glob = rng.uniform([-spread[0], -spread[1]], [spread[0], spread[1]], size=(m, 2))
         glob_mov = glob if residual is None else glob + residual(glob)
-        loc_k = apply_pose(invert_pose(gt[k]), glob)          # ref: sec k top (high-z)
+        loc_k = apply_pose(invert_pose(gt[k]), glob)  # ref: sec k top (high-z)
         loc_k1 = apply_pose(invert_pose(gt[k + 1]), glob_mov)  # mov: sec k+1 bot (low-z)
         for xy in loc_k:
             add_vertical(k, xy, 1500.0, 3000.0)
@@ -87,7 +88,7 @@ def _poses_match(got, want):
 
 
 def _ref_xy(coords_k):
-    return core._xy(face_endpoints(coords_k, "top"))
+    return geo.endpoints_xy(face_endpoints(coords_k, "top"))
 
 
 # --------------------------------------------------------------------------- #
@@ -99,7 +100,7 @@ def test_passthrough_and_zero_residual_on_clean_stack():
     res = core.register_warps_to_coarse(coords, gt)
 
     assert len(res.poses) == len(gt)
-    _poses_match(res.poses, gt)            # the coarse pose chain is untouched
+    _poses_match(res.poses, gt)  # the coarse pose chain is untouched
     assert res.accepted
     for k, iface in enumerate(res.interfaces):
         assert iface.warp.accepted
@@ -115,9 +116,7 @@ def test_spatially_varying_residual_goes_to_warp_not_pose():
     gt = _coarse_chain(3)
 
     def field(glob):  # smooth, ~±5 units, well within the match gate
-        return 5.0 * np.column_stack(
-            [np.sin(glob[:, 1] / 40.0), np.cos(glob[:, 0] / 40.0)]
-        )
+        return 5.0 * np.column_stack([np.sin(glob[:, 1] / 40.0), np.cos(glob[:, 0] / 40.0)])
 
     coords = _stack(gt, m=20, seed=2, residual=field)
     res = core.register_warps_to_coarse(coords, gt)
@@ -145,19 +144,17 @@ def test_bootstrap_recovers_pairs_a_single_match_drops():
     gt = _coarse_chain(2)
 
     def field(glob):  # smooth, several ρ in amplitude
-        return 34.0 * np.column_stack(
-            [np.sin(glob[:, 1] / 80.0), np.cos(glob[:, 0] / 80.0)]
-        )
+        return 34.0 * np.column_stack([np.sin(glob[:, 1] / 80.0), np.cos(glob[:, 0] / 80.0)])
 
     coords = _stack(gt, m=45, seed=5, residual=field, spread=(60.0, 60.0))
     res = core.register_warps_to_coarse(coords, gt)
 
-    _poses_match(res.poses, gt)                       # pose stays the coarse chain
+    _poses_match(res.poses, gt)  # pose stays the coarse chain
     conf = res.interfaces[0].confidence
     single = conf["match_fraction_single"]
     final = conf["match_fraction"]
-    assert single < 0.9                               # a single match really dropped pairs
-    assert final >= single + 0.1                      # the bootstrap recovered a real chunk
+    assert single < 0.9  # a single match really dropped pairs
+    assert final >= single + 0.1  # the bootstrap recovered a real chunk
     assert res.interfaces[0].warp.accepted
 
 
@@ -166,15 +163,15 @@ def test_bootstrap_recovers_pairs_a_single_match_drops():
 # --------------------------------------------------------------------------- #
 def test_mt_free_interface_is_pose_accepted_not_failed():
     gt = _coarse_chain(2)
-    ref = _stack(gt, m=12, seed=3)[0]      # section 0 keeps its MTs
+    ref = _stack(gt, m=12, seed=3)[0]  # section 0 keeps its MTs
     coords = [ref, np.empty((0, 4), dtype=float)]  # section 1 has no MTs at all
     res = core.register_warps_to_coarse(coords, gt)
 
-    _poses_match(res.poses, gt)            # pose still comes from the image coarse
-    assert res.accepted                    # not a failure
+    _poses_match(res.poses, gt)  # pose still comes from the image coarse
+    assert res.accepted  # not a failure
     iface = res.interfaces[0]
-    assert iface.qc.accepted               # the interface is pose-accepted...
-    assert not iface.warp.accepted         # ...with no MT residual warp
+    assert iface.qc.accepted  # the interface is pose-accepted...
+    assert not iface.warp.accepted  # ...with no MT residual warp
     assert iface.warp.displacement(np.zeros((3, 2))).shape == (3, 2)  # safe to call
 
 
@@ -191,11 +188,15 @@ def test_rescue_corrects_a_wrong_coarse_rotation():
     # any rotation, which is a fixture limitation, not the rescue's); the part under
     # test is the rescue's own MT rotation search, which runs on the true coords.
     gt = _coarse_chain(2)
-    coords = _stack(gt, m=40, seed=7)        # vertical fibres -> confident MT search
+    coords = _stack(gt, m=40, seed=7)  # vertical fibres -> confident MT search
     bad = [dict(gt[0]), compose_poses(gt[1], make_pose(90.0))]
 
     fixed, rescues = core.rescue_coarse_poses(
-        coords, bad, [0.0], match_gate=0.3, search_kwargs={"use_cpd": True},
+        coords,
+        bad,
+        [0.0],
+        match_gate=0.3,
+        search_kwargs={"use_cpd": True},
     )
     assert len(rescues) == 1 and rescues[0][0] == 0
     # the MTs re-estimate the true relative rotation, not the 90°-off image guess
@@ -213,7 +214,11 @@ def test_rescue_leaves_a_good_coarse_alone():
     base = core.register_warps_to_coarse(coords, gt)
     mf = [it.qc.match_fraction for it in base.interfaces]
     fixed, rescues = core.rescue_coarse_poses(
-        coords, gt, mf, match_gate=0.3, search_kwargs={"use_cpd": True},
+        coords,
+        gt,
+        mf,
+        match_gate=0.3,
+        search_kwargs={"use_cpd": True},
     )
     assert rescues == []
     _poses_match(fixed, gt)
@@ -236,24 +241,21 @@ def test_single_interface_slice_matches_full_pass():
     gt = _coarse_chain(4)
 
     def field(glob):
-        return 5.0 * np.column_stack(
-            [np.sin(glob[:, 1] / 40.0), np.cos(glob[:, 0] / 40.0)]
-        )
+        return 5.0 * np.column_stack([np.sin(glob[:, 1] / 40.0), np.cos(glob[:, 0] / 40.0)])
 
     coords = _stack(gt, m=20, seed=2, residual=field)
     full = core.register_warps_to_coarse(coords, gt)
 
     for k in range(len(gt) - 1):
-        sliced = core.register_warps_to_coarse(coords[k:k + 2], gt[k:k + 2])
+        sliced = core.register_warps_to_coarse(coords[k : k + 2], gt[k : k + 2])
         assert len(sliced.interfaces) == 1
         fi, si = full.interfaces[k], sliced.interfaces[0]
         assert si.warp.accepted == fi.warp.accepted
-        assert {(int(a), int(b)) for a, b, _ in si.id_pairs} == \
-               {(int(a), int(b)) for a, b, _ in fi.id_pairs}
+        assert {(int(a), int(b)) for a, b, _ in si.id_pairs} == {
+            (int(a), int(b)) for a, b, _ in fi.id_pairs
+        }
         pts = _ref_xy(coords[k])
-        np.testing.assert_allclose(
-            si.warp.displacement(pts), fi.warp.displacement(pts), atol=1e-9
-        )
+        np.testing.assert_allclose(si.warp.displacement(pts), fi.warp.displacement(pts), atol=1e-9)
 
 
 def test_incremental_rewarp_equals_full_repass_after_correction():
@@ -270,7 +272,7 @@ def test_incremental_rewarp_equals_full_repass_after_correction():
     bad = [dict(gt[0]), dict(gt[1]), bad2, dict(gt[3])]
 
     res = stitch_sections(coords, coarse_poses=bad)
-    assert res.scale_gates or res.rescues        # a correction fired -> incremental block ran
+    assert res.scale_gates or res.rescues  # a correction fired -> incremental block ran
 
     full = core.register_warps_to_coarse(coords, res.poses)
     assert len(full.interfaces) == len(res.base.interfaces)
@@ -278,9 +280,7 @@ def test_incremental_rewarp_equals_full_repass_after_correction():
     XY = np.column_stack([np.repeat(g, 12), np.tile(g, 12)])
     for fi, si in zip(full.interfaces, res.base.interfaces):
         assert si.warp.accepted == fi.warp.accepted
-        np.testing.assert_allclose(
-            si.warp.displacement(XY), fi.warp.displacement(XY), atol=1e-4
-        )
+        np.testing.assert_allclose(si.warp.displacement(XY), fi.warp.displacement(XY), atol=1e-4)
 
 
 # --------------------------------------------------------------------------- #
@@ -303,7 +303,7 @@ def test_scale_gate_drops_an_overfit_image_scale():
     new_poses, gated = core.gate_coarse_scale(coords, [dict(gt[0]), bad])
 
     assert len(gated) == 1 and gated[0][0] == 0
-    assert gated[0][3] > gated[0][2]                       # rot-only beat the full scale
+    assert gated[0][3] > gated[0][2]  # rot-only beat the full scale
     rel = compose_poses(invert_pose(new_poses[0]), new_poses[1])
     sv = np.linalg.svd(linear_part(rel), compute_uv=False)
     assert max(abs(sv[0] - 1.0), abs(sv[1] - 1.0)) < 0.05  # scale dropped
@@ -318,8 +318,8 @@ def test_scale_gate_keeps_a_genuine_aniso():
 
     new_poses, gated = core.gate_coarse_scale(coords, gt)
 
-    assert gated == []                                     # genuine aniso kept
-    _poses_match(new_poses, gt)                            # poses untouched
+    assert gated == []  # genuine aniso kept
+    _poses_match(new_poses, gt)  # poses untouched
 
 
 def test_gate_scale_reuse_matches_recompute():
@@ -339,19 +339,9 @@ def test_gate_scale_reuse_matches_recompute():
         coords, [dict(p) for p in bad], full_match_fractions=mf
     )
 
-    assert g_recompute                                     # the gate actually fired here
-    assert [x[0] for x in g_reuse] == [x[0] for x in g_recompute]   # same gated interfaces
-    _poses_match(p_reuse, p_recompute)                     # same corrected chain
-
-
-def test_fit_affine_2d_recovers_known_affine():
-    rng = np.random.default_rng(0)
-    src = rng.uniform(-50, 50, size=(30, 2))
-    L_true = np.array([[1.10, 0.05], [-0.03, 0.90]])
-    t_true = np.array([3.0, -2.0])
-    L, t = core._fit_affine_2d(src, src @ L_true.T + t_true)
-    assert np.allclose(L, L_true, atol=1e-6)
-    assert np.allclose(t, t_true, atol=1e-6)
+    assert g_recompute  # the gate actually fired here
+    assert [x[0] for x in g_reuse] == [x[0] for x in g_recompute]  # same gated interfaces
+    _poses_match(p_reuse, p_recompute)  # same corrected chain
 
 
 def test_rescue_recovers_anisotropy_when_image_failed():
@@ -364,16 +354,20 @@ def test_rescue_recovers_anisotropy_when_image_failed():
     bad = [dict(gt[0]), compose_poses(gt[1], make_pose(90.0))]
 
     fixed, rescues = core.rescue_coarse_poses(
-        coords, bad, [0.0], match_gate=0.3, search_kwargs={"use_cpd": True},
+        coords,
+        bad,
+        [0.0],
+        match_gate=0.3,
+        search_kwargs={"use_cpd": True},
     )
     assert len(rescues) == 1
     aniso = rescues[0][5]
-    assert aniso is not None                          # anisotropy was recovered
-    assert aniso[0] / aniso[1] > 1.08                 # ~the planted 1.12/0.96 = 1.17
+    assert aniso is not None  # anisotropy was recovered
+    assert aniso[0] / aniso[1] > 1.08  # ~the planted 1.12/0.96 = 1.17
     sv = np.linalg.svd(
         linear_part(compose_poses(invert_pose(fixed[0]), fixed[1])), compute_uv=False
     )
-    assert sv[0] / sv[1] > 1.08                        # the corrected pose carries the aniso
+    assert sv[0] / sv[1] > 1.08  # the corrected pose carries the aniso
 
 
 def test_rescue_recovers_no_anisotropy_when_isotropic():
@@ -383,10 +377,14 @@ def test_rescue_recovers_no_anisotropy_when_isotropic():
     bad = [dict(gt[0]), compose_poses(gt[1], make_pose(90.0))]
 
     fixed, rescues = core.rescue_coarse_poses(
-        coords, bad, [0.0], match_gate=0.3, search_kwargs={"use_cpd": True},
+        coords,
+        bad,
+        [0.0],
+        match_gate=0.3,
+        search_kwargs={"use_cpd": True},
     )
     assert len(rescues) == 1
-    assert rescues[0][5] is None                       # no spurious anisotropy
+    assert rescues[0][5] is None  # no spurious anisotropy
 
 
 def test_cut_vertical_jog_drops_only_vertical_local_outlier():
@@ -399,18 +397,20 @@ def test_cut_vertical_jog_drops_only_vertical_local_outlier():
     out_pos = 5
     id_pairs = [(i, i, 0.1) for i in range(16)]
 
-    dirs = np.tile(shallow, (16, 1)); dirs[out_pos] = vert
-    disp = np.tile([1.0, 0.0], (16, 1)); disp[out_pos] = [1.0, 6.0]   # deviates ~6ρ
+    dirs = np.tile(shallow, (16, 1))
+    dirs[out_pos] = vert
+    disp = np.tile([1.0, 0.0], (16, 1))
+    disp[out_pos] = [1.0, 6.0]  # deviates ~6ρ
     out = core._cut_vertical_jog(id_pairs, pos + disp, pos, dirs, dirs, 1.0, 2.0, k=6)
-    assert out_pos not in [p[0] for p in out] and len(out) == 15      # vertical outlier cut
+    assert out_pos not in [p[0] for p in out] and len(out) == 15  # vertical outlier cut
 
-    dirs2 = np.tile(shallow, (16, 1))                                 # same outlier, shallow
+    dirs2 = np.tile(shallow, (16, 1))  # same outlier, shallow
     out2 = core._cut_vertical_jog(id_pairs, pos + disp, pos, dirs2, dirs2, 1.0, 2.0, k=6)
-    assert len(out2) == 16                                            # split judges shallow
+    assert len(out2) == 16  # split judges shallow
 
-    smooth = np.tile([2.0, 0.0], (16, 1))                             # uniform 2ρ deformation
+    smooth = np.tile([2.0, 0.0], (16, 1))  # uniform 2ρ deformation
     out3 = core._cut_vertical_jog(id_pairs, pos + smooth, pos, dirs, dirs, 1.0, 2.0, k=6)
-    assert len(out3) == 16                                            # no local outlier -> kept
+    assert len(out3) == 16  # no local outlier -> kept
 
     assert len(core._cut_vertical_jog(id_pairs, pos + disp, pos, dirs, dirs, 1.0, 0.0, k=6)) == 16
 
@@ -421,7 +421,7 @@ def test_evaluate_seed_fit_false_keeps_seed_as_rel():
     rel = compose_poses(invert_pose(gt[0]), gt[1])
     ref_eps = face_endpoints(coords[0], "top")
     mov_eps = face_endpoints(coords[1], "bottom")
-    rho = core._endpoint_rho(ref_eps)
+    rho = geo.endpoint_rho(ref_eps)
     out = core._evaluate_seed(rel, ref_eps, mov_eps, rho, False, {}, fit=False)
     assert out is not None
     for key in ("Angle", "Tx", "Ty", "Scale"):
@@ -431,11 +431,12 @@ def test_evaluate_seed_fit_false_keeps_seed_as_rel():
 def test_pose_maps_directions_through_its_linear_part_as_unit_vectors():
     d = np.array([np.sin(np.radians(45.0)), 0.0, np.cos(np.radians(45.0))])
     ep = [{"id": 0, "pos": np.array([100.0, 0.0, 0.0]), "dir": d, "zgap": 0.0}]
-    stretched = pose_from_matrix(np.diag([1.1, 0.95]) @ linear_part(make_pose(90.0)),
-                                 np.array([5.0, 7.0]))
-    out = core._apply_pose_to_endpoints(ep, stretched)[0]["dir"]
+    stretched = pose_from_matrix(
+        np.diag([1.1, 0.95]) @ linear_part(make_pose(90.0)), np.array([5.0, 7.0])
+    )
+    out = geo.transform_endpoints(ep, stretched)[0]["dir"]
     assert np.linalg.norm(out) == pytest.approx(1.0)
-    want = np.array([0.0, 0.95 * d[0], d[2]])          # rotated to +y, then stretched
+    want = np.array([0.0, 0.95 * d[0], d[2]])  # rotated to +y, then stretched
     assert out == pytest.approx(want / np.linalg.norm(want))
 
 
@@ -452,10 +453,16 @@ def test_a_rotated_coarse_pose_leaves_continuing_directions_continuous():
         g_mov = apply_pose(inv, g[None])[0]
         z_top = np.arange(1500.0, 3001.0, 100.0)
         z_bot = np.arange(0.0, 1501.0, 100.0)
-        top.append(np.column_stack([np.full(len(z_top), k),
-                                    g + np.outer((z_top - 3000.0) / d[2], d[:2]), z_top]))
-        bottom.append(np.column_stack([np.full(len(z_bot), k),
-                                       g_mov + np.outer(z_bot / d[2], d_mov[:2]), z_bot]))
+        top.append(
+            np.column_stack(
+                [np.full(len(z_top), k), g + np.outer((z_top - 3000.0) / d[2], d[:2]), z_top]
+            )
+        )
+        bottom.append(
+            np.column_stack(
+                [np.full(len(z_bot), k), g_mov + np.outer(z_bot / d[2], d_mov[:2]), z_bot]
+            )
+        )
     r = core.register_warps_to_coarse([np.vstack(top), np.vstack(bottom)], [dict(IDENTITY), rel])
     it = r.interfaces[0]
     assert len(it.id_pairs) >= 60

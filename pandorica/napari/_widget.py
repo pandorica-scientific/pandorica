@@ -13,11 +13,13 @@ napari dock widgets for the stitch validator + coarse-GT recorder.
 * :class:`CoarseGTWidget` — per-interface manual coarse alignment: rotate (slider),
   translate (spinbox or mouse-drag), and anisotropic scale (Sx, Sy sliders) of
   the moving bottom-face onto the fixed top-face. Saves ``{angle, tx, ty, sx,
-  sy, scale}`` per interface to ``coarse_gt.json``. Older files without
-  ``sx``/``sy`` load with the legacy isotropic ``scale`` value.
+  sy}`` and the rotation centre ``(cx, cy)`` per interface to ``coarse_gt.json``.
+* :class:`SpatialGraphInspectorWidget` — inspect one spatial graph's per-filament
+  diagnostics.
+* :class:`WarpMatchInspectorWidget` — overlay a ``stitch_inspect.npz`` bundle.
 
-UI only — all loading/stitching/IO lives in :mod:`._io`, :mod:`._stitch`,
-:mod:`._geometry`.
+UI only — loading, stitching and I/O live in :mod:`pandorica.stitch` and
+:mod:`pandorica.io`; display geometry in :mod:`._geometry`.
 """
 
 import json
@@ -56,6 +58,7 @@ from pandorica.stitch import stitch as stitch
 from pandorica.napari import _geometry as npg
 from pandorica.stitch.dataset import Dataset, load_dataset
 from pandorica.stitch.pipeline.stitcher import stitch_sections
+from pandorica.stitch.transform.solver import apply_pose
 
 GT_FILENAME = "coarse_gt.json"
 
@@ -85,17 +88,16 @@ class StitchValidatorWidget(QWidget):
         self.folder_lbl.setWordWrap(True)
         browse = QPushButton("Browse folder…")
         browse.clicked.connect(self._browse)
-        # New: load individual .am files (volumes + spatialGraph) directly —
-        # tardis-style file picking when the user doesn't want to drop them
-        # into a folder first.
+        # Load individual .am files (volumes + spatialGraph) directly, for when the
+        # user doesn't want to put them into a folder first.
         browse_files = QPushButton("Browse files…")
         browse_files.clicked.connect(self._browse_files)
         self.load_volumes_cb = QCheckBox("Load volumes (large)")
         self.display_ds = QSpinBox()
         self.display_ds.setRange(1, 32)
         self.display_ds.setValue(4)
-        # New: render spatial graphs as connected polylines (splines) instead of
-        # unstructured points. Default ON — matches the tardis-style display.
+        # Render spatial graphs as connected polylines (splines) instead of
+        # unstructured points. Default ON.
         self.splines_cb = QCheckBox("Render spatial graphs as splines")
         self.splines_cb.setChecked(True)
         load_btn = QPushButton("Load dataset")
@@ -116,8 +118,6 @@ class StitchValidatorWidget(QWidget):
         run_btn.clicked.connect(self._run)
         h.addWidget(run_btn)
         rl.addLayout(h)
-        self.use_images_cb = QCheckBox("Build face images from volumes (slow)")
-        rl.addWidget(self.use_images_cb)
         sh = QHBoxLayout()
         self.warp_omega = QDoubleSpinBox()
         self.warp_omega.setRange(0.05, 2.0)
@@ -147,11 +147,7 @@ class StitchValidatorWidget(QWidget):
         self.write_vol_cb.setChecked(True)
         self.apply_warp_cb = QCheckBox("Apply TPS warp (fine deformation)")
         self.apply_warp_cb.setChecked(True)
-        self.zblend_cb = QCheckBox("Z-blend warp (symmetric)")
-        self.zblend_cb.setChecked(True)
-        self.image_fill_cb = QCheckBox(
-            "Image-fill MT-free regions (slow, loads volumes)"
-        )
+        self.image_fill_cb = QCheckBox("Image-fill MT-free regions (slow, loads volumes)")
         self.imgfill_method = QComboBox()
         self.imgfill_method.addItems(["mi", "grad", "ncc"])  # mi: best visual (Robert)
         # performance
@@ -168,7 +164,6 @@ class StitchValidatorWidget(QWidget):
         ef.addRow("Export downscale", self.export_ds)
         ef.addRow(self.write_vol_cb)
         ef.addRow(self.apply_warp_cb)
-        ef.addRow(self.zblend_cb)
         ef.addRow(self.image_fill_cb)
         ef.addRow("Image-fill metric", self.imgfill_method)
         ef.addRow(self.gpu_cb)
@@ -288,9 +283,7 @@ class StitchValidatorWidget(QWidget):
         if not pairs:
             raise ValueError("No .am files classified as volume or spatial graph.")
 
-        names = _derive_names(
-            [_stem(coord or img, i) for i, (img, coord) in enumerate(pairs)]
-        )
+        names = _derive_names([_stem(coord or img, i) for i, (img, coord) in enumerate(pairs)])
         sections: list = []
         for i, (img, coord) in enumerate(pairs):
             coords = np.empty((0, 4))
@@ -303,7 +296,10 @@ class StitchValidatorWidget(QWidget):
                     pass
             sections.append(
                 Section(
-                    name=names[i], index=i, image_path=img, coord_path=coord,
+                    name=names[i],
+                    index=i,
+                    image_path=img,
+                    coord_path=coord,
                     coords=coords,
                 )
             )
@@ -317,18 +313,11 @@ class StitchValidatorWidget(QWidget):
             return
         coords = self.dataset.coords_list()
         if any(len(c) == 0 for c in coords):
-            self._warn(
-                "Some sections have no microtubule graph — stitching needs graphs."
-            )
+            self._warn("Some sections have no microtubule graph — stitching needs graphs.")
             return
         omega = self.warp_omega.value()
         try:
-            imgs = None
-            if self.use_images_cb.isChecked():
-                imgs = npg.boundary_face_images(self.dataset, downscale=8)
-            self.result = stitch_sections(
-                coords, section_images=imgs, warp_omega_max=omega
-            )
+            self.result = stitch_sections(coords, warp_omega_max=omega)
         except Exception as e:  # noqa: BLE001
             self._error("Stitch failed", e)
             return
@@ -358,9 +347,7 @@ class StitchValidatorWidget(QWidget):
         if self.apply_warp_cb.isChecked() and self.result is not None:
             warps = stitch.result_warps(self.result)
             chain_pairs = [iface.id_pairs for iface in self.result.base.interfaces]
-            chain_accepted = [
-                bool(iface.qc.chainable) for iface in self.result.base.interfaces
-            ]
+            chain_accepted = [bool(iface.qc.chainable) for iface in self.result.base.interfaces]
         image_warps = None
         if self.image_fill_cb.isChecked():
             from pandorica.stitch import image_warp as _image_warp
@@ -387,14 +374,11 @@ class StitchValidatorWidget(QWidget):
                 downscale=self.export_ds.value(),
                 write_volume=self.write_vol_cb.isChecked(),
                 warps=warps,
-                warp_zblend=self.zblend_cb.isChecked(),
                 image_warps=image_warps,
                 use_gpu=self.gpu_cb.isChecked(),
                 interface_id_pairs=chain_pairs,
                 interface_accepted=chain_accepted,
-                progress=lambda m, fr: self.accept_lbl.setText(
-                    f"Export: {m} ({fr*100:.0f}%)"
-                ),
+                progress=lambda m, fr: self.accept_lbl.setText(f"Export: {m} ({fr*100:.0f}%)"),
             )
         except Exception as e:  # noqa: BLE001
             self._error("Export failed", e)
@@ -453,11 +437,7 @@ class StitchValidatorWidget(QWidget):
             except Exception:  # noqa: BLE001
                 continue
             px = s.pixel_size
-            affine = (
-                npg.napari_affine(self.poses[i])
-                if (aligned and self.poses)
-                else np.eye(4)
-            )
+            affine = npg.napari_affine(self.poses[i]) if (aligned and self.poses) else np.eye(4)
             ox, oy, oz = (float(v) for v in s.origin)  # BoundingBox origin, Å
             self.viewer.add_image(
                 vol,
@@ -485,7 +465,6 @@ class StitchValidatorWidget(QWidget):
             "qc_ok",
             "hybrid_deg",
             "hybrid_flag",
-            "intensity_ok",
             "reasons",
         ]
         self.table.setColumnCount(len(cols))
@@ -544,9 +523,7 @@ class _PrefillWorker(QObject):
                     raise StopIteration
                 self.progress.emit(k, n, angle)
 
-            res = hybrid_coarse(
-                self._coords, search_kwargs={"use_cpd": True}, progress=_cb
-            )
+            res = hybrid_coarse(self._coords, search_kwargs={"use_cpd": True}, progress=_cb)
             if not self._stop:
                 self.finished.emit(list(res.angles))
         except StopIteration:
@@ -574,9 +551,7 @@ class CoarseGTWidget(QWidget):
         self._hybrid_angles: Optional[List[Optional[float]]] = None
         self._prefill_thread: Optional[QThread] = None
         self._prefill_worker: Optional[_PrefillWorker] = None
-        self._proj: Dict[int, tuple] = (
-            {}
-        )  # section index -> (top_maxproj, bottom_maxproj)
+        self._proj: Dict[int, tuple] = {}  # section index -> (top_maxproj, bottom_maxproj)
         self._proj_px = 1.0  # Å per projection pixel (pixel_size * proj downscale)
         self._build_ui()
         self.viewer.mouse_drag_callbacks.append(self._on_drag)
@@ -747,6 +722,22 @@ class CoarseGTWidget(QWidget):
         self._cancel_prefill()
         self._hybrid_angles = None
         self.gt = self._read_gt()
+        labels = [self.dataset.interface_label(k) for k in range(len(self.dataset) - 1)]
+        no_centre = [
+            lab for lab in labels if lab in self.gt and not {"cx", "cy"} <= set(self.gt[lab])
+        ]
+        if no_centre:
+            # Without its centre a saved pose cannot be shown as it was recorded, and saving
+            # would overwrite the file: refuse the dataset.
+            self.dataset = None
+            self.iface_combo.clear()
+            self._clear_layers()
+            self._log(
+                f"Not loaded: {join(folder, GT_FILENAME)} has poses without a rotation centre "
+                f"(cx, cy), written before 1.8.0: {', '.join(no_centre)}. "
+                "Add the centres to the file first."
+            )
+            return
         self.iface_combo.blockSignals(True)
         self.iface_combo.clear()
         for k in range(len(self.dataset) - 1):
@@ -771,7 +762,13 @@ class CoarseGTWidget(QWidget):
         moving_ep = face_endpoints(coords[k + 1], "bottom")
         self._fixed = geo.endpoints_xy(fixed_ep)
         self._moving = geo.endpoints_xy(moving_ep)
-        self._center = self._moving.mean(0) if len(self._moving) else np.zeros(2)
+        # A saved pose turns about the centre it was recorded with; a new one about the
+        # centroid of today's moving face ends.
+        rec = self.gt.get(self.dataset.interface_label(k), {})
+        if rec:
+            self._center = np.array([rec["cx"], rec["cy"]], float)
+        else:
+            self._center = self._moving.mean(0) if len(self._moving) else np.zeros(2)
         self._clear_layers()
         self._add_face_images(k)  # below the endpoints, so points stay visible
         if len(self._fixed):
@@ -783,44 +780,37 @@ class CoarseGTWidget(QWidget):
                 border_color="#1f6fff",
             )
         # restore stored / zeroed controls, then draw moving.
-        # Backward-compat: old GT JSONs only have "scale" (isotropic); read sx/sy
-        # when present, else fall back to the legacy single scale, else 1.0.
-        rec = self.gt.get(self.dataset.interface_label(k), {})
-        legacy = rec.get("scale", 1.0)
         self._set_controls(
             rec.get("angle", 0.0),
             rec.get("tx", 0.0),
             rec.get("ty", 0.0),
-            rec.get("sx", legacy),
-            rec.get("sy", legacy),
+            rec.get("sx", 1.0),
+            rec.get("sy", 1.0),
         )
         self.viewer.dims.ndisplay = 2
         self.viewer.reset_view()
         self._log_interface()
 
+    def _current_pose(self):
+        """The moving-face pose the controls describe: ``R · diag(sx, sy)`` about
+        ``self._center``, then ``(tx, ty)``."""
+        return geo.centroid_pose(
+            self.angle_spin.value(),
+            self.tx_spin.value(),
+            self.ty_spin.value(),
+            self._center,
+            sx=self.sx_spin.value(),
+            sy=self.sy_spin.value(),
+        )
+
     def _posed_moving(self) -> np.ndarray:
         if self._moving is None or len(self._moving) == 0:
             return np.empty((0, 2))
-        return npg.apply_anisotropic_xy(
-            self._moving,
-            self.angle_spin.value(),
-            self.tx_spin.value(),
-            self.ty_spin.value(),
-            self.sx_spin.value(),
-            self.sy_spin.value(),
-            self._center,
-        )
+        return apply_pose(self._current_pose(), self._moving)
 
     def _current_affine_2d(self) -> np.ndarray:
         """Napari 3×3 affine (y, x order) reflecting the current control values."""
-        return npg.napari_affine_2d_anisotropic(
-            self.angle_spin.value(),
-            self.tx_spin.value(),
-            self.ty_spin.value(),
-            self.sx_spin.value(),
-            self.sy_spin.value(),
-            self._center,
-        )
+        return npg.napari_affine_2d(self._current_pose())
 
     def _refresh_moving(self) -> None:
         xy = self._posed_moving()
@@ -1008,10 +998,7 @@ class CoarseGTWidget(QWidget):
     def _set_grab(self, on: bool) -> None:
         """Toggle grab mode; disable camera panning so a drag moves the face, not the view."""
         self._grab = on
-        try:
-            self.viewer.camera.mouse_pan = not on
-        except Exception:  # noqa: BLE001
-            pass  # older napari without camera.mouse_pan — drag still works, view may pan
+        self.viewer.camera.mouse_pan = not on
 
     def _on_drag(self, viewer, event):
         if not self._grab or self._moving is None:
@@ -1101,7 +1088,7 @@ class CoarseGTWidget(QWidget):
             )
 
     def _on_prefill_finished(self, angles) -> None:
-        """Full pass complete — overwrite raw estimates with A–P-fused / continuity-resolved angles."""
+        """Full pass complete — overwrite raw estimates with continuity-resolved angles."""
         self.prefill_progress.setVisible(False)
         if not angles:
             self._log("Auto coarse: cancelled.")
@@ -1161,17 +1148,14 @@ class CoarseGTWidget(QWidget):
         if self.dataset is None:
             return
         label = self.dataset.interface_label(self.k)
-        sx = self.sx_spin.value()
-        sy = self.sy_spin.value()
-        # "scale" stays in the JSON as the isotropic mean for callers that
-        # haven't been updated to read sx/sy; sx/sy are the source of truth.
         self.gt[label] = {
             "angle": round(self.angle_spin.value(), 4),
             "tx": round(self.tx_spin.value(), 3),
             "ty": round(self.ty_spin.value(), 3),
-            "sx": round(sx, 4),
-            "sy": round(sy, 4),
-            "scale": round((sx + sy) / 2.0, 4),
+            "sx": round(self.sx_spin.value(), 4),
+            "sy": round(self.sy_spin.value(), 4),
+            "cx": round(float(self._center[0]), 3),
+            "cy": round(float(self._center[1]), 3),
             "n_fixed": int(len(self._fixed)) if self._fixed is not None else 0,
             "n_moving": int(len(self._moving)) if self._moving is not None else 0,
         }
@@ -1181,9 +1165,7 @@ class CoarseGTWidget(QWidget):
 
     # ---- helpers --------------------------------------------------------- #
     def _pt_size(self) -> float:
-        pts = np.vstack(
-            [p for p in (self._fixed, self._moving) if p is not None and len(p)]
-        )
+        pts = np.vstack([p for p in (self._fixed, self._moving) if p is not None and len(p)])
         return max(float(np.ptp(pts)) / 80.0, 1.0) if len(pts) else 5.0
 
     def _clear_layers(self) -> None:
@@ -1224,9 +1206,8 @@ class SpatialGraphInspectorWidget(QWidget):
     """Load one ``.am`` spatial graph and inspect its per-filament diagnostics.
 
     Each filament becomes one path in a Shapes layer; per-edge labels written
-    by the stitcher (``ChainLength``, ``MaxJointAngleDeg``, ``NJoints``;
-    ``WasSplit`` in files from 1.6.0 and earlier) are attached as napari
-    ``properties`` and can be used to
+    by the stitcher (``ChainLength``, ``MaxJointAngleDeg``, ``NJoints``) are
+    attached as napari ``properties`` and can be used to
     colour or filter the view. Optionally, points marked ``AtJoint == 1`` get
     a separate Points layer coloured by ``JointAngleDeg`` so you can see
     exactly where each chain crosses a section.
@@ -1274,9 +1255,7 @@ class SpatialGraphInspectorWidget(QWidget):
             self.cmap_combo.addItem(cm)
         self.cmap_combo.currentIndexChanged.connect(self._apply_view)
         f.addRow("Colormap", self.cmap_combo)
-        self.show_joints_cb = QCheckBox(
-            "Show joint points (coloured by JointAngleDeg)"
-        )
+        self.show_joints_cb = QCheckBox("Show joint points (coloured by JointAngleDeg)")
         self.show_joints_cb.stateChanged.connect(self._apply_view)
         f.addRow(self.show_joints_cb)
         layout.addWidget(box)
@@ -1295,9 +1274,6 @@ class SpatialGraphInspectorWidget(QWidget):
         self.min_angle.setSuffix(" °")
         self.min_angle.valueChanged.connect(self._apply_view)
         f.addRow("Min MaxJointAngleDeg", self.min_angle)
-        self.only_split_cb = QCheckBox("Only WasSplit == 1")
-        self.only_split_cb.stateChanged.connect(self._apply_view)
-        f.addRow(self.only_split_cb)
         layout.addWidget(box)
 
         self.stats = QTextEdit()
@@ -1325,9 +1301,7 @@ class SpatialGraphInspectorWidget(QWidget):
 
             sg = read_spatial_graph(self._path)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(
-                self, "Read failed", f"{exc}\n\n{traceback.format_exc()}"
-            )
+            QMessageBox.critical(self, "Read failed", f"{exc}\n\n{traceback.format_exc()}")
             return
 
         if sg.n_points == 0 or sg.n_edges == 0:
@@ -1390,11 +1364,7 @@ class SpatialGraphInspectorWidget(QWidget):
         if "ChainLength" in self._edge_props:
             keep &= self._edge_props["ChainLength"] >= int(self.min_chain_len.value())
         if "MaxJointAngleDeg" in self._edge_props:
-            keep &= self._edge_props["MaxJointAngleDeg"] >= float(
-                self.min_angle.value()
-            )
-        if self.only_split_cb.isChecked() and "WasSplit" in self._edge_props:
-            keep &= self._edge_props["WasSplit"].astype(bool)
+            keep &= self._edge_props["MaxJointAngleDeg"] >= float(self.min_angle.value())
         return keep
 
     def _apply_view(self) -> None:
@@ -1403,9 +1373,11 @@ class SpatialGraphInspectorWidget(QWidget):
 
         keep = self._filter_mask()
         kept_paths = [p for p, k in zip(self._paths, keep) if k]
-        kept_props = {
-            name: np.asarray(arr)[keep] for name, arr in self._edge_props.items()
-        } if self._edge_props else None
+        kept_props = (
+            {name: np.asarray(arr)[keep] for name, arr in self._edge_props.items()}
+            if self._edge_props
+            else None
+        )
 
         # Rebuild the Shapes layer. napari 0.7's Shapes layer has no `shown`
         # attribute, so per-shape visibility = recreating with the kept paths
@@ -1432,11 +1404,7 @@ class SpatialGraphInspectorWidget(QWidget):
             # properties dict before binding the color.
             choice = self.color_combo.currentText()
             cmap = self.cmap_combo.currentText()
-            if (
-                choice != self._UNIFORM_LABEL
-                and kept_props is not None
-                and choice in kept_props
-            ):
+            if choice != self._UNIFORM_LABEL and kept_props is not None and choice in kept_props:
                 try:
                     self._shapes_layer.edge_color = choice
                     self._shapes_layer.edge_colormap = cmap
@@ -1508,8 +1476,7 @@ class SpatialGraphInspectorWidget(QWidget):
             cl = self._edge_props["ChainLength"]
             n_chained = int(np.sum(cl > 1))
             lines.append(
-                f"chained (≥2 sections): {n_chained}  "
-                f"({100.0 * n_chained / max(n, 1):.1f}%)"
+                f"chained (≥2 sections): {n_chained}  " f"({100.0 * n_chained / max(n, 1):.1f}%)"
             )
             lines.append(
                 f"chain length: min={int(cl.min())}  max={int(cl.max())}  "
@@ -1537,9 +1504,6 @@ class SpatialGraphInspectorWidget(QWidget):
                 f"overall direction angle: max={float(mo.max()):.1f}°  "
                 f"mean={float(mo.mean()):.1f}°"
             )
-        if "WasSplit" in self._edge_props:
-            ws = self._edge_props["WasSplit"]
-            lines.append(f"WasSplit==1: {int(np.sum(ws.astype(bool)))}")
         self.stats.setPlainText("\n".join(lines))
 
     # ---- misc ------------------------------------------------------------ #
@@ -1628,7 +1592,8 @@ class WarpMatchInspectorWidget(QWidget):
     # ---- Actions --------------------------------------------------------- #
     def _browse(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open inspection bundle (.npz)",
+            self,
+            "Open inspection bundle (.npz)",
             filter="Inspection bundle (*.npz)",
         )
         if path:
@@ -1645,9 +1610,7 @@ class WarpMatchInspectorWidget(QWidget):
             self._z = np.load(self._path, allow_pickle=False)
             self._meta = json.loads(str(self._z["manifest"]))["interfaces"]
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(
-                self, "Read failed", f"{exc}\n\n{traceback.format_exc()}"
-            )
+            QMessageBox.critical(self, "Read failed", f"{exc}\n\n{traceback.format_exc()}")
             return
         self.iface_combo.blockSignals(True)
         self.iface_combo.clear()
@@ -1681,29 +1644,41 @@ class WarpMatchInspectorWidget(QWidget):
                 gn = curl.shape[0]
                 sx = (ext[1] - ext[0]) / max(gn - 1, 1)
                 sy = (ext[3] - ext[2]) / max(gn - 1, 1)
-                self._layers.append(self.viewer.add_image(
-                    curl, name=f"{m['name']} |curl|", colormap="turbo",
-                    blending="additive", opacity=0.6,
-                    scale=(sy, sx), translate=(ext[2], ext[0]),
-                    contrast_limits=(0.0, max(0.45, float(curl.max()))),
-                ))
+                self._layers.append(
+                    self.viewer.add_image(
+                        curl,
+                        name=f"{m['name']} |curl|",
+                        colormap="turbo",
+                        blending="additive",
+                        opacity=0.6,
+                        scale=(sy, sx),
+                        translate=(ext[2], ext[0]),
+                        contrast_limits=(0.0, max(0.45, float(curl.max()))),
+                    )
+                )
 
             if self.cb_match.isChecked():
                 mr = np.asarray(self._z[f"if{k}_match_ref"], float)
                 mv = np.asarray(self._z[f"if{k}_match_mov"], float)
                 if len(mr):
-                    lines = [np.array([[r[1], r[0]], [v[1], v[0]]])
-                             for r, v in zip(mr, mv)]  # (y, x)
+                    lines = [
+                        np.array([[r[1], r[0]], [v[1], v[0]]]) for r, v in zip(mr, mv)
+                    ]  # (y, x)
                     resid = np.linalg.norm(mr - mv, axis=1)
                     norm = np.clip(resid / (np.percentile(resid, 95) + 1e-9), 0, 1)
                     colors = np.stack(
                         [norm, 1.0 - norm, np.zeros_like(norm), np.ones_like(norm)],
                         axis=1,
                     )  # green (tight) -> red (large residual)
-                    self._layers.append(self.viewer.add_shapes(
-                        lines, shape_type="line", edge_color=colors,
-                        edge_width=span / 400.0, name=f"{m['name']} matches",
-                    ))
+                    self._layers.append(
+                        self.viewer.add_shapes(
+                            lines,
+                            shape_type="line",
+                            edge_color=colors,
+                            edge_width=span / 400.0,
+                            name=f"{m['name']} matches",
+                        )
+                    )
 
             if self.cb_quiver.isChecked():
                 vp = np.asarray(self._z[f"if{k}_vec_pts"], float)
@@ -1711,16 +1686,18 @@ class WarpMatchInspectorWidget(QWidget):
                 if len(vp):
                     s = float(self.vec_scale.value())
                     vecs = np.zeros((len(vp), 2, 2))
-                    vecs[:, 0, 0], vecs[:, 0, 1] = vp[:, 1], vp[:, 0]       # origin (y,x)
+                    vecs[:, 0, 0], vecs[:, 0, 1] = vp[:, 1], vp[:, 0]  # origin (y,x)
                     vecs[:, 1, 0], vecs[:, 1, 1] = vd[:, 1] * s, vd[:, 0] * s  # dir (y,x)
-                    self._layers.append(self.viewer.add_vectors(
-                        vecs, name=f"{m['name']} warp×{s:g}",
-                        edge_color="cyan", edge_width=span / 700.0,
-                    ))
+                    self._layers.append(
+                        self.viewer.add_vectors(
+                            vecs,
+                            name=f"{m['name']} warp×{s:g}",
+                            edge_color="cyan",
+                            edge_width=span / 700.0,
+                        )
+                    )
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(
-                self, "Render failed", f"{exc}\n\n{traceback.format_exc()}"
-            )
+            QMessageBox.critical(self, "Render failed", f"{exc}\n\n{traceback.format_exc()}")
             return
 
         self.stats.setPlainText(

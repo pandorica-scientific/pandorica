@@ -15,6 +15,7 @@ test; here we verify the swirl *geometry*.
 import numpy as np
 import pytest
 
+from pandorica.stitch.matching.mt_transform import fit_rigid_transform_2d
 from tests import serial_stitching_utils as syn
 
 
@@ -31,20 +32,11 @@ def _grid_graph(n=7, step=2.0):
 
 
 def estimate_rigid_2d(src_coords, dst_coords):
-    """
-    Kabsch recovery of the rigid map taking ``src`` xy → ``dst`` xy (same order).
-    Returns ``{'angle': deg, 't': [tx, ty]}``.
-    """
-    P = src_coords[:, 1:3]
-    Q = dst_coords[:, 1:3]
-    Pm, Qm = P.mean(0), Q.mean(0)
-    H = (P - Pm).T @ (Q - Qm)
-    U, _, Vt = np.linalg.svd(H)
-    d = np.sign(np.linalg.det(Vt.T @ U.T))
-    R = Vt.T @ np.diag([1.0, d]) @ U.T
-    angle = np.degrees(np.arctan2(R[1, 0], R[0, 0]))
-    t = Qm - Pm @ R.T
-    return {"angle": float(angle), "t": t}
+    """The production rigid fit of ``src`` xy → ``dst`` xy as ``{'angle': deg, 't': [tx, ty]}``."""
+    ang, tx, ty, _ = fit_rigid_transform_2d(
+        dst_coords[:, 1:3], src_coords[:, 1:3], allow_scale=False
+    )
+    return {"angle": ang, "t": np.array([tx, ty])}
 
 
 # --------------------------------------------------------------------------- #
@@ -140,9 +132,7 @@ def test_smooth_nonrigid_is_reproducible():
 
 def test_smooth_nonrigid_is_bounded():
     clean = _grid_graph()
-    perturbed, _ = syn.apply_smooth_nonrigid(
-        clean, np.random.default_rng(1), amplitude=0.5
-    )
+    perturbed, _ = syn.apply_smooth_nonrigid(clean, np.random.default_rng(1), amplitude=0.5)
     disp = np.linalg.norm(perturbed[:, 1:3] - clean[:, 1:3], axis=1)
     # n_bumps=6, amplitude 0.5 per axis → bounded well below the grid extent.
     assert disp.max() < 6 * 0.5 * np.sqrt(2)
