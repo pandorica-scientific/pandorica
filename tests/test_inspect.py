@@ -20,7 +20,6 @@ class _FakeWarp:
     """Minimal warp: a constant in-plane shear u=(a·y, 0) → |curl| = a everywhere."""
 
     def __init__(self, a=0.3, accepted=True):
-        self._rbf = object()  # not None → displacement is evaluated
         self.accepted = accepted
         self._a = a
         self.certificate = SimpleNamespace(max_abs_vorticity=0.5, min_det_j=0.7)
@@ -28,23 +27,6 @@ class _FakeWarp:
     def displacement(self, xy):
         xy = np.asarray(xy, dtype=float)
         return np.column_stack([self._a * xy[:, 1], np.zeros(len(xy))])
-
-
-# --------------------------------------------------------------------------- #
-# _framed_displacement
-# --------------------------------------------------------------------------- #
-def test_framed_displacement_identity_is_base():
-    w = _FakeWarp(a=0.3)
-    xy = np.array([[0.0, 10.0], [5.0, 0.0]])
-    d = insp._framed_displacement(w, make_pose(), xy)
-    assert np.allclose(d, w.displacement(xy))
-
-
-def test_framed_displacement_zero_when_no_rbf():
-    w = _FakeWarp()
-    w._rbf = None
-    xy = np.array([[1.0, 2.0]])
-    assert np.allclose(insp._framed_displacement(w, make_pose(), xy), 0.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -76,8 +58,12 @@ def test_write_bundle_roundtrip(tmp_path, monkeypatch):
     monkeypatch.setattr(insp, "face_endpoints", _fake_face)
     iface = SimpleNamespace(
         warp=_FakeWarp(a=0.3, accepted=False),  # rejected warp, still rendered
-        qc=SimpleNamespace(chainable=True, accepted=False, match_fraction=0.74,
-                           reasons=["warp not a diffeomorphism"]),
+        qc=SimpleNamespace(
+            chainable=True,
+            accepted=False,
+            match_fraction=0.74,
+            reasons=["warp not a diffeomorphism"],
+        ),
         id_pairs=[(0, 0, 0.1), (1, 1, 0.2), (2, 2, 0.3)],
     )
     result = SimpleNamespace(base=SimpleNamespace(interfaces=[iface]))
@@ -92,7 +78,7 @@ def test_write_bundle_roundtrip(tmp_path, monkeypatch):
     assert man["n_interfaces"] == 1
     m = man["interfaces"][0]
     assert m["name"] == "s0->s1"
-    assert m["chainable"] and not m["qc_accepted"]   # the decouple case
+    assert m["chainable"] and not m["qc_accepted"]  # the decouple case
     assert m["n_matches"] == 3
     assert z["if0_match_ref"].shape == (3, 2)
     assert z["if0_match_mov"].shape == (3, 2)

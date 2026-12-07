@@ -19,13 +19,13 @@ Classification (matches :func:`pandorica.io.amira.sort_tomogram_files`):
   ``_spatialGraph.am``) → spatial graph → returned as a Shapes layer with
   each filament rendered as a ``"path"``.
 """
+
 from __future__ import annotations
 
 import os
 from typing import Callable, List, Optional, Tuple, Union
 
 import numpy as np
-
 
 PathOrPaths = Union[str, List[str]]
 LayerData = Tuple[object, dict, str]
@@ -53,8 +53,7 @@ def _read_graph_layer(path: str) -> LayerData:
     """Read a spatial graph; return a Shapes layer with one path per filament.
 
     Per-edge diagnostic fields written by pandorica's stitcher (``ChainLength``,
-    ``MaxJointAngleDeg``, ``NJoints``; ``WasSplit`` in files from 1.6.0 and
-    earlier) are attached to the layer
+    ``MaxJointAngleDeg``, ``NJoints``) are attached to the layer
     as ``properties``. The default colour is a uniform yellow — use the
     ``Spatial Graph Inspector`` widget to colour by those properties
     interactively, or change Edge → "Choose property" in the layer controls.

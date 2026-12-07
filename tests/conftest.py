@@ -21,15 +21,12 @@ from os.path import isdir, join, basename
 import numpy as np
 import pytest
 
-from pandorica.utils.pointcloud import pc_median_dist
-
 # --------------------------------------------------------------------------- #
 # Dataset discovery
 # --------------------------------------------------------------------------- #
 # sec09–13 dual-axis plastic-ET spatial graphs. Point PANDORICA_TEST_DATA at the
-# C.elegans_FemalePN folder (TARDIS_TEST_DATA is still read for old shells).
-# CI leaves both unset → data-marked tests skip cleanly.
-DATA_DIR = os.environ.get("PANDORICA_TEST_DATA") or os.environ.get("TARDIS_TEST_DATA") or ""
+# C.elegans_FemalePN folder. CI leaves it unset → data-marked tests skip cleanly.
+DATA_DIR = os.environ.get("PANDORICA_TEST_DATA", "")
 
 # A fixed seed so synthetic cases and any randomized assertions are reproducible.
 SEED = 1729
@@ -84,18 +81,3 @@ def section_graphs() -> "dict[str, np.ndarray]":
     if not graphs:
         pytest.skip("no non-empty spatial graphs found in dataset")
     return graphs
-
-
-@pytest.fixture(scope="session")
-def one_graph(section_graphs) -> np.ndarray:
-    """A single representative spatial graph ([N, 4]) for lightweight tests."""
-    return next(iter(section_graphs.values()))
-
-
-@pytest.fixture(scope="session")
-def rho(one_graph) -> float:
-    """
-    Median nearest-neighbour spacing (ρ) of one section, in coordinate units.
-    ρ is the scale unit that makes downstream thresholds dataset-portable.
-    """
-    return float(pc_median_dist(one_graph[:, 1:4]))

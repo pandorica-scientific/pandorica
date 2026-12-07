@@ -16,6 +16,8 @@ import numpy as np
 import pytest
 
 from pandorica.stitch.coarse import rotation_search as rs
+from pandorica.stitch.geometry import median_nn_spacing
+from pandorica.stitch.transform.solver import rotation_matrix
 
 
 def _eps(xy, ids=None):
@@ -29,16 +31,12 @@ def _eps(xy, ids=None):
 
 
 def _rot(xy, deg, about):
-    a = np.deg2rad(deg)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    R = rotation_matrix(deg)
     return (np.asarray(xy, float) - about) @ R.T + about
 
 
 def _rho(xy):
-    from sklearn.neighbors import NearestNeighbors
-
-    d, _ = NearestNeighbors(n_neighbors=2).fit(xy).kneighbors(xy)
-    return float(np.median(d[:, 1]))
+    return median_nn_spacing(xy)
 
 
 def _asymmetric_cloud(seed=0, n=40):
@@ -57,9 +55,7 @@ def _asymmetric_cloud(seed=0, n=40):
 def test_recovers_signed_rotation_on_asymmetric_cloud(true_deg):
     ref = _asymmetric_cloud()
     c = ref.mean(0)
-    mov = _rot(
-        ref, true_deg, c
-    )  # mov = ref rotated by true_deg → align needs -true_deg
+    mov = _rot(ref, true_deg, c)  # mov = ref rotated by true_deg → align needs -true_deg
     est = rs.global_rotation_search(_eps(ref), _eps(mov), _rho(ref))
     # search rotates mov to match ref, so it should recover -true_deg (mod 360).
     err = ((est.angle - (-true_deg)) + 180) % 360 - 180

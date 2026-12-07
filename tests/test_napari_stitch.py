@@ -23,17 +23,24 @@ from pandorica.napari import _geometry as npg
 from pandorica.stitch import dataset as io
 from pandorica.stitch import stitch as st
 from pandorica.stitch.pipeline.stitcher import stitch_sections
-from pandorica.stitch import image_warp as iw
+from pandorica.stitch.match import block_match
 from pandorica.stitch import accel as accel
 from pandorica.stitch import image_pose as ip
-from pandorica.stitch.transform.solver import apply_pose, pose_from_matrix, IDENTITY
+from pandorica.stitch.matching.mt_transform import fit_rigid_transform_2d
+from pandorica.stitch.transform.solver import (
+    IDENTITY,
+    apply_pose,
+    make_pose,
+    pose_from_matrix,
+    rotation_matrix,
+)
 
 
 # --------------------------------------------------------------------------- #
 # geometry
 # --------------------------------------------------------------------------- #
 def test_napari_affine_matches_apply_pose():
-    pose = {"Angle": 37.0, "Tx": 12.0, "Ty": -5.0, "Scale": 1.3}
+    pose = make_pose(37.0, 12.0, -5.0, 1.3)
     xy = np.array([[3.0, 4.0], [10.0, -2.0], [0.0, 0.0]])
     A = npg.napari_affine(pose)
     zyx1 = np.column_stack([np.zeros(len(xy)), xy[:, 1], xy[:, 0], np.ones(len(xy))])
@@ -42,17 +49,15 @@ def test_napari_affine_matches_apply_pose():
 
 
 def test_pose_to_pixel_scales_translation_only():
-    pose = {"Angle": 20.0, "Tx": 100.0, "Ty": -40.0, "Scale": 1.0}
+    pose = make_pose(20.0, 100.0, -40.0, 1.0)
     p = geo.pose_to_pixel(pose, pixel_size=10.0)
-    assert p["Angle"] == 20.0 and p["Scale"] == 1.0
+    assert p["Angle"] == pytest.approx(20.0) and p["Scale"] == pytest.approx(1.0)
     assert p["Tx"] == 10.0 and p["Ty"] == -4.0
 
 
 def test_apply_pose_to_coords_keeps_id_and_z():
     coords = np.array([[7.0, 1.0, 2.0, 99.0]])
-    out = npg.apply_pose_to_coords(
-        {"Angle": 90.0, "Tx": 0, "Ty": 0, "Scale": 1.0}, coords
-    )
+    out = npg.apply_pose_to_coords(make_pose(90.0, 0, 0, 1.0), coords)
     assert out[0, 0] == 7.0 and out[0, 3] == 99.0
     assert np.allclose(out[0, 1:3], [-2.0, 1.0])  # 90° rotation of (1, 2)
 
@@ -68,13 +73,13 @@ def test_centroid_pose_fixes_center():
     assert np.allclose(apply_pose(pose, c[None])[0], c)  # centre is invariant
 
 
-def test_centroid_pose_anisotropic_matches_display_helper():
-    # Independent (sx, sy): centre still invariant under pure scale+rotation, and the
-    # pose's affine must equal the GT recorder's display helper apply_anisotropic_xy.
+def test_centroid_pose_anisotropic_is_centred_affine():
+    # Independent (sx, sy): x' = R · diag(sx, sy) · (x − c) + c + (tx, ty).
     c = np.array([30.0, -10.0])
     xy = np.array([[12.0, 3.0], [-4.0, 22.0], [30.0, -10.0]])
     pose = geo.centroid_pose(18.0, 7.0, -2.0, c, sx=1.15, sy=0.9)
-    expected = npg.apply_anisotropic_xy(xy, 18.0, 7.0, -2.0, 1.15, 0.9, c)
+    L = rotation_matrix(18.0) @ np.diag([1.15, 0.9])
+    expected = (xy - c) @ L.T + c + np.array([7.0, -2.0])
     assert np.allclose(apply_pose(pose, xy), expected)
     # centre maps to centre + (tx, ty) (only the translation moves it)
     assert np.allclose(apply_pose(pose, c[None])[0], c + np.array([7.0, -2.0]))
@@ -92,7 +97,7 @@ def test_pose_to_pixel_preserves_anisotropic_linear_part():
 
 
 def test_napari_affine_2d_matches_apply_pose():
-    pose = {"Angle": -28.0, "Tx": 7.0, "Ty": 3.0, "Scale": 0.9}
+    pose = make_pose(-28.0, 7.0, 3.0, 0.9)
     xy = np.array([[2.0, 9.0], [-4.0, 1.0]])
     A = npg.napari_affine_2d(pose)
     yx1 = np.column_stack([xy[:, 1], xy[:, 0], np.ones(len(xy))])
@@ -179,7 +184,7 @@ def test_export_stitched_volume_and_graph(tmp_path, monkeypatch):
             _mem_section("s1", 1, vol.copy(), 2.0, c.copy()),
         ],
     )
-    poses = [dict(IDENTITY), {"Angle": 20.0, "Tx": 30.0, "Ty": -10.0, "Scale": 1.0}]
+    poses = [dict(IDENTITY), make_pose(20.0, 30.0, -10.0, 1.0)]
     out = str(tmp_path / "stitched_output")
     written = st.export_stitched(ds, poses, out, downscale=1, write_volume=True)
 
@@ -205,8 +210,14 @@ def test_export_no_volume_stacks_graph_in_z(tmp_path):
     ds = io.Dataset(
         folder=str(tmp_path),
         sections=[
-            io.Section(name=f"s{i}", index=i, image_path=None, coord_path=None,
-                       coords=coords.copy(), pixel_size=1.0)
+            io.Section(
+                name=f"s{i}",
+                index=i,
+                image_path=None,
+                coord_path=None,
+                coords=coords.copy(),
+                pixel_size=1.0,
+            )
             for i in range(n)
         ],
     )
@@ -215,9 +226,11 @@ def test_export_no_volume_stacks_graph_in_z(tmp_path):
 
     txt = open(written["graph"], errors="replace").read()
     pts = np.array(
-        [[float(a) for a in ln.split()]
-         for ln in txt.splitlines()
-         if len(ln.split()) == 3 and re.match(r"^-?\d", ln.strip())]
+        [
+            [float(a) for a in ln.split()]
+            for ln in txt.splitlines()
+            if len(ln.split()) == 3 and re.match(r"^-?\d", ln.strip())
+        ]
     )
     # the stacking axis (the one section thickness landed on) spans ~n sections;
     # the tiny XY axes span only a few units, so the max-span column is Z.
@@ -239,20 +252,31 @@ class _MockWarp:
 def test_framed_warp_maps_through_frame_pose():
     # base displacement defined in the prev-section local frame
     base = _MockWarp(lambda u: u * 0.1)
-    P = {"Angle": 30.0, "Tx": 50.0, "Ty": -20.0, "Scale": 1.0}
-    fw = st._FramedWarp(base, P, coord_to_A=1.0)
+    P = make_pose(30.0, 50.0, -20.0, 1.0)
+    fw = st.FramedWarp(base, P, coord_to_A=1.0)
     u = np.array([[3.0, 7.0], [-4.0, 2.0]])
     y = apply_pose(P, u)  # query point in the output frame
-    rot = {"Angle": P["Angle"], "Tx": 0.0, "Ty": 0.0, "Scale": P["Scale"]}
+    rot = make_pose(P["Angle"], 0.0, 0.0, P["Scale"])
     expected = apply_pose(rot, base.displacement(u))  # rotate disp into frame
     assert np.allclose(fw.displacement(y), expected)
     assert fw.accepted
 
 
+def test_framed_warp_carries_the_frame_stretch():
+    # An anisotropic frame pose: a local displacement d is d' = L d in the output frame
+    # (P(x + d) = P(x) + L d), not its mean rotation and scale applied to d.
+    base = _MockWarp(lambda u: np.tile([[10.0, -6.0]], (len(u), 1)))
+    L = rotation_matrix(20.0) @ np.diag([1.15, 0.92])
+    P = pose_from_matrix(L, np.array([50.0, -20.0]))
+    u = np.array([[3.0, 7.0], [-4.0, 2.0]])
+    d = st.FramedWarp(base, P, coord_to_A=1.0).displacement(apply_pose(P, u))
+    assert np.allclose(d, (L @ np.array([10.0, -6.0]))[None].repeat(2, 0))
+
+
 def test_framed_warp_coord_to_A_scaling():
     base = _MockWarp(lambda u: np.full_like(u, 4.0))  # constant 4 Å displacement
     P = dict(IDENTITY)
-    fw = st._FramedWarp(base, P, coord_to_A=2.0)  # 2 Å per working unit
+    fw = st.FramedWarp(base, P, coord_to_A=2.0)  # 2 Å per working unit
     # identity frame: 4 Å displacement -> 2 working units
     assert np.allclose(fw.displacement(np.zeros((1, 2))), [[2.0, 2.0]])
 
@@ -277,9 +301,7 @@ def test_export_warp_changes_volume(tmp_path, monkeypatch):
     warps = [_MockWarp(lambda u: np.full_like(u, 10.0))]
 
     st.export_stitched(make_ds(), poses, str(tmp_path / "rigid"), write_volume=True)
-    st.export_stitched(
-        make_ds(), poses, str(tmp_path / "warped"), write_volume=True, warps=warps
-    )
+    st.export_stitched(make_ds(), poses, str(tmp_path / "warped"), write_volume=True, warps=warps)
     rigid = open(str(tmp_path / "rigid" / "stitched_volume.am"), "rb").read()
     warped = open(str(tmp_path / "warped" / "stitched_volume.am"), "rb").read()
     assert rigid != warped  # the TPS warp visibly changes the output
@@ -323,17 +345,22 @@ def test_rotation_search_recovers_angle():
     assert abs(((found - (-25.0)) + 180) % 360 - 180) < 2.0
 
 
-def test_rigid_from_pairs_recovers_transform():
+def test_fit_rigid_recovers_transform_and_honours_weights():
     # Closed-form weighted 2-D rigid (Kabsch): dst = R(theta)*src + t exactly.
     rng = np.random.default_rng(2)
     src = rng.standard_normal((12, 2)) * 80.0
-    th = np.deg2rad(-23.0)
-    R = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
     t = np.array([-6.0, 11.0])
-    dst = src @ R.T + t
-    dth, t_hat = ip._rigid_from_pairs(src, dst)
-    assert abs(np.rad2deg(dth) - (-23.0)) < 1e-6
-    assert np.allclose(t_hat, t, atol=1e-6)
+    dst = src @ rotation_matrix(-23.0).T + t
+    ang, tx, ty, sc = fit_rigid_transform_2d(dst, src, allow_scale=False)
+    assert ang == pytest.approx(-23.0, abs=1e-6) and sc == 1.0
+    assert np.allclose([tx, ty], t, atol=1e-6)
+    # a zero-weight outlier must not move the fit
+    dst[0] += 400.0
+    w = np.ones(12)
+    w[0] = 0.0
+    ang, tx, ty, _ = fit_rigid_transform_2d(dst, src, allow_scale=False, weights=w)
+    assert ang == pytest.approx(-23.0, abs=1e-6)
+    assert np.allclose([tx, ty], t, atol=1e-6)
 
 
 def test_ransac_rigid_recovers_transform_with_outliers():
@@ -341,14 +368,13 @@ def test_ransac_rigid_recovers_transform_with_outliers():
     # rejects gross outliers; the minimal sample is "2 good candidates" (2 point pairs).
     rng = np.random.default_rng(1)
     src = rng.standard_normal((24, 2)) * 100.0
-    th = np.deg2rad(18.0)
-    R = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+    R = rotation_matrix(18.0)
     t = np.array([7.0, -4.0])
     dst = src @ R.T + t
     dst[:9] = rng.standard_normal((9, 2)) * 400.0  # 9/24 gross outliers
     conf = np.ones(24)
-    dth, t_hat, inl, support = ip._ransac_rigid(src, dst, conf, tol=3.0)
-    assert abs(np.rad2deg(dth) - 18.0) < 0.5  # rotation recovered through the outliers
+    ang, t_hat, inl, support = ip._ransac_rigid(src, dst, conf, tol=3.0)
+    assert abs(ang - 18.0) < 0.5  # rotation recovered through the outliers
     assert np.allclose(t_hat, t, atol=0.5)  # translation recovered
     assert not inl[:9].any() and inl[9:].all()  # exactly the 15 clean pairs are inliers
     assert support == 15.0  # weighted support = sum conf over inliers (conf == 1)
@@ -387,9 +413,7 @@ def test_gpu_warp_matches_cpu_zblend():
     inv = dict(IDENTITY)
     cpu = st._warp_volume_zblend(vol, inv, out_pts, grid, inverse)
     _, _, inverse = _const_inverse(hc, wc, 3, [2.0, -1.0])
-    gpu = accel.warp_volume_torch(
-        vol, inv, out_pts, grid, inverse, device="cpu", chunk=2
-    )
+    gpu = accel.warp_volume_torch(vol, inv, out_pts, grid, inverse, device="cpu", chunk=2)
     assert cpu.shape == gpu.shape
     assert np.mean(np.abs(cpu.astype(int) - gpu.astype(int))) < 2.0
 
@@ -406,9 +430,7 @@ def test_gpu_warp_matches_cpu_zblend_anisotropic():
     c = np.array([wc / 2.0, hc / 2.0])
     inv = pose_from_matrix(L, c - L @ c)
     cpu = st._warp_volume_zblend(vol, inv, out_pts, grid, inverse)
-    gpu = accel.warp_volume_torch(
-        vol, inv, out_pts, grid, inverse, device="cpu", chunk=2
-    )
+    gpu = accel.warp_volume_torch(vol, inv, out_pts, grid, inverse, device="cpu", chunk=2)
     assert cpu.shape == gpu.shape
     # Looser than the near-identity case: the aniso warp pushes more samples to the
     # volume edge, where scipy map_coordinates(mode="constant") and torch
@@ -417,18 +439,20 @@ def test_gpu_warp_matches_cpu_zblend_anisotropic():
     assert np.mean(np.abs(cpu.astype(int) - gpu.astype(int))) < 5.0
     # Guard: dropping L (falling back to the isotropic Angle/Scale view) must change
     # the warp — proving the anisotropy/shear is really being applied, not ignored.
-    iso = {k: v for k, v in inv.items() if not k.startswith("L")}
-    gpu_iso = accel.warp_volume_torch(
-        vol, iso, out_pts, grid, inverse, device="cpu", chunk=2
-    )
+    iso = make_pose(inv["Angle"], inv["Tx"], inv["Ty"], inv["Scale"])
+    gpu_iso = accel.warp_volume_torch(vol, iso, out_pts, grid, inverse, device="cpu", chunk=2)
     assert np.mean(np.abs(gpu.astype(int) - gpu_iso.astype(int))) > 1.0
 
 
-def test_export_zblend_differs_from_uniform(tmp_path, monkeypatch):
+def test_export_carries_anisotropy_end_to_end(tmp_path, monkeypatch):
+    # Full pipeline: an anisotropic section pose must propagate
+    # pose -> pose_to_pixel -> canvas bbox -> applier inverse-map -> .am output. We
+    # export the anisotropic pose and its isotropic polar Angle/Scale view and require
+    # the written volumes to differ.
     monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
-    vol = np.zeros((4, 30, 40), np.uint8)
-    vol[:, 8:22, 10:30] = 200
-    c = np.array([[0, 24.0, 30.0, 2.0], [0, 30.0, 30.0, 4.0]])
+    vol = np.zeros((3, 40, 40), np.uint8)
+    vol[:, 12:28, 8:32] = 200  # off-square so an x vs y stretch is visible
+    c = np.array([[0, 40.0, 40.0, 2.0], [0, 40.0, 40.0, 4.0]])
 
     def make_ds():
         return io.Dataset(
@@ -439,35 +463,8 @@ def test_export_zblend_differs_from_uniform(tmp_path, monkeypatch):
             ],
         )
 
-    poses = [dict(IDENTITY), dict(IDENTITY)]
-    warps = [_MockWarp(lambda u: np.full_like(u, 10.0))]
-    st.export_stitched(make_ds(), poses, str(tmp_path / "uni"), warps=warps)
-    st.export_stitched(
-        make_ds(), poses, str(tmp_path / "zb"), warps=warps, warp_zblend=True
-    )
-    uni = open(str(tmp_path / "uni" / "stitched_volume.am"), "rb").read()
-    zb = open(str(tmp_path / "zb" / "stitched_volume.am"), "rb").read()
-    assert uni != zb  # Z-blend (symmetric, per-slice) differs from uniform warp
-
-
-def test_export_carries_anisotropy_end_to_end(tmp_path, monkeypatch):
-    # Full pipeline: an anisotropic section pose must propagate
-    # pose -> pose_to_pixel -> canvas bbox -> applier inverse-map -> .am output. We
-    # export the same pose with and without its L keys (the latter falls back to the
-    # isotropic polar Angle/Scale view) and require the written volumes to differ.
-    monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
-    vol = np.zeros((3, 40, 40), np.uint8)
-    vol[:, 12:28, 8:32] = 200  # off-square so an x vs y stretch is visible
-    c = np.array([[0, 40.0, 40.0, 2.0], [0, 40.0, 40.0, 4.0]])
-
-    def make_ds():
-        return io.Dataset(folder=str(tmp_path), sections=[
-            _mem_section("s0", 0, vol.copy(), 2.0, c.copy()),
-            _mem_section("s1", 1, vol.copy(), 2.0, c.copy()),
-        ])
-
     aniso = geo.centroid_pose(8.0, 4.0, -3.0, np.array([40.0, 40.0]), sx=1.3, sy=0.8)
-    iso = {k: v for k, v in aniso.items() if not k.startswith("L")}  # polar similarity
+    iso = make_pose(aniso["Angle"], aniso["Tx"], aniso["Ty"], aniso["Scale"])  # polar view
     st.export_stitched(make_ds(), [dict(IDENTITY), aniso], str(tmp_path / "aniso"))
     st.export_stitched(make_ds(), [dict(IDENTITY), iso], str(tmp_path / "iso"))
     a = open(str(tmp_path / "aniso" / "stitched_volume.am"), "rb").read()
@@ -483,9 +480,7 @@ def test_block_match_recovers_known_shift():
     fixed = rng.random((256, 256)).astype(np.float32) * 100
     # moving = fixed shifted by (+6 x, -4 y): moving[y,x] = fixed[y+4, x-6]
     moving = np.roll(fixed, shift=(4, -6), axis=(0, 1))
-    src, dst, conf = iw.block_match_ncc(
-        fixed, moving, grid=6, half=24, search=12, min_ncc=0.5
-    )
+    src, dst, conf = block_match(fixed, moving, grid=6, half=24, search=12)
     assert len(src) > 0
     shift = (dst - src).mean(0)  # should recover (+6, -4)
     assert np.allclose(shift, [6.0, -4.0], atol=1.0)
@@ -497,10 +492,8 @@ def test_mt_mask_excludes_matches():
     moving = np.roll(fixed, shift=(3, 3), axis=(0, 1))
     full = np.zeros((256, 256), bool)  # no MTs -> matches allowed
     masked = np.ones((256, 256), bool)  # all MT -> everything excluded
-    n_open = len(iw.block_match_ncc(fixed, moving, full, grid=6, half=24, search=10)[0])
-    n_blocked = len(
-        iw.block_match_ncc(fixed, moving, masked, grid=6, half=24, search=10)[0]
-    )
+    n_open = len(block_match(fixed, moving, full, grid=6, half=24, search=10)[0])
+    n_blocked = len(block_match(fixed, moving, masked, grid=6, half=24, search=10)[0])
     assert n_open > 0 and n_blocked == 0
 
 
@@ -531,7 +524,7 @@ def test_export_graph_only(tmp_path):
 # --------------------------------------------------------------------------- #
 # real-data path (skipped if the example dataset is absent)
 # --------------------------------------------------------------------------- #
-_DATA = os.environ.get("PANDORICA_TEST_DATA") or os.environ.get("TARDIS_TEST_DATA") or ""
+_DATA = os.environ.get("PANDORICA_TEST_DATA", "")
 
 
 @pytest.mark.skipif(not os.path.isdir(_DATA), reason="example dataset not present")

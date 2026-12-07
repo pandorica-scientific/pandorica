@@ -38,9 +38,9 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
-from sklearn.neighbors import NearestNeighbors
+from scipy.spatial import cKDTree
 
-from pandorica.stitch.coarse.coarse import coarse_align
+from pandorica.stitch import geometry as geo
 from pandorica.stitch.matching.matcher import decide_joins, match_sections
 from pandorica.stitch.matching.mt_endpoints import FACE_ZONE_A, face_endpoints
 from pandorica.stitch.transform.warp import (
@@ -63,9 +63,7 @@ from pandorica.stitch.transform.solver import (
     linear_part,
     pose_from_matrix,
 )
-from pandorica.stitch.matching.mt_transform import (
-    fit_rigid_transform_2d,
-)
+from pandorica.stitch.matching.mt_transform import fit_affine_2d, fit_rigid_transform_2d
 from pandorica.stitch.coarse.rotation_search import global_rotation_search
 
 
@@ -96,69 +94,27 @@ class StitchResult:
     accepted: bool = field(default=False)
 
 
-def _xy(endpoints) -> np.ndarray:
-    return (
-        np.array([e["pos"][:2] for e in endpoints]) if endpoints else np.empty((0, 2))
-    )
-
-
-def _apply_pose_to_endpoints(endpoints, pose: Pose):
-    """Copy endpoints with ``pos`` mapped by the pose and ``dir`` by its linear part.
-
-    A direction is a tangent, so it follows the pose's 2x2 linear map (rotation and any
-    stretch) and is renormalised to a unit 3D vector.
-    """
-    lin = linear_part(pose)
-    out = []
-    for e in endpoints:
-        pos = e["pos"].copy()
-        d = np.asarray(e["dir"], float).copy()
-        pos[:2] = apply_pose(pose, pos[:2][None, :])[0]
-        d[:2] = lin @ d[:2]
-        out.append({**e, "pos": pos, "dir": d / max(np.linalg.norm(d), 1e-12)})
-    return out
-
-
-def _endpoint_rho(endpoints) -> float:
-    """
-    Median nearest-neighbour spacing of boundary *endpoints* (not section points).
-
-    Matching operates on one endpoint per MT, so the relevant scale is the
-    spacing *between* endpoints — typically thousands of Å — not the dense
-    along-spline point spacing (~100 Å) that the full-section ρ would give. Using
-    the wrong scale shrinks the matcher's distance gate by ~20× and starves it of
-    matches.
-    """
-    xy = _xy(endpoints)
-    if len(xy) < 2:
-        return 1.0
-    nn = NearestNeighbors(n_neighbors=2).fit(xy)
-    d, _ = nn.kneighbors(xy)
-    return float(np.median(d[:, 1]))
-
-
 def _dirs_for(xy: np.ndarray, endpoints) -> np.ndarray:
     """Look up the tangent of each matched point by exact-nearest endpoint."""
     if len(xy) == 0 or not endpoints:
         return np.empty((0, 2))
-    pos = np.array([e["pos"][:2] for e in endpoints])
     dirs = np.array([e["dir"][:2] for e in endpoints])
-    _, idx = NearestNeighbors(n_neighbors=1).fit(pos).kneighbors(xy)
-    return dirs[idx[:, 0]]
+    _, idx = cKDTree(geo.endpoints_xy(endpoints)).query(xy)
+    return dirs[idx]
 
 
-def _centroid_rotation_seed(angle, mov_eps) -> Pose:
+def _centroid_rotation_seed(angle, mov_eps, ref_eps=None) -> Pose:
     """A seed pose that rotates mov endpoints by ``angle`` about their centroid.
 
     Used to inject an image-derived coarse rotation: rotating in place keeps the
     cloud near the reference so the MT matcher's distance gate still engages, then
-    matching recovers the residual translation.
+    matching recovers the residual translation. With ``ref_eps`` the rotated cloud is
+    also moved onto the reference centroid, as the rotation search aligns them: for
+    sections whose own frames are offset by more than the matcher's distance gate.
     """
-    c = _xy(mov_eps).mean(0)
-    a = np.deg2rad(angle)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
-    t = c - R @ c
-    return make_pose(float(angle), float(t[0]), float(t[1]))
+    mc = geo.endpoints_xy(mov_eps).mean(0)
+    shift = (0.0, 0.0) if ref_eps is None else geo.endpoints_xy(ref_eps).mean(0) - mc
+    return geo.centroid_pose(float(angle), *shift, mc)
 
 
 def _evaluate_seed(seed, ref_eps, mov_eps, rho, allow_scale, match_kwargs, fit=True):
@@ -177,7 +133,7 @@ def _evaluate_seed(seed, ref_eps, mov_eps, rho, allow_scale, match_kwargs, fit=T
     (fitting one from MT endpoints overfits the spatially-varying baking field —
     see project_coarse_fine_architecture).
     """
-    mov_c = _apply_pose_to_endpoints(mov_eps, seed)
+    mov_c = geo.transform_endpoints(mov_eps, seed)
     _, rx, mxc, cf, _ = match_sections(ref_eps, mov_c, rho, **match_kwargs)
     if len(rx) < 3:
         return None
@@ -187,14 +143,10 @@ def _evaluate_seed(seed, ref_eps, mov_eps, rho, allow_scale, match_kwargs, fit=T
         rel = make_pose(ang, tx, ty, sc)
     else:
         rel = dict(seed)
-    residual = float(
-        np.sqrt(((apply_pose(rel, b_local) - rx) ** 2).sum(1).mean()) / rho
-    )
+    residual = float(np.sqrt(((apply_pose(rel, b_local) - rx) ** 2).sum(1).mean()) / rho)
     # mov_c's directions already carry the seed; rotate by what rel adds on top of it.
     rot = make_pose(rel["Angle"] - seed["Angle"])
-    tang = tangent_discontinuity_deg(
-        _dirs_for(rx, ref_eps), apply_pose(rot, _dirs_for(mxc, mov_c))
-    )
+    tang = tangent_discontinuity_deg(_dirs_for(rx, ref_eps), apply_pose(rot, _dirs_for(mxc, mov_c)))
     return {
         "score": residual + tang / 45.0,
         "residual": residual,
@@ -211,7 +163,14 @@ def _failed_interface(reason: str) -> InterfaceResult:
     from pandorica.stitch.transform.diagnostics import FieldCertificate
 
     cert = FieldCertificate(0.0, np.inf, 0.0, 0.05, 1.0, passed=False)
-    qc = InterfaceQC(False, False, False, 0.0, np.inf, 0.0, reasons=[reason])
+    qc = InterfaceQC(
+        accepted=False,
+        chainable=False,
+        match_fraction=0.0,
+        shift_incoherence_rho=np.inf,
+        tangent_discontinuity_deg=0.0,
+        reasons=[reason],
+    )
     return InterfaceResult(
         dict(IDENTITY), dict(IDENTITY), GuardedWarp(cert, 0.0, False, None), qc, {}, []
     )
@@ -229,11 +188,15 @@ def _warpless_interface(rel: Pose) -> InterfaceResult:
     from pandorica.stitch.transform.diagnostics import FieldCertificate
 
     cert = FieldCertificate(1.0, 0.0, 0.0, 0.05, 1.0, passed=False)
-    qc = InterfaceQC(True, False, False, 0.0, 0.0, 0.0,
-                     reasons=["image-coarse only (no MT match)"])
-    return InterfaceResult(
-        dict(rel), dict(rel), GuardedWarp(cert, 0.0, False, None), qc, {}, []
+    qc = InterfaceQC(
+        accepted=True,
+        chainable=False,
+        match_fraction=0.0,
+        shift_incoherence_rho=0.0,
+        tangent_discontinuity_deg=0.0,
+        reasons=["image-coarse only (no MT match)"],
     )
+    return InterfaceResult(dict(rel), dict(rel), GuardedWarp(cert, 0.0, False, None), qc, {}, [])
 
 
 # Near-vertical stubs (|in-plane tangent| below this) have no usable in-plane direction, so
@@ -259,25 +222,22 @@ def _cut_vertical_jog(id_pairs, mov_xy, ref_xy, mov_dirs, ref_dirs, rho, jog_rho
         return id_pairs
     ref = np.asarray(ref_xy, float)
     disp = (np.asarray(mov_xy, float) - ref) / max(rho, 1e-9)
-    _, idx = NearestNeighbors(n_neighbors=k + 1).fit(ref).kneighbors(ref)
-    resid = np.array([
-        np.linalg.norm(disp[i] - np.median(disp[idx[i, 1:]], axis=0)) for i in range(n)
-    ])
-    sv = (np.linalg.norm(np.asarray(mov_dirs, float), axis=1)
-          if len(mov_dirs) == n else np.ones(n))
-    dv = (np.linalg.norm(np.asarray(ref_dirs, float), axis=1)
-          if len(ref_dirs) == n else np.ones(n))
+    _, idx = cKDTree(ref).query(ref, k=k + 1)
+    resid = np.array(
+        [np.linalg.norm(disp[i] - np.median(disp[idx[i, 1:]], axis=0)) for i in range(n)]
+    )
+    sv = np.linalg.norm(np.asarray(mov_dirs, float), axis=1) if len(mov_dirs) == n else np.ones(n)
+    dv = np.linalg.norm(np.asarray(ref_dirs, float), axis=1) if len(ref_dirs) == n else np.ones(n)
     drop = ((sv < _CUT_VERTICAL_MIN_XY) | (dv < _CUT_VERTICAL_MIN_XY)) & (resid > jog_rho)
     return [ip for ip, d in zip(id_pairs, drop) if not d]
 
 
 def register_section_stack(
     coords_list,
+    coarse_angles: List[float],
     allow_scale: bool = False,
     lambda_scale: float = 1.0,
-    lambda_smooth: float = 0.0,
     face_zone_A: float = FACE_ZONE_A,
-    coarse_angles=None,
     warp_eps: float = 0.05,
     warp_omega_max: float = 1.0,
     warp_tangent_weight: float = 0.0,
@@ -286,7 +246,6 @@ def register_section_stack(
     warp_pad: float = 0.1,
     qc_min_match_fraction: float = 0.3,
     qc_max_shift_incoherence_rho: float = 2.5,
-    qc_max_tangent_deg: float = 20.0,
     progress: Optional[Callable[[int, int], None]] = None,
     **match_kwargs,
 ) -> StitchResult:
@@ -295,19 +254,12 @@ def register_section_stack(
 
     :param coords_list: list of ``[N, 4]`` ``[id, x, y, z]`` section graphs, in
         stack order.
-    :param allow_scale / lambda_scale / lambda_smooth: passed to the global solve.
-        ``lambda_smooth`` defaults to 0 (data-driven): a non-zero value smooths
-        the pose trajectory and can suppress a *genuine* large inter-section
-        rotation, so only raise it for interfaces independently confirmed noisy
-        (e.g. by an image cross-check), not to tidy a tilt that is actually real.
+    :param coarse_angles: per-interface coarse rotations (deg, length
+        ``len(coords_list)-1``; see :func:`.coarse_hybrid.hybrid_coarse`). The matcher is
+        seeded with that rotation; the identity seed is the fallback when it fails to match.
+    :param allow_scale / lambda_scale: passed to the global solve.
     :param face_zone_A: an end counts as a boundary end within this distance of the
         face, in Å (see :func:`mt_endpoints.face_endpoints`).
-    :param coarse_angles: optional per-interface image-derived coarse rotations
-        (deg, length ``len(coords_list)-1``; see ``image_coarse``). When given for
-        an interface, the matcher is seeded with that rotation instead of the
-        point-cloud coarse — essential for large/ambiguous rotations the MT
-        endpoints cannot resolve from a cold start. ``None`` entries fall back to
-        the point-cloud policy.
     :param progress: optional ``(k, n_interfaces)`` callback fired at the start of
         each interface's solve, so a long stack can stream live progress.
     :param match_kwargs: forwarded to ``matcher.match_sections`` (e.g. thresholds).
@@ -316,9 +268,7 @@ def register_section_stack(
     """
     n = len(coords_list)
     if n < 2:
-        return StitchResult(
-            poses=[dict(IDENTITY)] * max(n, 1), interfaces=[], accepted=n <= 1
-        )
+        return StitchResult(poses=[dict(IDENTITY)] * max(n, 1), interfaces=[], accepted=n <= 1)
 
     solver_interfaces = []
     weights: List[float] = []
@@ -336,54 +286,31 @@ def register_section_stack(
             weights.append(0.0)
             continue
 
-        rho_k = _endpoint_rho(ref_eps)
+        rho_k = geo.endpoint_rho(ref_eps)
         # The effective distance gate is now clipped to physical (Å) bounds —
         # see ``matcher._resolve_max_dist``. No pipeline-level override is
         # needed; the matcher's defaults are calibrated for MT physiology.
 
-        img_angle = coarse_angles[k] if coarse_angles is not None else None
-        if img_angle is not None:
-            # Image-derived coarse rotation: the reliable arbiter for large /
-            # rotationally-ambiguous interfaces the MT endpoints can't resolve cold.
-            # Seed with it; MT matching refines translation. Fall back to identity
-            # only if the image seed fails to match.
-            seed = _centroid_rotation_seed(img_angle, mov_eps)
-            best = _evaluate_seed(
-                seed, ref_eps, mov_eps, rho_k, allow_scale, match_kwargs
-            )
-            if best is None or best["match_fraction"] < 0.3:
-                ident = _evaluate_seed(
-                    dict(IDENTITY), ref_eps, mov_eps, rho_k, allow_scale, match_kwargs
-                )
-                if ident and (
-                    best is None or ident["match_fraction"] > best["match_fraction"]
-                ):
-                    best = ident
-        else:
-            # No image hint: PREFER the identity seed (no coarse). For
-            # already-registered data it is correct, and PCA-aligning two
-            # *different* endpoint clouds can impose a spurious centroid shift that
-            # games the residual. Fall back to PCA only when identity is inadequate
-            # — but PCA can't resolve large rotations either; supply coarse_angles.
+        # Seed with the coarse rotation (the arbiter for large / rotationally ambiguous
+        # interfaces the MT endpoints can't resolve cold); MT matching refines the
+        # translation, but only within the matcher's distance gate (at most 2,500 Å). So the
+        # rotation is tried in place and with the face centroids aligned (for section frames
+        # offset by more than the gate: 1.5-4.9 µm on Monopoles); the seed that matches more
+        # ends wins. Fall back to identity only if neither matches.
+        best = None
+        for seed in (
+            _centroid_rotation_seed(coarse_angles[k], mov_eps),
+            _centroid_rotation_seed(coarse_angles[k], mov_eps, ref_eps),
+        ):
+            ev = _evaluate_seed(seed, ref_eps, mov_eps, rho_k, allow_scale, match_kwargs)
+            if ev and (best is None or ev["match_fraction"] > best["match_fraction"]):
+                best = ev
+        if best is None or best["match_fraction"] < 0.3:
             ident = _evaluate_seed(
                 dict(IDENTITY), ref_eps, mov_eps, rho_k, allow_scale, match_kwargs
             )
-            if ident and ident["match_fraction"] >= 0.3 and ident["residual"] <= 1.5:
+            if ident and (best is None or ident["match_fraction"] > best["match_fraction"]):
                 best = ident
-            else:
-                pca = coarse_align(_xy(ref_eps), _xy(mov_eps), allow_scale=allow_scale)
-                pca_seed = make_pose(pca["Angle"], pca["Tx"], pca["Ty"], pca["Scale"])
-                cand = [
-                    r
-                    for r in (
-                        ident,
-                        _evaluate_seed(
-                            pca_seed, ref_eps, mov_eps, rho_k, allow_scale, match_kwargs
-                        ),
-                    )
-                    if r
-                ]
-                best = min(cand, key=lambda r: r["score"]) if cand else None
 
         if best is None:
             results.append(_failed_interface("too few matches"))
@@ -408,7 +335,7 @@ def register_section_stack(
         weights.append(conf.get("match_fraction", 0.0) ** 2)
 
         ref_dirs = _dirs_for(ref_xy, ref_eps)
-        mov_rel = _apply_pose_to_endpoints(mov_eps, rel)
+        mov_rel = geo.transform_endpoints(mov_eps, rel)
         mov_dirs_aligned = _dirs_for(apply_pose(rel, B), mov_rel)
 
         # Residual warp on top of the selected relative rigid (with the gentle, guarded
@@ -442,8 +369,7 @@ def register_section_stack(
         j_conf = {
             **j_conf,
             "shift_incoherence_rho": (
-                float(np.linalg.norm(np.std(shifts, axis=0)) / rho_k)
-                if len(shifts) > 1 else np.inf
+                float(np.linalg.norm(np.std(shifts, axis=0)) / rho_k) if len(shifts) > 1 else np.inf
             ),
         }
 
@@ -454,20 +380,22 @@ def register_section_stack(
             j_mov_dirs,
             min_match_fraction=qc_min_match_fraction,
             max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
-            max_tangent_deg=qc_max_tangent_deg,
         )
         cut_pairs = _cut_vertical_jog(
-            id_pairs, j_mov, j_ref, j_mov_dirs, j_ref_dirs, rho_k, cut_vertical_jog_rho,
+            id_pairs,
+            j_mov,
+            j_ref,
+            j_mov_dirs,
+            j_ref_dirs,
+            rho_k,
+            cut_vertical_jog_rho,
         )
-        results.append(
-            InterfaceResult(coarse_pose, rel, warp, qc, j_conf, cut_pairs)
-        )
+        results.append(InterfaceResult(coarse_pose, rel, warp, qc, j_conf, cut_pairs))
 
     poses = global_pose_refine(
         solver_interfaces,
         allow_scale=allow_scale,
         lambda_scale=lambda_scale,
-        lambda_smooth=lambda_smooth,
         weights=weights,
     )
     accepted = all(r.qc.accepted for r in results)
@@ -562,7 +490,6 @@ def register_warps_to_coarse(
     warp_pad: float = 0.1,
     qc_min_match_fraction: float = 0.3,
     qc_max_shift_incoherence_rho: float = 2.5,
-    qc_max_tangent_deg: float = 20.0,
     warp_tangent_weight: float = 0.0,
     cut_vertical_jog_rho: float = 2.0,
     progress: Optional[Callable[[int, int], None]] = None,
@@ -604,10 +531,7 @@ def register_warps_to_coarse(
         base = [dict(p) for p in coarse_poses] if coarse_poses else [dict(IDENTITY)]
         return StitchResult(poses=base, interfaces=[], accepted=n <= 1)
 
-    rels = [
-        compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1])
-        for k in range(n - 1)
-    ]
+    rels = [compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1]) for k in range(n - 1)]
     results: List[InterfaceResult] = []
     for k in range(n - 1):
         if progress is not None:
@@ -619,10 +543,9 @@ def register_warps_to_coarse(
             results.append(_warpless_interface(rel))
             continue
 
-        rho_k = _endpoint_rho(ref_eps)
-        mov_c0 = _apply_pose_to_endpoints(mov_eps, rel)
-        warp_kw = dict(eps=warp_eps, omega_max=warp_omega_max,
-                       grid_n=warp_grid_n, pad=warp_pad)
+        rho_k = geo.endpoint_rho(ref_eps)
+        mov_c0 = geo.transform_endpoints(mov_eps, rel)
+        warp_kw = dict(eps=warp_eps, omega_max=warp_omega_max, grid_n=warp_grid_n, pad=warp_pad)
         # Match in the already-coarse-aligned frame: stage 1 bootstraps the warp so a
         # spatially varying residual doesn't cost real cross-gap pairs, stage 2 decides the
         # joins in that frame (see _find_joins).
@@ -648,20 +571,23 @@ def register_warps_to_coarse(
             "match_fraction_single": float(first_frac),
             "match_fraction_search": float(search_frac),
             "shift_incoherence_rho": (
-                float(np.linalg.norm(np.std(shifts, axis=0)) / rho_k)
-                if len(ref_xy) > 1 else np.inf
+                float(np.linalg.norm(np.std(shifts, axis=0)) / rho_k) if len(ref_xy) > 1 else np.inf
             ),
         }
         ref_dirs = _dirs_for(ref_xy, ref_eps)
-        mov_dirs = _dirs_for(mov_xy_c, mov_c0)   # already posed by rel
+        mov_dirs = _dirs_for(mov_xy_c, mov_c0)  # already posed by rel
 
         # The tangent-continuity term (gentle, guarded) nudges matched shallow-MT stubs toward
         # continuity across the seam; near-vertical stubs (unreliable in-plane tangent) are
         # skipped inside fit_guarded_warp, and the vorticity/detJ guard stays authoritative.
         warp = fit_guarded_warp(
-            mov_xy_c, ref_xy, rho=rho_k,
-            src_tan=mov_dirs, dst_tan=ref_dirs,
-            tangent_weight=warp_tangent_weight, **warp_kw,
+            mov_xy_c,
+            ref_xy,
+            rho=rho_k,
+            src_tan=mov_dirs,
+            dst_tan=ref_dirs,
+            tangent_weight=warp_tangent_weight,
+            **warp_kw,
         )
 
         qc = assess_interface(
@@ -671,16 +597,19 @@ def register_warps_to_coarse(
             mov_dirs,
             min_match_fraction=qc_min_match_fraction,
             max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
-            max_tangent_deg=qc_max_tangent_deg,
         )
         # Cut split-blind wrong matches: near-vertical pairs with a large residual lateral jog
         # (split_chains can't judge them by direction). Conservative — only the genuine outliers.
         id_pairs = _cut_vertical_jog(
-            id_pairs, mov_xy_c, ref_xy, mov_dirs, ref_dirs, rho_k, cut_vertical_jog_rho,
+            id_pairs,
+            mov_xy_c,
+            ref_xy,
+            mov_dirs,
+            ref_dirs,
+            rho_k,
+            cut_vertical_jog_rho,
         )
-        results.append(
-            InterfaceResult(dict(rel), dict(rel), warp, qc, conf, id_pairs)
-        )
+        results.append(InterfaceResult(dict(rel), dict(rel), warp, qc, conf, id_pairs))
 
     accepted = all(r.qc.accepted for r in results)
     return StitchResult(
@@ -700,15 +629,7 @@ _RESCUE_ANISO_GATE = 0.05
 _RESCUE_ANISO_MIN_PAIRS = 12
 
 
-def _fit_affine_2d(src: np.ndarray, dst: np.ndarray):
-    """Least-squares anisotropic affine ``(L, t)`` mapping ``src -> dst`` (``dst ≈ L@src + t``)."""
-    m = np.column_stack([src, np.ones(len(src))])
-    a, *_ = np.linalg.lstsq(m, dst, rcond=None)        # (3, 2): dst ≈ m @ a
-    return a[:2].T, a[2]
-
-
-def _rescue_relative(coords_ref, coords_mov, face_zone_A, search_kwargs,
-                     match_kwargs):
+def _rescue_relative(coords_ref, coords_mov, face_zone_A, search_kwargs, match_kwargs):
     """Re-estimate one interface's relative pose from the MTs (rotation search +
     rigid fit, then optional anisotropy recovery), to rescue an interface where the
     image coarse rotation failed.
@@ -729,9 +650,8 @@ def _rescue_relative(coords_ref, coords_mov, face_zone_A, search_kwargs,
     mov_eps = face_endpoints(coords_mov, "bottom", face_zone_A)
     if len(ref_eps) < 3 or len(mov_eps) < 3:
         return None
-    rho = _endpoint_rho(ref_eps)
-    est = global_rotation_search(ref_eps, mov_eps, rho,
-                                 **(search_kwargs or {"use_cpd": True}))
+    rho = geo.endpoint_rho(ref_eps)
+    est = global_rotation_search(ref_eps, mov_eps, rho, **(search_kwargs or {"use_cpd": True}))
     seed = _centroid_rotation_seed(est.angle, mov_eps)
     best = _evaluate_seed(seed, ref_eps, mov_eps, rho, False, match_kwargs, fit=True)
     if best is None:
@@ -745,8 +665,10 @@ def _rescue_relative(coords_ref, coords_mov, face_zone_A, search_kwargs,
     # genuine (> gate) AND it does not hurt the (bootstrapped) match — a spurious affine
     # overfitting the spatially-varying field would not hold its match when re-applied.
     rr = register_warps_to_coarse(
-        [coords_ref, coords_mov], [dict(IDENTITY), dict(rel)],
-        face_zone_A=face_zone_A, **match_kwargs,
+        [coords_ref, coords_mov],
+        [dict(IDENTITY), dict(rel)],
+        face_zone_A=face_zone_A,
+        **match_kwargs,
     )
     pairs = rr.interfaces[0].id_pairs if rr.interfaces else []
     if len(pairs) >= _RESCUE_ANISO_MIN_PAIRS:
@@ -755,7 +677,7 @@ def _rescue_relative(coords_ref, coords_mov, face_zone_A, search_kwargs,
         pr = [ref_by[int(ri)] for ri, mi, _ in pairs if int(ri) in ref_by and int(mi) in mov_by]
         pm = [mov_by[int(mi)] for ri, mi, _ in pairs if int(ri) in ref_by and int(mi) in mov_by]
         if len(pr) >= _RESCUE_ANISO_MIN_PAIRS:
-            lin, t = _fit_affine_2d(np.array(pm), np.array(pr))   # mov-local -> ref-local
+            lin, t = fit_affine_2d(pr, pm)  # mov-local -> ref-local
             sv = np.linalg.svd(lin, compute_uv=False)
             m_cur = float(rr.interfaces[0].confidence.get("match_fraction_search", mf))
             if sv[1] > 1e-9 and sv[0] / sv[1] - 1.0 > _RESCUE_ANISO_GATE:
@@ -802,16 +724,16 @@ def rescue_coarse_poses(
     n = len(coords_list)
     if n < 2:
         return [dict(p) for p in coarse_poses], []
-    rels = [
-        compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1])
-        for k in range(n - 1)
-    ]
+    rels = [compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1]) for k in range(n - 1)]
     rescues = []
     for k in range(n - 1):
         if k >= len(match_fractions) or match_fractions[k] >= match_gate:
             continue
         out = _rescue_relative(
-            coords_list[k], coords_list[k + 1], face_zone_A, search_kwargs,
+            coords_list[k],
+            coords_list[k + 1],
+            face_zone_A,
+            search_kwargs,
             match_kwargs,
         )
         if out is None:
@@ -820,9 +742,7 @@ def rescue_coarse_poses(
         if mf_mt >= match_gate and mf_mt > match_fractions[k]:
             img_ang = float(rels[k].get("Angle", 0.0))
             rels[k] = rel_mt
-            rescues.append(
-                (k, img_ang, ang_mt, float(match_fractions[k]), mf_mt, aniso_mt)
-            )
+            rescues.append((k, img_ang, ang_mt, float(match_fractions[k]), mf_mt, aniso_mt))
     if not rescues:
         return [dict(p) for p in coarse_poses], []
     new_poses = [dict(coarse_poses[0])]
@@ -854,8 +774,10 @@ def _seed_match_fraction(coords_ref, coords_mov, seed, face_zone_A, match_kwargs
     the interface yields no warp.
     """
     r = register_warps_to_coarse(
-        [coords_ref, coords_mov], [dict(IDENTITY), dict(seed)],
-        face_zone_A=face_zone_A, **match_kwargs,
+        [coords_ref, coords_mov],
+        [dict(IDENTITY), dict(seed)],
+        face_zone_A=face_zone_A,
+        **match_kwargs,
     )
     if not r.interfaces:
         return 0.0
@@ -877,9 +799,10 @@ def gate_coarse_scale(
     WITHOUT it.
 
     The image coarse is reliable almost everywhere, but on an occasional interface the
-    affine refine overfits an extreme anisotropic stretch (a registration artifact — e.g.
-    a 12% area inflation two adjacent EM sections cannot physically show) that warps the
-    volume corner by thousands of Å. The MTs are the detector: *a wrong scale collapses
+    affine refine can overfit a stretch the section does not have (a registration artifact)
+    that warps the volume corner by thousands of Å. Real sections can differ in area by up
+    to 17% (FemalePN), so the size of a stretch alone does not tell. The MTs are the
+    detector: *a wrong scale collapses
     the match while rotation-only recovers it*. For each interface whose relative pose
     carries a non-trivial scale (singular-value deviation > ``min_sv_dev``), this scores
     the MT match under the full image pose vs rotation-only; when rotation-only clears
@@ -901,10 +824,7 @@ def gate_coarse_scale(
     n = len(coords_list)
     if n < 2:
         return [dict(p) for p in coarse_poses], []
-    rels = [
-        compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1])
-        for k in range(n - 1)
-    ]
+    rels = [compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1]) for k in range(n - 1)]
     gated = []
     for k in range(n - 1):
         rel = rels[k]

@@ -360,7 +360,7 @@ any bending could hide a wrong rotation.)
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.7.0 finds **98%** of the curated joins, and **99%**
+43 disputed cases), version 1.8.0 finds **98%** of the curated joins, and **99%**
 of its joins are curated ones, leaving out 124 joins to pieces the curator
 deleted. Wrong-partner joins fell from 82 (version 1.5.0) to 1. One curated
 stack is still a small test: the numbers say the method works on this kind of
@@ -386,11 +386,11 @@ cure for exactly that case.
 
 ---
 
-## Tuning the export — three knobs that change wall time
+## Tuning the export — two knobs that change wall time
 
 The stitching math is the same regardless of settings, but the final step
 (warping every input voxel into the output canvas) can be sped up by an
-order of magnitude on a real-size dataset. Three knobs, each safe to leave
+order of magnitude on a real-size dataset. Two knobs, each safe to leave
 at its default:
 
 ### 1. Coarse warp grid — `warp_coarse_px`
@@ -429,29 +429,6 @@ memory is free and picks a chunk that uses about half of it — so a 24 GB card
 gets a bigger chunk than an 8 GB card, automatically. (Apple's MPS cannot
 report free memory, so it uses a small, safe chunk.) Pass an integer to
 override.
-
-### 3. Trim canvas to the microtubules — `trim_to_mts`
-
-When sections drift apart over a long stack, the box that fits *every*
-section's corners is much larger than the region that actually contains
-microtubules — most of the output is empty corners.
-
-```
-       FULL CORNER BBOX                  TRIM TO MTs (with padding)
-
-       ┌───────────────────┐
-       │ . . . . . . . . . │                 ┌───────────┐
-       │ . . . ███████ . . │                 │  ███████  │
-       │ . . ███████████ . │                 │ ██████████│
-       │ . . . ███████ . . │                 │  ███████  │
-       │ . . . . . . . . . │                 └───────────┘
-       └───────────────────┘
-       (most pixels are empty)           (only the MT-containing area)
-```
-
-Turning this on makes the warp work on the smaller canvas — proportional
-savings in warp time and disk size. It is **opt-in** because sections without
-any microtubules would have their content cropped out.
 
 ---
 

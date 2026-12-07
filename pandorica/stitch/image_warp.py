@@ -50,15 +50,11 @@ from pandorica.stitch.transform.applier import (
 )
 from pandorica.stitch import geometry as geo
 from pandorica.stitch.matching.mt_endpoints import face_endpoints
-from pandorica.stitch.stitch import _FramedWarp
+from pandorica.stitch.stitch import FramedWarp
 from pandorica.stitch.dataset import Dataset
-from pandorica.stitch.match import block_match, block_match_ncc
+from pandorica.stitch.match import block_match
 
-__all__ = [
-    "block_match",
-    "block_match_ncc",
-    "image_residual_warps",
-]
+__all__ = ["image_residual_warps"]
 
 
 def _mt_mask(pts_px: np.ndarray, shape_hw, radius_px: int) -> np.ndarray:
@@ -116,18 +112,14 @@ def _interface_prep(dataset, poses, mt_warps, faces, k, mask_radius_px):
     rel = compose_poses(invert_pose(poses[k]), poses[k + 1])  # k+1 -> k (Å)
     mtw = None
     if mt_warps is not None and mt_warps[k] is not None and mt_warps[k].accepted:
-        mtw = _FramedWarp(mt_warps[k], dict(IDENTITY), coord_to_A=pxf)
+        mtw = FramedWarp(mt_warps[k], dict(IDENTITY), coord_to_A=pxf)
     inv = make_inverse_map(geo.pose_to_pixel(rel, pxf), warp=mtw)
-    moving_al = warp_volume_slicewise(
-        moving[None], inv, out_hw=fixed.shape, dtype=np.float32
-    )[0]
+    moving_al = warp_volume_slicewise(moving[None], inv, out_hw=fixed.shape, dtype=np.float32)[0]
     anchors = []
     top_ep = geo.endpoints_xy(face_endpoints(dataset.sections[k].coords, "top"))
     if len(top_ep):
         anchors.append(top_ep)
-    bot_ep = geo.endpoints_xy(
-        face_endpoints(dataset.sections[k + 1].coords, "bottom")
-    )
+    bot_ep = geo.endpoints_xy(face_endpoints(dataset.sections[k + 1].coords, "bottom"))
     if len(bot_ep):
         anchors.append(apply_pose(rel, bot_ep))
     anchors_A = np.vstack(anchors) if anchors else np.empty((0, 2))

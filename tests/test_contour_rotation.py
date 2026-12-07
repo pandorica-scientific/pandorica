@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from pandorica.stitch import contour_rotation as cr
+from pandorica.stitch.transform.solver import rotation_matrix
 
 
 def _wrap(a):
@@ -49,8 +50,7 @@ def test_resolve_flip_discriminates_asymmetric_constellation():
     rng = np.random.default_rng(0)
     pf = rng.uniform(-150, 150, (20, 2))  # asymmetric cloud (not centrally symmetric)
     deg = 40.0
-    a = np.deg2rad(deg)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    R = rotation_matrix(deg)
     pb = pf @ R.T  # moving = fixed rotated by +40° about the (≈origin) centroid
     # candidates: the correct undo (-40°) and its 180° flip; the vote must pick -40°.
     angle, flip_ratio = cr._resolve_flip([-deg, _wrap(-deg + 180)], pf, pb)
@@ -63,8 +63,7 @@ def test_resolve_flip_is_ambiguous_for_centrally_symmetric_constellation():
     half = np.array([[100.0, 20.0], [40.0, 90.0], [-30.0, 70.0], [80.0, -60.0]])
     pf = np.vstack([half, -half])
     deg = 40.0
-    a = np.deg2rad(deg)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    R = rotation_matrix(deg)
     pb = pf @ R.T
     _, flip_ratio = cr._resolve_flip([-deg, _wrap(-deg + 180)], pf, pb)
     assert flip_ratio < 1.2  # both branches match equally -> weak vote (would flag)

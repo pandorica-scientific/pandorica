@@ -5,48 +5,75 @@
 # See LICENSE for details.
 
 """
-Fit a rigid 2-D transformation (rotation + translation + optional isotropic
-scale) from matched point pairs via SVD-based Procrustes analysis.
+Least-squares 2-D transforms from matched point pairs.
+
+Both fits take ``(ref_xy, mov_xy)`` and map *mov* onto *ref*, with optional per-pair
+weights (for example a block-match confidence) that tilt the fit toward the pairs
+most likely to be true correspondences.
 """
 
 import numpy as np
 
 
-def fit_rigid_transform_2d(ref_xy, mov_xy, allow_scale=True):
+def _weights(n: int, weights) -> np.ndarray:
+    """Per-pair weights: uniform when none are given or when they sum to zero."""
+    w = np.ones(n) if weights is None else np.clip(np.asarray(weights, float), 0.0, None)
+    return w if w.sum() > 0 else np.ones(n)
+
+
+def fit_rigid_transform_2d(ref_xy, mov_xy, allow_scale=True, weights=None):
     """
-    Compute the rigid 2-D transform that maps *mov_xy* onto *ref_xy*.
+    Rigid 2-D transform (rotation + translation + optional isotropic scale) mapping
+    ``mov_xy`` onto ``ref_xy``: ``ref ≈ scale · R(angle) · mov + t``.
 
-    Args:
-        ref_xy:      [m, 2]  reference (fixed) XY positions.
-        mov_xy:      [m, 2]  moving XY positions.
-        allow_scale: Estimate an isotropic scale factor (needs >= 3 pairs).
+    Closed-form weighted 2-D Procrustes (Kabsch): the rotation that best aligns the
+    centred clouds has ``cos ∝ Σ w (m · r)`` and ``sin ∝ Σ w (m × r)``, always a proper
+    rotation (det = +1).
 
-    Returns:
-        angle_deg, tx, ty, scale
+    :param ref_xy: ``[m, 2]`` reference (fixed) XY positions.
+    :param mov_xy: ``[m, 2]`` moving XY positions, paired row by row.
+    :param allow_scale: estimate an isotropic scale (needs >= 3 pairs), the ratio of
+        the weighted RMS spreads of the two clouds.
+    :param weights: optional ``[m]`` non-negative per-pair weights.
+    :return: ``(angle_deg, tx, ty, scale)``.
     """
-    assert len(ref_xy) >= 2, f"Need >= 2 matched pairs, got {len(ref_xy)}"
+    ref = np.asarray(ref_xy, float)
+    mov = np.asarray(mov_xy, float)
+    assert len(ref) >= 2, f"Need >= 2 matched pairs, got {len(ref)}"
+    w = _weights(len(ref), weights)
+    ref_mean = w @ ref / w.sum()
+    mov_mean = w @ mov / w.sum()
+    r, m = ref - ref_mean, mov - mov_mean
 
-    ref_c = ref_xy - ref_xy.mean(axis=0)
-    mov_c = mov_xy - mov_xy.mean(axis=0)
+    dot = float(w @ (m[:, 0] * r[:, 0] + m[:, 1] * r[:, 1]))
+    cross = float(w @ (m[:, 0] * r[:, 1] - m[:, 1] * r[:, 0]))
+    norm = np.hypot(dot, cross)
+    c, s = (dot / norm, cross / norm) if norm > 0 else (1.0, 0.0)
+    R = np.array([[c, -s], [s, c]])
 
-    # Cross-covariance  →  SVD
-    H = mov_c.T @ ref_c
-    U, S, Vt = np.linalg.svd(H)
+    scale = 1.0
+    if allow_scale and len(ref) >= 3:
+        mov_var = float(w @ (m**2).sum(1))
+        if mov_var > 1e-8:
+            scale = float(np.sqrt(w @ (r**2).sum(1) / mov_var))
 
-    # Proper rotation (det = +1)
-    d = np.linalg.det(Vt.T @ U.T)
-    R = Vt.T @ np.diag([1.0, np.sign(d)]) @ U.T
+    t = ref_mean - scale * (R @ mov_mean)
+    return float(np.degrees(np.arctan2(s, c))), float(t[0]), float(t[1]), scale
 
-    angle_deg = np.degrees(np.arctan2(R[1, 0], R[0, 0]))
 
-    # Isotropic scale
-    if allow_scale and len(ref_xy) >= 3:
-        mov_var = np.sum(mov_c**2)
-        scale = np.sqrt(np.sum(ref_c**2) / mov_var) if mov_var > 1e-8 else 1.0
-    else:
-        scale = 1.0
+def fit_affine_2d(ref_xy, mov_xy, weights=None):
+    """
+    Full 2-D affine mapping ``mov_xy`` onto ``ref_xy``: ``ref ≈ L @ mov + t``.
 
-    # Translation: ref_mean = scale * R @ mov_mean + t
-    t = ref_xy.mean(axis=0) - scale * (R @ mov_xy.mean(axis=0))
+    Unlike the rigid fit this leaves the 2x2 ``L`` free, so anisotropy and shear are
+    captured. Needs >= 3 non-collinear pairs.
 
-    return angle_deg, float(t[0]), float(t[1]), float(scale)
+    :param weights: optional ``[m]`` non-negative per-pair weights.
+    :return: ``(L, t)``.
+    """
+    ref = np.asarray(ref_xy, float)
+    mov = np.asarray(mov_xy, float)
+    sw = np.sqrt(_weights(len(ref), weights))[:, None]
+    M = np.column_stack([mov, np.ones(len(mov))])
+    a, *_ = np.linalg.lstsq(M * sw, ref * sw, rcond=None)  # (3, 2): ref ≈ M @ a
+    return a[:2].T, a[2]

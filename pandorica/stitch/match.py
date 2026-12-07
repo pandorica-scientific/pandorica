@@ -77,12 +77,8 @@ def _subpix(m: np.ndarray, py: int, px: int):
         d = vm - 2 * vc + vp
         return 0.0 if abs(d) < 1e-9 else 0.5 * (vm - vp) / d
 
-    dy = (
-        off(m[py - 1, px], m[py, px], m[py + 1, px]) if 0 < py < m.shape[0] - 1 else 0.0
-    )
-    dx = (
-        off(m[py, px - 1], m[py, px], m[py, px + 1]) if 0 < px < m.shape[1] - 1 else 0.0
-    )
+    dy = off(m[py - 1, px], m[py, px], m[py + 1, px]) if 0 < py < m.shape[0] - 1 else 0.0
+    dx = off(m[py, px - 1], m[py, px], m[py, px + 1]) if 0 < px < m.shape[1] - 1 else 0.0
     return dy, dx
 
 
@@ -90,9 +86,7 @@ def _subpix(m: np.ndarray, py: int, px: int):
 _CTX: dict = {}
 
 
-def _cell_init(
-    fix_p, mov_p, mov_raw, mask, metric, half, search, min_pk, min_std, min_free
-):
+def _cell_init(fix_p, mov_p, mov_raw, mask, metric, half, search, min_pk, min_std, min_free):
     _CTX.update(
         fix_p=fix_p,
         mov_p=mov_p,
@@ -201,42 +195,6 @@ def block_match(
             src.append(r[0])
             dst.append(r[1])
             conf.append(r[2])
-    return (
-        np.array(src, float).reshape(-1, 2),
-        np.array(dst, float).reshape(-1, 2),
-        np.array(conf, float),
-    )
-
-
-def block_match_ncc(
-    fixed, moving, mask=None, grid=24, half=32, search=24, min_ncc=0.3, min_std=5.0
-):
-    """Simple integer-peak NCC matcher (kept for tests / quick raw correlation)."""
-    fixed = np.asarray(fixed, np.float32)
-    moving = np.asarray(moving, np.float32)
-    h, w = fixed.shape
-    cys = np.linspace(half + search, h - half - search, grid).astype(int)
-    cxs = np.linspace(half + search, w - half - search, grid).astype(int)
-    src, dst, conf = [], [], []
-    for cy in cys:
-        for cx in cxs:
-            sl = (slice(cy - half, cy + half), slice(cx - half, cx + half))
-            if mask is not None and mask[sl].any():
-                continue
-            tmpl = moving[sl]
-            if tmpl.shape[0] < 2 * half or tmpl.std() < min_std:
-                continue
-            y0, x0 = cy - half - search, cx - half - search
-            region = fixed[y0 : cy + half + search, x0 : cx + half + search]
-            if region.shape[0] < tmpl.shape[0] or region.shape[1] < tmpl.shape[1]:
-                continue
-            res = cv2.matchTemplate(region, tmpl, cv2.TM_CCOEFF_NORMED)
-            _, peak, _, loc = cv2.minMaxLoc(res)
-            if peak < min_ncc:
-                continue
-            src.append([cx, cy])
-            dst.append([x0 + loc[0] + half, y0 + loc[1] + half])
-            conf.append(peak)
     return (
         np.array(src, float).reshape(-1, 2),
         np.array(dst, float).reshape(-1, 2),

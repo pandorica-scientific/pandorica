@@ -95,11 +95,12 @@ def test_warp_failed_but_matches_good_is_chainable():
     # but the MT matches are coherent. The interface is NOT accepted (warp reason) yet
     # IS chainable — so the good correspondences still connect, while the pixel warp
     # stays gated and the volume falls back to coarse.
-    r = qc.assess_interface(_cert(False), {"match_fraction": 0.74,
-                                           "shift_incoherence_rho": 1.86}, *_ALIGNED)
-    assert not r.accepted                      # warp failed -> overall reject
+    r = qc.assess_interface(
+        _cert(False), {"match_fraction": 0.74, "shift_incoherence_rho": 1.86}, *_ALIGNED
+    )
+    assert not r.accepted  # warp failed -> overall reject
     assert any("diffeomorphism" in s for s in r.reasons)
-    assert r.chainable                         # ...but the MTs still connect
+    assert r.chainable  # ...but the MTs still connect
 
 
 def test_clean_interface_is_chainable():

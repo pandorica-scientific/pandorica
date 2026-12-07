@@ -24,20 +24,12 @@ from os import makedirs
 from os.path import join
 from typing import Optional
 
-try:
-    from pandorica._version import version as _VERSION
-except Exception:  # noqa: BLE001
-    _VERSION = "?"
-
+from pandorica._version import version as _VERSION
 from pandorica.stitch.dataset import load_dataset
 from pandorica.stitch import stitch as stitch
 from pandorica.stitch import image_warp as imgwarp
 from pandorica.stitch import accel as accel
-from pandorica.stitch.pipeline.stitcher import (
-    stitch_sections,
-    _INTENSITY_MIN_ANGLE_DEG,
-)
-
+from pandorica.stitch.pipeline.stitcher import stitch_sections
 
 _BANNER_WIDTH = 75  # total chars per header line (sized for the BibTeX block)
 _BANNER_BORDER = "#" * _BANNER_WIDTH
@@ -58,10 +50,9 @@ def _report_header(pandorica_version: str) -> list[str]:
     """Build the citation / provenance preamble that opens every saved log.
 
     The block is emitted verbatim through the log callback (so callers — the
-    pandorica CLI, the tardis_stitch CLI, custom scripts — all see the same
-    text in their terminal) and is also the first thing written into
-    ``stitch_log.txt`` next to the stitched volume. The text covers three
-    points a reader needs to reproduce or attribute a run:
+    pandorica CLI, custom scripts — all see the same text in their terminal) and is
+    also the first thing written into ``stitch_log.txt`` next to the stitched volume.
+    The text covers three points a reader needs to reproduce or attribute a run:
 
         1. Tool name + version (what produced this output).
         2. Project URL + license (where to verify / how it may be used).
@@ -146,17 +137,11 @@ def run_stitch(
     warp_omega: float = 0.3,
     warp_tangent_weight: float = 0.4,
     cut_vertical_jog_rho: float = 2.0,
-    constellation_weight: float = 0.0,
-    constellation_k: int = 10,
-    constellation_r_max_rho: float = 6.0,
-    zblend: bool = True,
     cpd_coarse: bool = True,
     downscale: int = 1,
     use_gpu: Optional[bool] = None,
     gpu_chunk: Optional[int] = None,
     warp_coarse_px: int = 8,
-    trim_to_mts: bool = False,
-    mt_pad_frac: float = 0.05,
     workers: Optional[int] = None,
     allow_scale: bool = False,
     lambda_scale: float = 1.0,
@@ -184,17 +169,6 @@ def run_stitch(
         have no reliable in-plane direction to judge them by; a large jog means two different
         microtubules were joined. Conservative (``2.0``):
         on a healthy stack no near-vertical pair clears it.
-    :param constellation_weight: blend in a local shape-context (neighbourhood-pattern) term
-        in the search matcher that drives the warp search (0 = off). In dense parallel bundles
-        an MT and its neighbour have near-identical position+tangent, so the assignment swaps
-        them; this term scores each pair on how well its whole local neighbourhood arrangement
-        agrees, which a lone neighbour does not reproduce. Try ~0.3–0.5; higher leans more on
-        the pattern than distance. The join decision has its own neighbour term and ignores it.
-    :param constellation_k: number of nearest boundary neighbours in the constellation
-        descriptor (only used when ``constellation_weight > 0``).
-    :param constellation_r_max_rho: constellation neighbour radius, in ρ (only used when
-        ``constellation_weight > 0``).
-    :param zblend: Z-varying symmetric warp (else one warp per section).
     :param cpd_coarse: CPD multi-seed coarse rotation search (decoy-/±90°-robust).
     :param downscale: integer volume decimation (1 = full resolution).
     :param use_gpu: GPU warp; ``None`` = auto (CUDA→MPS→CPU), ``False`` = force CPU.
@@ -207,14 +181,6 @@ def run_stitch(
         bilinearly interpolated to full resolution — sub-pixel error, but cuts
         the dominant export cost from minutes to seconds. ``0`` forces the
         original per-pixel evaluation.
-    :param trim_to_mts: size the output canvas to the microtubule bounding box
-        (with ``mt_pad_frac`` padding) instead of the section corner bbox. Drops
-        the empty-corner pixels that dominate a multi-section drifted canvas —
-        speeds the warp and shrinks the output by the same factor. Falls back to
-        the corner-bbox silently when no section has microtubules. Default
-        ``False``.
-    :param mt_pad_frac: padding fraction of the MT-bbox span when
-        ``trim_to_mts=True`` (per axis). Default ``0.05`` = 5 % context.
     :param workers: CPU processes for image-fill matching (``None`` = cpu_count − 2).
     :param allow_scale: also estimate a per-section isotropic scale in the
         Procrustes fit and the global solve. Default ``False`` keeps Scale=1.0
@@ -256,14 +222,11 @@ def run_stitch(
         f"warp_omega     : {warp_omega}",
         f"warp_tan_weight: {warp_tangent_weight}",
         f"cut_vert_jog_ρ : {cut_vertical_jog_rho}",
-        f"constellation  : w={constellation_weight} k={constellation_k} r={constellation_r_max_rho}",
-        f"zblend         : {zblend}",
         f"cpd_coarse     : {cpd_coarse}",
         f"use_gpu        : {use_gpu}   (resolved device: {device})",
-        f"gpu_chunk      : {gpu_chunk}   ({'auto (sized from free VRAM)' if gpu_chunk is None else 'manual'})",
+        f"gpu_chunk      : {gpu_chunk}   "
+        f"({'auto (sized from free VRAM)' if gpu_chunk is None else 'manual'})",
         f"warp_coarse_px : {warp_coarse_px}",
-        f"trim_to_mts    : {trim_to_mts}",
-        f"mt_pad_frac    : {mt_pad_frac}",
         f"workers        : {workers}",
         f"save_inspect   : {save_inspect}",
         f"dev            : {dev}",
@@ -294,8 +257,7 @@ def run_stitch(
         # line is recorded via _dev / the log file.
         lbl = info["label"].replace("->", " → ")
         sh = info["shift"]
-        bits = [f"rotate {info['rot']:+.1f}°",
-                f"shift {abs(sh[0]):.0f}×{abs(sh[1]):.0f} px"]
+        bits = [f"rotate {info['rot']:+.1f}°", f"shift {abs(sh[0]):.0f}×{abs(sh[1]):.0f} px"]
         if info.get("aniso_committed"):
             bits.append(f"stretch {info['sx']:.2f}×{info['sy']:.2f}")
         line = f"  {lbl}   {', '.join(bits)}   ({info['agree']:.0%} agree)"
@@ -309,10 +271,10 @@ def run_stitch(
         lbl = row["interface"].replace("->", " → ").strip()
         m = f"{row['match_frac'] * 100:.0f}% matched"
         if not row["chained"]:
-            _clean(f"  REVIEW  {lbl}   not connected · {m}"
-                   + (f" · {row['reasons']}" if row["reasons"] else ""))
-        elif row["intensity_ok"] is False:
-            _clean(f"  REVIEW  {lbl}   connected · {m} · rotation needs a visual check")
+            _clean(
+                f"  REVIEW  {lbl}   not connected · {m}"
+                + (f" · {row['reasons']}" if row["reasons"] else "")
+            )
         elif not row["warp_ok"]:
             _clean(f"  {lbl}   connected · {m} · warp too twisty — kept coarse alignment")
         else:
@@ -328,9 +290,7 @@ def run_stitch(
     t_load = time.perf_counter() - t
     _say(f"--- Loaded {len(ds)} sections ({', '.join(ds.names)}) ---")
     for s in ds.sections:
-        _say(
-            f"  {s.name:>16}: {s.n_mts:5d} MTs   volume={'yes' if s.has_volume() else 'NO'}"
-        )
+        _say(f"  {s.name:>16}: {s.n_mts:5d} MTs   volume={'yes' if s.has_volume() else 'NO'}")
 
     # ASCII Amira volumes parse at ~25 MB/s (vs ~5 GB/s for binary) and the
     # pipeline reads each volume twice (image-fill + export). Warn up front so
@@ -338,13 +298,11 @@ def run_stitch(
     # range so it doesn't look more precise than it is.
     n_ascii, ascii_bytes = _ascii_volume_summary(ds.sections)
     if n_ascii:
-        gb = ascii_bytes / (1024 ** 3)
+        gb = ascii_bytes / (1024**3)
         # ~25 MB/s parse rate, each volume read ~2× by the pipeline.
-        est_s = (ascii_bytes / (25 * 1024 ** 2)) * 2
+        est_s = (ascii_bytes / (25 * 1024**2)) * 2
         est_min = est_s / 60
-        _say(
-            f"  NOTE: {n_ascii}/{len(ds)} volume(s) are ASCII Amira (~{gb:.1f} GB total)."
-        )
+        _say(f"  NOTE: {n_ascii}/{len(ds)} volume(s) are ASCII Amira (~{gb:.1f} GB total).")
         _say(
             f"        ASCII parsing is ~200x slower than binary; expect roughly "
             f"{est_min * 0.7:.0f}-{est_min * 1.3:.0f} min of extra parse time."
@@ -379,8 +337,7 @@ def run_stitch(
             # rotation, AND anisotropic scale — and that one pose is applied to the
             # microtubules too; the MTs then only fit the fine residual warp on top of
             # it (the spatially-varying baking deformation a single global affine
-            # cannot hold). The legacy MT point-cloud coarse + MT pose-solve is kept
-            # only as the no-volume fallback below.
+            # cannot hold). The MT pose solve is the no-volume path below.
             from pandorica.stitch.image_pose import image_only_poses
 
             _say(
@@ -393,8 +350,11 @@ def run_stitch(
             )
             _tc = time.perf_counter()
             coarse_poses = image_only_poses(
-                ds, metric=method if method != "mi" else "ncc",
-                workers=workers, log=_dev, on_interface=_coarse_clean,
+                ds,
+                metric=method if method != "mi" else "ncc",
+                workers=workers,
+                log=_dev,
+                on_interface=_coarse_clean,
             )
             t_coarse = time.perf_counter() - _tc
             _say("")
@@ -406,26 +366,17 @@ def run_stitch(
                 warp_omega_max=warp_omega,
                 warp_tangent_weight=warp_tangent_weight,
                 cut_vertical_jog_rho=cut_vertical_jog_rho,
-                constellation_weight=constellation_weight,
-                constellation_k=constellation_k,
-                constellation_r_max_rho=constellation_r_max_rho,
                 progress=_solve_progress,
             )
             t_solve = time.perf_counter() - _ts
         else:
-            _say(
-                "--- No volumes: legacy MT-pose solve (coarse rotation -> register; "
-                "live) ---"
-            )
+            _say("--- No volumes: MT pose solve (coarse rotation -> register; live) ---")
             _ts = time.perf_counter()
             result = stitch_sections(
                 coords,
                 warp_omega_max=warp_omega,
                 warp_tangent_weight=warp_tangent_weight,
                 cut_vertical_jog_rho=cut_vertical_jog_rho,
-                constellation_weight=constellation_weight,
-                constellation_k=constellation_k,
-                constellation_r_max_rho=constellation_r_max_rho,
                 cpd_coarse=cpd_coarse,
                 allow_scale=allow_scale,
                 lambda_scale=lambda_scale,
@@ -439,36 +390,30 @@ def run_stitch(
         # Chain on match trustworthiness, NOT the full QC: an interface whose warp is
         # too twisty to apply to pixels (rejected) but whose MT matches are coherent
         # is still safe to CONNECT. The volume already falls back to coarse for the
-        # rejected warp, and the downstream orient/split cuts any bad individual joints.
+        # rejected warp.
         chain_accepted = [bool(iface.qc.chainable) for iface in result.base.interfaces]
         _say("--- Joints ---")
         rows = stitch.interface_rows(result, ds)
         for row in rows:
-            iv = row["intensity_ok"]
-            iv_s = "n/a" if iv is None else ("ok" if iv else "FAIL")
             _dev(
                 f"  {row['interface']:>16}: coarse={row['coarse_deg']:+7.1f}°  "
                 f"rel={row['relative_deg']:+7.2f}°  match={row['match_frac'] * 100:4.0f}%"
                 f"  warp_ok={row['warp_ok']!s:5}  qc_ok={row['qc_ok']!s:5}"
                 f"  chained={row['chained']!s:5}"
-                f"  coarse_flag={row['hybrid_flag']!s:5}  intensity={iv_s:4}"
+                f"  coarse_flag={row['hybrid_flag']!s:5}"
                 + (f"  [{row['reasons']}]" if row["reasons"] else "")
-                + ("  [warp flagged but MTs chained]"
-                   if row["chained"] and not row["qc_ok"] else "")
+                + (
+                    "  [warp flagged but MTs chained]"
+                    if row["chained"] and not row["qc_ok"]
+                    else ""
+                )
             )
             _joint_status(row)
         _say(f"  overall accepted: {result.accepted}")
         # Decompose the accept gate so a False is explained, not just reported.
-        # accepted = base.accepted AND no coarse-flagged interface AND every
-        # large-rotation interface intensity-verified.
+        # accepted = base.accepted AND no coarse-flagged interface.
         if not result.accepted:
             flagged = [r["interface"] for r in rows if r["hybrid_flag"]]
-            int_fail = [
-                r["interface"]
-                for r in rows
-                if r["intensity_ok"] is False
-                and abs(r.get("hybrid_deg", 0.0)) >= _INTENSITY_MIN_ANGLE_DEG
-            ]
             _say("  why not accepted:")
             if not result.base.accepted:
                 _say("    - base QC rejected an interface (see warp_ok / qc_ok above)")
@@ -477,41 +422,35 @@ def run_stitch(
                     "    - coarse rotation flagged as ambiguous (sign / 180° "
                     f"unresolved): {', '.join(flagged)}"
                 )
-            if int_fail:
-                _say(
-                    "    - dense-intensity did not confirm a large rotation "
-                    f"(≥{_INTENSITY_MIN_ANGLE_DEG:g}°): {', '.join(int_fail)}"
-                )
-            if not (flagged or int_fail or not result.base.accepted):
+            if not (flagged or not result.base.accepted):
                 _say("    - (no gating interface failed; check above)")
             _say(
                 "    NOTE: flagged = needs human review, NOT proven wrong "
                 "(large rotations the pipeline can't auto-verify are flagged)."
             )
 
-        if getattr(result, "rescues", None):
+        if result.rescues:
             _say("")
             _say(
                 f"--- MT rotation rescue: {len(result.rescues)} interface(s) where "
                 "the image coarse rotation failed (the dense MTs re-estimated it) ---"
             )
-            for (k, img_a, mt_a, img_m, mt_m, aniso) in result.rescues:
-                aniso_s = (f"  aniso=({aniso[0]:.3f},{aniso[1]:.3f})"
-                           if aniso is not None else "")
+            for k, img_a, mt_a, img_m, mt_m, aniso in result.rescues:
+                aniso_s = f"  aniso=({aniso[0]:.3f},{aniso[1]:.3f})" if aniso is not None else ""
                 _say(
                     f"  {ds.interface_label(k):>16}: image {img_a:+.1f}° "
                     f"(match {img_m * 100:.0f}%)  ->  MT {mt_a:+.1f}° "
                     f"(match {mt_m * 100:.0f}%){aniso_s}"
                 )
 
-        if getattr(result, "scale_gates", None):
+        if result.scale_gates:
             _say("")
             _say(
                 f"--- MT scale-gate: {len(result.scale_gates)} interface(s) where the "
                 "image-coarse scale was dropped (the dense MTs matched better "
                 "rotation-only — an overfit stretch that warps the volume corner) ---"
             )
-            for (k, det, m_full, m_rot) in result.scale_gates:
+            for k, det, m_full, m_rot in result.scale_gates:
                 _say(
                     f"  {ds.interface_label(k):>16}: image scale det={det:.3f} "
                     f"(match {m_full * 100:.0f}%)  ->  rotation-only "
@@ -530,8 +469,11 @@ def run_stitch(
         _say("--- Image-only coarse poses (weighted-RANSAC rigid: rotation + shift) ---")
         _ts = time.perf_counter()
         poses = image_only_poses(
-            ds, metric=method if method != "mi" else "ncc", workers=workers,
-            log=_dev, on_interface=_coarse_clean,
+            ds,
+            metric=method if method != "mi" else "ncc",
+            workers=workers,
+            log=_dev,
+            on_interface=_coarse_clean,
         )
         t_solve = time.perf_counter() - _ts
         mt_warps = None
@@ -561,7 +503,7 @@ def run_stitch(
             progress=lambda m, fr: None,
         )
         t_fill = time.perf_counter() - t
-        n_fill = sum(1 for w in image_warps if getattr(w, "accepted", False))
+        n_fill = sum(1 for w in image_warps if w.accepted)
         _say(
             f"--- Image-fill: {n_fill}/{len(image_warps)} interfaces filled "
             f"(metric={method}) ---\n"
@@ -569,13 +511,29 @@ def run_stitch(
 
     # --- export ------------------------------------------------------------ #
     t = time.perf_counter()
-    # rich Progress bar with a single live-updating line (replaces the prior
-    # one-line-per-tick log). Falls back to plain prints when stdout isn't a
-    # TTY (piped logs, CI capture) so log files don't fill with ANSI noise.
+    # rich Progress bar with a single live-updating line. Falls back to plain prints
+    # when stdout isn't a TTY (piped logs, CI capture) so log files don't fill with
+    # ANSI noise.
     import sys as _sys
 
-    use_rich_bar = _sys.stdout.isatty()
-    if use_rich_bar:
+    def _export(progress):
+        return stitch.export_stitched(
+            ds,
+            poses,
+            out,
+            downscale=downscale,
+            write_volume=has_vol,
+            warps=mt_warps,
+            image_warps=image_warps,
+            use_gpu=gpu_on,
+            gpu_chunk=gpu_chunk,
+            warp_coarse_px=warp_coarse_px,
+            interface_id_pairs=chain_pairs,
+            interface_accepted=chain_accepted,
+            progress=progress,
+        )
+
+    if _sys.stdout.isatty():
         from rich.progress import (
             BarColumn,
             Progress,
@@ -594,52 +552,24 @@ def run_stitch(
             TextColumn("/"),
             TimeRemainingColumn(),
             transient=False,
-        ) as _prog:
-            _task = _prog.add_task("starting…", total=1000)
-
-            def _export_progress(m: str, fr: float) -> None:
-                _prog.update(_task, completed=int(fr * 1000), description=m)
-
-            written = stitch.export_stitched(
-                ds, poses, out,
-                downscale=downscale,
-                write_volume=has_vol,
-                warps=mt_warps,
-                warp_zblend=zblend,
-                image_warps=image_warps,
-                use_gpu=gpu_on,
-                gpu_chunk=gpu_chunk,
-                warp_coarse_px=warp_coarse_px,
-                trim_to_mts=trim_to_mts,
-                mt_pad_frac=mt_pad_frac,
-                interface_id_pairs=chain_pairs,
-                interface_accepted=chain_accepted,
-                progress=_export_progress,
+        ) as bar:
+            task = bar.add_task("starting…", total=1000)
+            written = _export(
+                lambda m, fr: bar.update(task, completed=int(fr * 1000), description=m)
             )
     else:
-        written = stitch.export_stitched(
-            ds, poses, out,
-            downscale=downscale,
-            write_volume=has_vol,
-            warps=mt_warps,
-            warp_zblend=zblend,
-            image_warps=image_warps,
-            use_gpu=gpu_on,
-            gpu_chunk=gpu_chunk,
-            warp_coarse_px=warp_coarse_px,
-            trim_to_mts=trim_to_mts,
-            mt_pad_frac=mt_pad_frac,
-            interface_id_pairs=chain_pairs,
-            interface_accepted=chain_accepted,
-            progress=lambda m, fr: log(f"  export: {m} ({fr * 100:.0f}%)"),
-        )
+        written = _export(lambda m, fr: log(f"  export: {m} ({fr * 100:.0f}%)"))
     t_export = time.perf_counter() - t
 
     if save_inspect and use_mt:
         from pandorica.stitch.inspect import write_inspection_bundle
+
         written["inspect"] = write_inspection_bundle(
-            result, ds.coords_list(), poses,
-            [s.name for s in ds.sections], join(out, "stitch_inspect.npz"),
+            result,
+            ds.coords_list(),
+            poses,
+            [s.name for s in ds.sections],
+            join(out, "stitch_inspect.npz"),
         )
 
     total = time.perf_counter() - t0

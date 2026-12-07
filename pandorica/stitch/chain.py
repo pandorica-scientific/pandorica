@@ -34,7 +34,6 @@ from typing import Dict, Iterable, List, Set, Tuple
 
 import numpy as np
 
-
 _Node = Tuple[int, int]
 _Pair = Tuple[int, int, float]
 
@@ -148,7 +147,8 @@ def chain_filaments(
 
 def orient_chain_blocks(coords: np.ndarray, section_idx: np.ndarray) -> np.ndarray:
     """
-    Concatenate per-section sub-blocks of each chain in a continuous direction.
+    Turn each per-section piece of a chain so that the chain joins the tips the join decision
+    paired.
 
     The merge step yields a ``[N, ≥4]`` ``coords`` array — columns
     ``[global_id, x, y, z, ...]`` — where rows are stable-sorted by global id,
@@ -157,12 +157,17 @@ def orient_chain_blocks(coords: np.ndarray, section_idx: np.ndarray) -> np.ndarr
     in the spatial graph (which is along arc length, *not* Z — a bendy MT
     visits non-monotonic Z values, so sorting by Z would zigzag the spline).
 
-    This function preserves the within-section trace order but reverses
-    individual sub-blocks where needed so that the join between consecutive
-    sections is continuous. For chains spanning two or more sections it also
-    chooses the first sub-block's orientation by which endpoint is closest to
-    the second sub-block's nearest endpoint — without this the first section's
-    orientation is arbitrary and the chain could read "backwards".
+    A join pairs the top-face tip of a piece in section k with the bottom-face tip of a piece
+    in section k+1, and :func:`~pandorica.stitch.matching.mt_endpoints.face_endpoints` picks
+    those tips by Z: the top-face tip is the path end with the higher Z, the bottom-face tip
+    the end with the lower Z, and on a tie (a flat piece) the last point is both. So in a chain
+    spanning two or more sections the first piece is turned to end on its top-face tip and
+    every later piece to start on its bottom-face tip, by the same rule, ties included; the
+    trace order inside a piece is kept. (A flat piece joined on both faces is the one case
+    the rule cannot satisfy; it follows its lower join.) Turning pieces by whichever end lies
+    nearest the next piece instead attached a short, slanted piece by its far end, so the
+    stitched graph doubled back in Z and joined an end the decision had not chosen.
+    Single-section chains are left as they are.
 
     :param coords: ``[N, ≥4]`` array, columns ``[gid, x, y, z, ...]``,
         stable-sorted by ``gid`` with per-section sub-blocks in section order.
@@ -173,63 +178,23 @@ def orient_chain_blocks(coords: np.ndarray, section_idx: np.ndarray) -> np.ndarr
     """
     if coords.size == 0:
         return coords.copy()
-    n = coords.shape[0]
     gid = coords[:, 0].astype(np.int64)
     sec = np.asarray(section_idx).astype(np.int64)
-    out_blocks: List[np.ndarray] = []
-
-    i = 0
-    while i < n:
-        g = gid[i]
-        # Collect (start, end) for every (gid, section) sub-block in this gid.
-        sub_runs: List[Tuple[int, int]] = []
-        while i < n and gid[i] == g:
-            s = i
-            s_id = sec[i]
-            while i < n and gid[i] == g and sec[i] == s_id:
-                i += 1
-            sub_runs.append((s, i))
-
-        if len(sub_runs) == 1:
-            s0, e0 = sub_runs[0]
-            out_blocks.append(coords[s0:e0])
-            continue
-
-        # Orient sub-0 against sub-1's nearest endpoint: the chain's direction
-        # is otherwise ambiguous (a single MT in section 0 can be traced
-        # high→low or low→high; we don't know which face joins to section 1
-        # until we look).
-        s0, e0 = sub_runs[0]
-        s1, e1 = sub_runs[1]
-        a_head = coords[s0, 1:4]
-        a_tail = coords[e0 - 1, 1:4]
-        b_head = coords[s1, 1:4]
-        b_tail = coords[e1 - 1, 1:4]
-        d_tail = min(
-            float(np.linalg.norm(a_tail - b_head)),
-            float(np.linalg.norm(a_tail - b_tail)),
-        )
-        d_head = min(
-            float(np.linalg.norm(a_head - b_head)),
-            float(np.linalg.norm(a_head - b_tail)),
-        )
-        block0 = coords[s0:e0][::-1] if d_head < d_tail else coords[s0:e0]
-        out_blocks.append(block0)
-        running_tail = block0[-1, 1:4]
-
-        for s, e in sub_runs[1:]:
-            head = coords[s, 1:4]
-            tail = coords[e - 1, 1:4]
-            if float(np.linalg.norm(tail - running_tail)) < float(
-                np.linalg.norm(head - running_tail)
-            ):
-                block = coords[s:e][::-1]
-            else:
-                block = coords[s:e]
-            out_blocks.append(block)
-            running_tail = block[-1, 1:4]
-
-    return np.concatenate(out_blocks, axis=0)
+    # Boundaries of the (gid, section) sub-blocks, and of the chains (gids).
+    new_block = np.flatnonzero((np.diff(gid) != 0) | (np.diff(sec) != 0)) + 1
+    starts = np.concatenate([[0], new_block])
+    ends = np.concatenate([new_block, [len(coords)]])
+    first = np.concatenate([[True], np.diff(gid[starts]) != 0])
+    chain_id = np.cumsum(first) - 1
+    multi = np.bincount(chain_id)[chain_id] > 1
+    out = coords.copy()
+    for s, e, m, f in zip(starts, ends, multi, first):
+        z_first, z_last = coords[s, 3], coords[e - 1, 3]
+        # face_endpoints: the last point is the top-face tip when z_last >= z_first, and the
+        # bottom-face tip when z_last <= z_first.
+        if m and (z_last < z_first if f else z_last <= z_first):
+            out[s:e] = coords[s:e][::-1]
+    return out
 
 
 def compute_chain_labels(
@@ -324,9 +289,7 @@ def compute_chain_labels(
         cos_a = float(np.dot(a, b)) / (na * nb)
         return float(np.degrees(np.arccos(np.clip(cos_a, -1.0, 1.0))))
 
-    def _overall_angle(
-        p_start: int, p_end: int, q_start: int, q_end: int
-    ) -> float:
+    def _overall_angle(p_start: int, p_end: int, q_start: int, q_end: int) -> float:
         """Angle between the chord of pre-block and the chord of post-block.
 
         Both chords flow in the chain's natural direction
@@ -397,9 +360,7 @@ def compute_chain_labels(
             ang_local = _local_joint_angle(
                 pre_start, pre_end, post_start, post_end, int(local_window)
             )
-            ang_overall = _overall_angle(
-                pre_start, pre_end, post_start, post_end
-            )
+            ang_overall = _overall_angle(pre_start, pre_end, post_start, post_end)
             # Mark both sides of the joint; record both metrics on the rows.
             point_at_joint[pre_end - 1] = 1
             point_at_joint[post_start] = 1

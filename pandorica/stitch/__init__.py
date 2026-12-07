@@ -22,20 +22,9 @@ Layout:
     geometry      pose <-> pixel math
     match         image block-matching metrics
     accel         GPU/CPU device selection
-    coarse/       coarse rotation search (CPD, sweep, AP-polarity, fusion, hybrid)
+    coarse/       coarse rotation search (CPD, sweep, hybrid)
     matching/     boundary ends (mt_endpoints), search matcher + join decision (matcher)
-    transform/    rigid solve, guarded TPS warp, slice applier, scale, diagnostics
+    transform/    rigid solve, guarded TPS warp, slice applier, diagnostics
     pipeline/     core.register_section_stack (engine), stitcher.stitch_sections
                   (full pipeline), QC
 """
-
-__all__ = ["run_stitch"]
-
-
-def __getattr__(name):
-    # Lazy so ``import ...serial_stitch`` stays cheap (run_stitch pulls torch/IO).
-    if name == "run_stitch":
-        from pandorica.stitch.cli import run_stitch
-
-        return run_stitch
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

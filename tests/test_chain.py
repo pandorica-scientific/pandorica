@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from pandorica.stitch.matching import matcher as mt
+from pandorica.stitch.matching.mt_endpoints import face_endpoints
 from pandorica.stitch.chain import (
     chain_filaments,
     compute_chain_labels,
@@ -42,10 +43,8 @@ def test_uncrosser_swaps_rung_swap():
     #
     # Parallel (a->a', b->b') has perfect direction continuity (cost 0+0).
     # Crossed (a->b', b->a') pairs a +X tangent with a +Y one → cost 1+1.
-    ref = [_ep(0, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
-           _ep(1, (0.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
-    mov = [_ep(10, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
-           _ep(11, (1.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
+    ref = [_ep(0, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)), _ep(1, (0.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
+    mov = [_ep(10, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), _ep(11, (1.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
     # Start from the X-crossed assignment: (0->11), (1->10).
     crossed = [(0, 1, 0.5), (1, 0, 0.5)]
     out = mt.uncross_pairs(crossed, ref, mov, rho=1.0, neighbour_rho=5.0)
@@ -56,10 +55,8 @@ def test_uncrosser_swaps_rung_swap():
 
 
 def test_uncrosser_leaves_good_pairing_alone():
-    ref = [_ep(0, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
-           _ep(1, (0.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
-    mov = [_ep(10, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
-           _ep(11, (1.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
+    ref = [_ep(0, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)), _ep(1, (0.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
+    mov = [_ep(10, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), _ep(11, (1.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
     parallel = [(0, 0, 0.5), (1, 1, 0.5)]
     out = mt.uncross_pairs(parallel, ref, mov, rho=1.0)
     assert {(r, c) for r, c, _ in out} == {(0, 0), (1, 1)}
@@ -101,6 +98,7 @@ def test_smoothness_keeps_gently_curved_pair():
     # Two stubs whose tangents differ by ~15° and whose chord differs from
     # each tangent by ~10°. A real curved MT crossing a cut.
     import math
+
     ang_a = math.radians(0.0)
     ang_b = math.radians(15.0)
     ref = [_ep(0, (0.0, 0.0, 0.0), (math.cos(ang_a), math.sin(ang_a), 0.0))]
@@ -196,7 +194,7 @@ def test_orient_preserves_trace_order_for_bendy_mt():
     rows = [
         (0, 0.0, 0.0, 10.0),
         (0, 1.0, 0.0, 11.0),
-        (0, 2.0, 0.0, 9.0),   # MT bends back in Z
+        (0, 2.0, 0.0, 9.0),  # MT bends back in Z
         (0, 3.0, 0.0, 12.0),
         (0, 4.0, 0.0, 13.0),
     ]
@@ -214,10 +212,10 @@ def test_orient_reverses_sub_block_when_endpoint_far():
     rows = [
         (0, 0.0, 0.0, 8.0),
         (0, 0.0, 0.0, 9.0),
-        (0, 0.0, 0.0, 10.0),    # tail of section 0
-        (0, 0.0, 0.0, 20.0),    # head of section 1 (far from tail)
+        (0, 0.0, 0.0, 10.0),  # tail of section 0
+        (0, 0.0, 0.0, 20.0),  # head of section 1 (far from tail)
         (0, 0.0, 0.0, 15.0),
-        (0, 0.0, 0.0, 11.0),    # tail of section 1 (close to section-0 tail)
+        (0, 0.0, 0.0, 11.0),  # tail of section 1 (close to section-0 tail)
     ]
     coords = _coords(rows)
     sections = np.array([0, 0, 0, 1, 1, 1])
@@ -233,10 +231,10 @@ def test_orient_chooses_first_block_orientation_against_second():
     # but section 1's nearer endpoint is at z=11. The first block should be
     # reversed so its tail (z=10) connects to section 1's z=11 head.
     rows = [
-        (0, 0.0, 0.0, 10.0),    # head of section 0 (close to section 1's head)
+        (0, 0.0, 0.0, 10.0),  # head of section 0 (close to section 1's head)
         (0, 0.0, 0.0, 9.0),
-        (0, 0.0, 0.0, 8.0),     # tail of section 0 (far from section 1)
-        (0, 0.0, 0.0, 11.0),    # head of section 1
+        (0, 0.0, 0.0, 8.0),  # tail of section 0 (far from section 1)
+        (0, 0.0, 0.0, 11.0),  # head of section 1
         (0, 0.0, 0.0, 15.0),
         (0, 0.0, 0.0, 20.0),
     ]
@@ -255,11 +253,11 @@ def test_orient_three_sections_running_tail():
     rows = [
         (0, 0.0, 0.0, 0.0),
         (0, 0.0, 0.0, 1.0),
-        (0, 0.0, 0.0, 2.0),     # tail of section 0
+        (0, 0.0, 0.0, 2.0),  # tail of section 0
         (0, 0.0, 0.0, 3.0),
-        (0, 0.0, 0.0, 4.0),     # tail of section 1
+        (0, 0.0, 0.0, 4.0),  # tail of section 1
         (0, 0.0, 0.0, 5.0),
-        (0, 0.0, 0.0, 6.0),     # tail of section 2
+        (0, 0.0, 0.0, 6.0),  # tail of section 2
     ]
     coords = _coords(rows)
     sections = np.array([0, 0, 0, 1, 1, 2, 2])
@@ -271,13 +269,13 @@ def test_orient_three_sections_running_tail():
 def test_orient_multiple_chains_independent():
     # Two chains: gid 0 spans sections 0 and 1, gid 1 lives in section 0 only.
     rows = [
-        (0, 0.0, 0.0, 0.0),     # chain 0, section 0, head
-        (0, 0.0, 0.0, 5.0),     # chain 0, section 0, tail
-        (1, 10.0, 0.0, 0.0),    # chain 1, section 0, head
+        (0, 0.0, 0.0, 0.0),  # chain 0, section 0, head
+        (0, 0.0, 0.0, 5.0),  # chain 0, section 0, tail
+        (1, 10.0, 0.0, 0.0),  # chain 1, section 0, head
         (1, 10.0, 0.0, 100.0),  # chain 1, section 0, tail (a bendy MT!)
         (1, 10.0, 0.0, 50.0),
-        (0, 0.0, 0.0, 6.0),     # chain 0, section 1, head
-        (0, 0.0, 0.0, 9.0),     # chain 0, section 1, tail
+        (0, 0.0, 0.0, 6.0),  # chain 0, section 1, head
+        (0, 0.0, 0.0, 9.0),  # chain 0, section 1, tail
     ]
     coords = _coords(rows)
     sections = np.array([0, 0, 0, 0, 0, 1, 1])
@@ -290,6 +288,38 @@ def test_orient_multiple_chains_independent():
     assert np.allclose(out[:4, 3], [0.0, 5.0, 6.0, 9.0])
     # gid 1 (3 rows): single section, bendy MT — trace order untouched.
     assert np.allclose(out[4:, 3], [0.0, 100.0, 50.0])
+
+
+def test_orient_joins_the_face_tips_of_a_short_slanted_piece():
+    # A short, slanted piece in section 0 (z 8 -> 10): its top-face tip is the z=10 end, the
+    # end the join decision paired with section 1. Its other end (z=8) lies nearer to section
+    # 1's first point in 3D, so orienting by the nearest endpoint would attach the far end
+    # and the chain would double back in z. Both pieces must run from their bottom-face tip
+    # to their top-face tip.
+    rows = [
+        (0, 0.0, 0.0, 8.0),
+        (0, 10.0, 0.0, 10.0),  # top-face tip of section 0
+        (0, 0.0, 0.0, 15.0),  # section 1, stored top first
+        (0, 0.0, 0.0, 12.0),  # bottom-face tip of section 1
+    ]
+    out = orient_chain_blocks(_coords(rows), np.array([0, 0, 1, 1]))
+    assert np.allclose(out[:, 3], [8.0, 10.0, 12.0, 15.0])
+
+
+@pytest.mark.parametrize("n_sections", [2, 3])
+def test_orient_joins_the_tips_face_endpoints_picks_on_flat_pieces(n_sections):
+    # Flat pieces (both ends in one slice): face_endpoints takes the last point as the tip on
+    # both faces. The first piece must end on its top-face tip and the others start on their
+    # bottom-face tip, so the chain joins exactly the tips the decision paired.
+    pieces = [np.array([(0, 0.0, 0.0, z), (0, 5.0, 1.0, z)]) for z in (10.0, 12.0, 14.0)]
+    pieces = pieces[:n_sections]
+    coords = np.concatenate(pieces)
+    out = orient_chain_blocks(coords, np.repeat(np.arange(n_sections), 2))
+    top = face_endpoints(pieces[0], "top", np.inf)[0]["pos"]
+    assert np.allclose(out[1, 1:4], top)
+    for k in range(1, n_sections):
+        bottom = face_endpoints(pieces[k], "bottom", np.inf)[0]["pos"]
+        assert np.allclose(out[2 * k, 1:4], bottom)
 
 
 # --------------------------------------------------------------------------- #
@@ -314,9 +344,9 @@ def test_labels_two_section_straight_chain_low_angle():
     # An almost-straight chain crossing one cut → small joint angle.
     rows = [
         (0, 0.0, 0.0, 0.0),
-        (0, 10.0, 0.0, 0.0),    # section 0 direction +X
+        (0, 10.0, 0.0, 0.0),  # section 0 direction +X
         (0, 11.0, 0.0, 1.0),
-        (0, 21.0, 0.0, 1.0),    # section 1 direction +X
+        (0, 21.0, 0.0, 1.0),  # section 1 direction +X
     ]
     coords = _coords(rows)
     sections = np.array([0, 0, 1, 1])
@@ -331,9 +361,9 @@ def test_labels_two_section_straight_chain_low_angle():
 def test_labels_two_section_perpendicular_chain_high_angle():
     rows = [
         (0, 0.0, 0.0, 0.0),
-        (0, 10.0, 0.0, 0.0),    # section 0 direction +X
+        (0, 10.0, 0.0, 0.0),  # section 0 direction +X
         (0, 10.0, 0.0, 1.0),
-        (0, 10.0, 10.0, 1.0),   # section 1 direction +Y
+        (0, 10.0, 10.0, 1.0),  # section 1 direction +Y
     ]
     coords = _coords(rows)
     sections = np.array([0, 0, 1, 1])
@@ -351,14 +381,14 @@ def test_labels_local_vs_overall_distinguish():
     # section 0 and a sharp +Y entry at section 1 — visually it's a sharp
     # triangle at the joint. Local should be ~90°, overall should be ~0°.
     rows = [
-        (0,  0.0, 0.0, 0.0),
-        (0,  5.0, 0.0, 0.0),
-        (0,  9.0, 0.0, 0.0),
-        (0,  10.0, 2.0, 0.0),    # last pre-joint point: kicks +Y
-        (0,  10.0, 5.0, 1.0),    # first post-joint point: starts at +Y offset
-        (0,  11.0, 5.0, 1.0),
-        (0,  15.0, 5.0, 1.0),
-        (0,  20.0, 5.0, 1.0),
+        (0, 0.0, 0.0, 0.0),
+        (0, 5.0, 0.0, 0.0),
+        (0, 9.0, 0.0, 0.0),
+        (0, 10.0, 2.0, 0.0),  # last pre-joint point: kicks +Y
+        (0, 10.0, 5.0, 1.0),  # first post-joint point: starts at +Y offset
+        (0, 11.0, 5.0, 1.0),
+        (0, 15.0, 5.0, 1.0),
+        (0, 20.0, 5.0, 1.0),
     ]
     coords = _coords(rows)
     sections = np.array([0, 0, 0, 0, 1, 1, 1, 1])
@@ -377,8 +407,7 @@ def test_labels_local_vs_overall_distinguish():
 def test_matcher_id_pairs_feed_into_chain():
     # Two sections, three MTs each, identity correspondence with small shift.
     ref = [_ep(i, (i * 10.0, 0.0, 0.0)) for i in (101, 102, 103)]
-    mov = [_ep(i, (i_x * 10.0 + 0.5, 0.0, 0.0))
-           for i, i_x in zip((201, 202, 203), (101, 102, 103))]
+    mov = [_ep(i, (i_x * 10.0 + 0.5, 0.0, 0.0)) for i, i_x in zip((201, 202, 203), (101, 102, 103))]
     # Match section 0 → section 1.
     matches, _, _, conf, id_pairs = mt.match_sections(ref, mov, rho=10.0)
     assert conf["match_fraction"] > 0

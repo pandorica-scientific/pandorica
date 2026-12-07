@@ -10,6 +10,114 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.8.0 (2026-12-07)</b></summary>
+
+📊 Curated joins, now measured with `pandorica score`: image-coarse path F1 0.937 (recall 0.976,
+precision 0.900, 1 wrong partner), as in 1.7.0; graph-only path F1 0.935 (1.7.0: 0.936), the same
+1,198 correct joins and 2 wrong partners plus one join to a piece the curator deleted.
+
+⚠️ Breaking: CLI flags, options and public functions are removed (listed below), and a pose must
+carry its 2×2 linear part. Scripts that use them need updating. `coarse_gt.json` entries must
+carry their rotation centre (`cx`, `cy`); the recorder and `pandorica score` refuse a file
+written before 1.8.0.
+
+* **📦 General:**
+  * *🗑️ Removed*:
+    * Six dependencies: pandas, tifffile, imagecodecs, scikit-image and imreg, which the code
+      never imports, and scikit-learn, whose nearest-neighbour searches now use SciPy's k-d tree.
+    * `pandorica.utils`, and the `TARDIS_TEST_DATA` variable (use `PANDORICA_TEST_DATA`).
+  * *🔧 Changed*:
+    * Importing pandorica no longer sets `PYTORCH_ENABLE_MPS_FALLBACK`; the warp gives the same
+      volume on Apple MPS without it.
+    * The `napari` extra needs napari 0.7.0 or newer.
+    * Code style is checked in CI: flake8, and black for Python 3.11.
+* **💾 Amira I/O:**
+  * *✨ New*: `read_serial_section_stack` reads the joins and end states of an Amira Serial
+    Section Aligner `SerialSectionStack` file.
+  * *🐛 Bugfixes*:
+    * Reading a spatial graph no longer warns `invalid value encountered in cast`. Amira marks
+      missing values in optional fields with signalling NaNs; they still read as NaN.
+    * A binary file with a `byte`, `short`, `ushort` or `double` field is read past it; reading
+      stopped at the first such field, and the fields after it were missing.
+  * *🗑️ Removed*: `SpatialGraph.coordinate_unit` (coordinates are always Å after reading).
+* **🧵 Stitcher:**
+  * *✨ New*: every export writes `stitch_record.json`: section names, poses, and each exported
+    join as Amira edge ends.
+  * *🐛 Bugfixes*:
+    * The stitched graph joins the microtubule ends the join decision chose. The export turned each
+      piece of a chain by whichever end lay nearest the next piece, so a short, slanted piece could
+      be attached by its far end and the line doubled back in Z (3 of 1,337 joins on the curated
+      stack's graph-only path, none on its image path). Pieces are now turned by the Z rule that
+      picks the face tips.
+    * The image coarse pose keeps the x/y stretch it fits. A clamp held the area change to
+      0.90–1.10 but kept the shift fitted for the unclamped stretch, which moved the pose by up to
+      3.5 µm; FemalePN sections really differ in area by 0.84–1.17. FemalePN sec12→sec13, which the
+      microtubule stage did not recover, now decides 47 joins (was 27), 37 of the 41 decided from
+      the hand-recorded pose (was 19). MaleMeiosis, Monopoles and the curated stack are unchanged
+      (curated F1 0.937). A stretch outside 0.75–1.33 (per axis or in area), far beyond any real
+      section, is refused: the rigid pose is kept and the interface flagged for review
+      (`stretch`). On the microtubule path the scale gate also checks it.
+    * The graph-only path connects all 10 Monopoles interfaces (was 4; the other 6 had 0–7 joins).
+      Its rotation seed turned the moving face in place, with no shift, and the matcher reaches only
+      2,500 Å, but Monopoles' section frames are offset by 1.5–4.9 µm. The seed is now tried in
+      place and with the two faces' centres of ends aligned, and the one that matches more ends is
+      kept. Monopoles now has 772–1,097 joins per interface, 64–80% matched; 10,044 of the 10,538
+      joins of the image path are shared. FemalePN sec12→sec13 goes from 0 to 24 joins. The image
+      path does not use this seed.
+    * The export carries the fine warp into the output frame by the section pose's full 2×2 part.
+      It used the pose's mean rotation and scale, so on a stretched pose the warp's correction
+      was off by that stretch (up to 17% on FemalePN). Graph and volume still agree.
+  * *🗑️ Removed*:
+    * Options: `zblend` (the Z-blend is always on), `trim_to_mts` / `mt_pad_frac`,
+      `qc_max_tangent_deg`, the pose-smoothness prior (`lambda_smooth`) and the affine pose solve
+      (`allow_affine`, `init_poses`).
+    * The shape-context (constellation) term of the search matcher, with `constellation_weight`,
+      `constellation_k` and `constellation_r_max_rho`. Measured first (EXP-004): at its best weight,
+      0.3, it adds 3–4 of 1,226 curated joins; at 0.5, inside its suggested range, the image path
+      gets worse.
+    * Checks the default stitch never called: A–P polarity and its fusion, the dense-intensity
+      QC, the image and microtubule cross-check (`reconcile_image_mt`), and the PCA coarse seed;
+      `register_section_stack` now needs the coarse angles.
+    * Unused or test-only code: `eggshell_rotation.py`, `transform/scale.py`, `block_match_ncc`,
+      `cpd.correspondences`, `displacement_grid`, `inverse_consistency`, `total_residual`.
+    * A pose without its `L00`…`L11` keys is no longer read as a similarity; build poses with
+      `make_pose` or `pose_from_matrix`.
+  * *🔧 Changed*: duplicated helpers are merged into one each: rotation matrix, nearest-neighbour
+    spacing ρ, rigid and affine point-pair fits (now weighted), centroid pose, endpoint transform
+    and face slab.
+* **🔬 napari plugin:**
+  * *🐛 Bugfixes*: the Coarse GT Recorder stores each pose's rotation centre (`cx`, `cy`) in
+    `coarse_gt.json` and shows a saved pose about it. It turned a saved pose about the centroid of
+    today's face ends, which since 1.6.0 are not the ends it was recorded with: up to 1,343 Å off
+    on a large rotation (FemalePN sec12→sec13), 2–242 Å elsewhere (EXP-005). A
+    `coarse_gt.json` that cannot be read is refused; it was read as empty, so the next save
+    overwrote every pose in it.
+  * *🗑️ Removed*: the face-image checks of *Run stitch*, the *Z-blend warp* checkbox (always
+    on), the WasSplit filter, and reading the `scale` key of `coarse_gt.json` (it holds `sx`, `sy`).
+* **⌨️ CLI:**
+  * *✨ New*: `pandorica score OUTPUT TRUTH [--data DIR] [--json]` scores a stitch against a curated
+    truth (a `SerialSectionStack` file or a truth JSON): join recall, precision and F1, the wrong
+    joins by kind, and with `--data` the pose error against `coarse_gt.json`, each pose read about
+    its stored rotation centre. Every interface is listed, also one without joins. Joins the
+    curator marked as unsure, and temporary matches of a `SerialSectionStack`, are counted apart
+    and left out of the score. A truth JSON may list its `sections`; a stitch of other sections,
+    or with fewer interfaces than the truth, is refused.
+* **📝 Docs**: the READMEs, `HOW_IT_WORKS.md` and the stitch map describe only what the code does;
+  experiment EXP-004 records the shape-context measurement, EXP-005 the check of the hand-recorded
+  poses, EXP-006 the comparison of 1.8.0 with 1.7.0 on the ground truth.
+* **⚠️ Known issues** (none is new in 1.8.0):
+  * All four hand-recorded poses of FemalePN are off, by 900–3,200 Å, so the 1.7.0 entry
+    (sec11→sec12 is 1,861 Å from its hand-recorded pose) is not a stitch error. Those of
+    MaleMeiosis and Monopoles are right to within 160–640 Å.
+  * On the graph-only path the warp is often rejected as too twisty and the coarse alignment is
+    kept (8 of 10 Monopoles interfaces, 2 of 4 curated). It is fitted on the search matcher's pairs;
+    refitted on the decided joins it passes on 8 of 10 Monopoles interfaces. Joins are not affected.
+  * The graph-only path is weak on a sparse stack: FemalePN (50–115 ends per face) gets 7–33 joins
+    per interface, 14–46% matched, as in 1.7.0.
+
+</details>
+
+<details>
     <summary><b>1.7.0 (2026-12-06)</b></summary>
 
 📊 The stitched volume now lies on the stitched microtubules: on four stacks 99% of microtubule points

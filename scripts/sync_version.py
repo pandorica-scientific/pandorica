@@ -40,7 +40,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = REPO_ROOT / "pandorica" / "_version.py"
 README_FILE = REPO_ROOT / "README.md"
 CFF_FILE = REPO_ROOT / "CITATION.cff"
-# The top-level ``version:`` key of CITATION.cff (not indented, so nested reference versions are left alone).
+# The top-level ``version:`` key of CITATION.cff (not indented, so nested reference versions
+# are left alone).
 CFF_RE = re.compile(r"^(version:\s*)\S+\s*$", re.MULTILINE)
 
 # Matches the BibTeX-style field, e.g. ``  version = {1.5.0},``. Capturing the

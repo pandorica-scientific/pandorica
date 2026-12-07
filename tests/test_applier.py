@@ -9,6 +9,7 @@
 import numpy as np
 
 from pandorica.stitch.transform import applier
+from pandorica.stitch.transform.solver import make_pose
 
 
 def test_identity_map_roundtrips():
@@ -22,7 +23,7 @@ def test_identity_map_roundtrips():
 def test_pose_translation_shifts_feature():
     vol = np.zeros((2, 9, 9), dtype=np.uint8)
     vol[1, 3, 2] = 200  # marker at (z=1, y=3, x=2)
-    pose = {"Angle": 0.0, "Tx": 2.0, "Ty": 0.0, "Scale": 1.0}  # moving x -> x + 2
+    pose = make_pose(0.0, 2.0, 0.0, 1.0)  # moving x -> x + 2
     inv = applier.make_inverse_map(pose)
     out = applier.warp_volume_slicewise(vol, inv)
     # Feature should land at x = 4 in the reference frame.

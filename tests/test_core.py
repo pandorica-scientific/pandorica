@@ -18,7 +18,9 @@ import pytest
 
 from pandorica.stitch.pipeline import core
 from pandorica.stitch.transform.solver import (
+    rotation_matrix,
     IDENTITY,
+    make_pose,
     apply_pose,
     invert_pose,
     compose_poses,
@@ -29,7 +31,7 @@ def _make_stack(n_sections=4, m=10, seed=0):
     """GT poses + section graphs whose cross-gap endpoints truly correspond."""
     rng = np.random.default_rng(seed)
     gt = [dict(IDENTITY)]
-    step = {"Angle": 0.5, "Tx": 6.0, "Ty": -3.0, "Scale": 1.0}
+    step = make_pose(0.5, 6.0, -3.0, 1.0)
     for _ in range(n_sections - 1):
         gt.append(compose_poses(gt[-1], step))
 
@@ -55,7 +57,7 @@ def _make_stack(n_sections=4, m=10, seed=0):
 
 def test_pipeline_runs_and_certifies_clean_stack():
     gt, coords_list = _make_stack()
-    result = core.register_section_stack(coords_list)
+    result = core.register_section_stack(coords_list, [0.0] * (len(coords_list) - 1))
 
     assert len(result.poses) == len(coords_list)
     assert result.poses[0] == IDENTITY
@@ -67,7 +69,7 @@ def test_pipeline_runs_and_certifies_clean_stack():
 
 def test_pipeline_recovers_ground_truth_poses():
     gt, coords_list = _make_stack(n_sections=5, m=12, seed=2)
-    result = core.register_section_stack(coords_list)
+    result = core.register_section_stack(coords_list, [0.0] * (len(coords_list) - 1))
     # Gauge-anchored at section 0; far-section pose should match GT.
     assert result.poses[-1]["Angle"] == pytest.approx(gt[-1]["Angle"], abs=0.2)
     assert result.poses[-1]["Tx"] == pytest.approx(gt[-1]["Tx"], abs=1.0)
@@ -79,8 +81,7 @@ def _rotated_two_section(angle_deg=90.0, m=16, seed=0):
     rng = np.random.default_rng(seed)
     glob = rng.uniform(-40, 40, size=(m, 2))
     c = glob.mean(0)
-    a = np.deg2rad(angle_deg)
-    R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    R = rotation_matrix(angle_deg)
     rot = (glob - c) @ R.T + c  # section-1 local = section-0 rotated about centroid
 
     rows0, rows1 = [], []
@@ -100,16 +101,8 @@ def test_coarse_angle_seed_recovers_large_rotation():
     assert res.poses[1]["Angle"] == pytest.approx(-90.0, abs=2.0)
 
 
-def test_without_coarse_angle_large_rotation_is_unreliable():
-    # Documents the failure mode: with no image hint the MT-only pipeline cannot
-    # reliably recover a 90° rotation (it is rotationally ambiguous from points).
-    coords = _rotated_two_section(angle_deg=90.0)
-    res = core.register_section_stack(coords)  # no coarse_angles
-    assert res.poses[1]["Angle"] != pytest.approx(-90.0, abs=2.0)
-
-
 def test_single_section_is_trivial():
-    result = core.register_section_stack([np.zeros((4, 4))])
+    result = core.register_section_stack([np.zeros((4, 4))], [])
     assert len(result.poses) == 1
     assert result.accepted
 
@@ -118,10 +111,27 @@ def test_single_section_is_trivial():
 def test_runs_on_real_sections(section_graphs):
     """Zero-manual-input run over the real sec09-13 graphs (smoke + structure)."""
     coords_list = list(section_graphs.values())
-    result = core.register_section_stack(coords_list)
+    result = core.register_section_stack(coords_list, [0.0] * (len(coords_list) - 1))
     assert len(result.poses) == len(coords_list)
     assert result.poses[0] == IDENTITY
     # Every interface produces a QC record (accepted or flagged with reasons).
     assert len(result.interfaces) == len(coords_list) - 1
     for iface in result.interfaces:
         assert iface.qc.accepted or len(iface.qc.reasons) > 0
+
+
+def test_rotation_seed_aligns_section_frames_offset_beyond_the_distance_gate():
+    # Monopoles: the sections' own frames are offset by 1.5-4.9 µm, more than the matcher's
+    # distance gate (at most 2,500 Å). Seeded in place, no end finds its partner; the seed
+    # with the face centroids aligned does.
+    rng = np.random.default_rng(3)
+    glob = rng.uniform(0.0, 9000.0, size=(150, 2))  # end spacing about 700 Å, as on real faces
+    offset = np.array([4200.0, -2600.0])
+    rows0, rows1 = [], []
+    for i, g in enumerate(glob):
+        rows0 += [[i, g[0], g[1], z] for z in np.linspace(1500.0, 3000.0, 6)]
+        rows1 += [[i, g[0] - offset[0], g[1] - offset[1], z] for z in np.linspace(0.0, 1500.0, 6)]
+    result = core.register_section_stack([np.array(rows0), np.array(rows1)], [0.0])
+    rel = compose_poses(invert_pose(result.poses[0]), result.poses[1])
+    assert result.interfaces[0].qc.match_fraction > 0.9
+    assert (rel["Tx"], rel["Ty"]) == pytest.approx(tuple(offset), abs=50.0)

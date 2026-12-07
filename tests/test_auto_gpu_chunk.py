@@ -13,9 +13,6 @@ GPU available with a memory-query API (CUDA), GPU available without one
 identifier as a plain string and monkeypatching the memory query.
 """
 
-import importlib
-import pytest
-
 from pandorica.stitch import accel
 
 
@@ -63,7 +60,7 @@ def test_query_failure_returns_fallback(monkeypatch):
 # --------------------------------------------------------------------------- #
 def test_chunk_sized_from_free_memory(monkeypatch):
     """24 GB free with 50% safety on a 4k×4k canvas → expect a meaningful chunk."""
-    free = 24 * 1024 ** 3  # 24 GB
+    free = 24 * 1024**3  # 24 GB
     monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: free)
 
     out_hw = (4000, 4000)
@@ -79,7 +76,7 @@ def test_chunk_sized_from_free_memory(monkeypatch):
 
 def test_chunk_shrinks_as_canvas_grows(monkeypatch):
     """A bigger canvas eats more per-slice memory → smaller chunk for same VRAM."""
-    free = 16 * 1024 ** 3
+    free = 16 * 1024**3
     monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: free)
     small = accel.auto_gpu_chunk("cuda", (2000, 2000), (4096, 4096), max_chunk=256)
     big = accel.auto_gpu_chunk("cuda", (8000, 8000), (4096, 4096), max_chunk=256)
@@ -90,9 +87,9 @@ def test_chunk_grows_with_more_free_memory(monkeypatch):
     """Same canvas, more VRAM → larger chunk (until max_chunk caps it)."""
     out_hw = (4000, 4000)
     in_hw = (4096, 4096)
-    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 8 * 1024 ** 3)
+    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 8 * 1024**3)
     small = accel.auto_gpu_chunk("cuda", out_hw, in_hw, max_chunk=256)
-    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 80 * 1024 ** 3)
+    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 80 * 1024**3)
     big = accel.auto_gpu_chunk("cuda", out_hw, in_hw, max_chunk=256)
     assert big > small
 
@@ -101,7 +98,7 @@ def test_chunk_grows_with_more_free_memory(monkeypatch):
 # Bounds
 # --------------------------------------------------------------------------- #
 def test_chunk_clamped_to_max_on_huge_memory(monkeypatch):
-    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 1024 * 1024 ** 3)  # 1 TB
+    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 1024 * 1024**3)  # 1 TB
     chunk = accel.auto_gpu_chunk("cuda", (1000, 1000), (1024, 1024), max_chunk=32)
     assert chunk == 32
 
@@ -114,7 +111,7 @@ def test_chunk_clamped_to_min_on_tiny_memory(monkeypatch):
 
 def test_safety_frac_is_honored(monkeypatch):
     """Smaller safety_frac → smaller chunk for the same free memory."""
-    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 20 * 1024 ** 3)
+    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 20 * 1024**3)
     out_hw = (4000, 4000)
     in_hw = (4096, 4096)
     conservative = accel.auto_gpu_chunk("cuda", out_hw, in_hw, safety_frac=0.2, max_chunk=256)
@@ -124,7 +121,7 @@ def test_safety_frac_is_honored(monkeypatch):
 
 def test_safety_frac_clamped_to_safe_range(monkeypatch):
     """safety_frac outside (0.05, 0.95) is clamped to the bounds."""
-    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 16 * 1024 ** 3)
+    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: 16 * 1024**3)
     out_hw, in_hw = (4000, 4000), (4096, 4096)
     high = accel.auto_gpu_chunk("cuda", out_hw, in_hw, safety_frac=10.0, max_chunk=256)
     capped = accel.auto_gpu_chunk("cuda", out_hw, in_hw, safety_frac=0.95, max_chunk=256)

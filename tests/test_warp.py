@@ -28,15 +28,13 @@ def _grid_xy(n=12, lo=-8.0, hi=8.0):
 # --------------------------------------------------------------------------- #
 def test_recovers_benign_smooth_field():
     src = _grid_xy()
-    d = syn.smooth_rbf(
-        centers=np.array([[0.0, 0.0]]), amps=np.array([[0.6, -0.4]]), sigma=5.0
-    )
+    d = syn.smooth_rbf(centers=np.array([[0.0, 0.0]]), amps=np.array([[0.6, -0.4]]), sigma=5.0)
     dst = d.apply_xy(src)
     w = warp.fit_guarded_warp(src, dst)
     assert w.accepted
     assert w.certificate.passed
     # At smoothing 0 the TPS interpolates the correspondences exactly.
-    recovered = w.apply_xy(src)
+    recovered = src + w.displacement(src)
     rms = np.sqrt(((recovered - dst) ** 2).sum(1).mean())
     assert rms < 1e-6
 
@@ -77,7 +75,8 @@ def test_too_few_points_is_identity():
 # Tangent-continuity term (Part 2: minimise stairs)
 # --------------------------------------------------------------------------- #
 def _warped_tan(w, p, t, eps=1e-2):
-    d = w.apply_xy((p + eps * t)[None])[0] - w.apply_xy((p - eps * t)[None])[0]
+    a, b = (p + eps * t)[None], (p - eps * t)[None]
+    d = (a + w.displacement(a))[0] - (b + w.displacement(b))[0]
     return d / np.linalg.norm(d)
 
 
@@ -91,13 +90,14 @@ def test_tangent_term_reduces_kink_and_stays_diffeomorphism():
     mov_tan = np.tile([np.sin(a), np.cos(a)], (len(src), 1))
     ref_tan = np.tile([0.0, 1.0], (len(src), 1))
     w0 = warp.fit_guarded_warp(src, dst)
-    w1 = warp.fit_guarded_warp(src, dst, src_tan=mov_tan, dst_tan=ref_tan,
-                               tangent_weight=0.8, tangent_step=0.2)
+    w1 = warp.fit_guarded_warp(
+        src, dst, src_tan=mov_tan, dst_tan=ref_tan, tangent_weight=0.8, tangent_step=0.2
+    )
     p = np.array([0.0, 0.0])
     ang0 = np.degrees(np.arccos(abs(_warped_tan(w0, p, mov_tan[0]) @ ref_tan[0])))
     ang1 = np.degrees(np.arccos(abs(_warped_tan(w1, p, mov_tan[0]) @ ref_tan[0])))
-    assert ang0 > 25.0           # no term: the ~30° kink is intact
-    assert ang1 < ang0 - 3.0     # term: the kink is reduced
+    assert ang0 > 25.0  # no term: the ~30° kink is intact
+    assert ang1 < ang0 - 3.0  # term: the kink is reduced
     assert w1.accepted and w1.certificate.passed
 
 
@@ -108,9 +108,9 @@ def test_tangent_term_skips_unreliable_vertical_tangents():
     src = _grid_xy(n=7, lo=-6.0, hi=6.0)
     dst = src.copy()
     a = np.deg2rad(30.0)
-    mov = np.tile([np.sin(a), np.cos(a)], (len(src), 1))   # reliable (|xy| = 1)
+    mov = np.tile([np.sin(a), np.cos(a)], (len(src), 1))  # reliable (|xy| = 1)
     ref = np.tile([0.0, 1.0], (len(src), 1))
-    vert = np.tile([0.1, 0.1], (len(src), 1))              # |xy| ≈ 0.14 < min_xy 0.2
+    vert = np.tile([0.1, 0.1], (len(src), 1))  # |xy| ≈ 0.14 < min_xy 0.2
 
     def kink(w):
         wt = _warped_tan(w, np.array([0.0, 0.0]), mov[0])
@@ -118,7 +118,7 @@ def test_tangent_term_skips_unreliable_vertical_tangents():
 
     w_vert = warp.fit_guarded_warp(src, dst, src_tan=vert, dst_tan=vert, tangent_weight=0.8)
     w_shallow = warp.fit_guarded_warp(src, dst, src_tan=mov, dst_tan=ref, tangent_weight=0.8)
-    assert kink(w_vert) > 27.0                  # vertical gated out -> ~30° kink intact
+    assert kink(w_vert) > 27.0  # vertical gated out -> ~30° kink intact
     assert kink(w_shallow) < kink(w_vert) - 3.0  # shallow augmented -> kink reduced
 
 
