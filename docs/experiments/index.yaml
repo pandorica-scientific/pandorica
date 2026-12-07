@@ -44,3 +44,11 @@ experiments:
     refs: ["docs/experiments/EXP-005-hand-recorded-poses-checked.md", "CHANGELOG.md [1.8.0]"]
     output: "MaleMeiosis and Monopoles hand poses within 160-640 A of the reference; all four FemalePN hand poses off by 900-3,200 A. Image coarse pose wrong on 3 of 18 interfaces; FemalePN sec12->sec13 not recovered (27 joins, 41 from the hand pose, 19 shared). The scorer reads hand poses about the wrong centre (up to 1,343 A)."
     source: local-scratch
+  - id: EXP-006
+    date: "2026-12-07"
+    intent: "1.8.0 against 1.7.0 on the ground truth: curated joins (both paths) and the hand-recorded poses of MaleMeiosis and Monopoles"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-006-release-1.8.0-against-1.7.0.md", "CHANGELOG.md [1.8.0]"]
+    output: "Curated joins unchanged (image F1 0.937; graph-only 0.936 -> 0.935, one join to a deleted piece). Image path: same poses and joins on MaleMeiosis and Monopoles, FemalePN sec12->sec13 19 -> 37 of 41 reference joins. Graph-only median pose error: Monopoles 3,226 -> 630 A, MaleMeiosis 1,051 -> 514 A."
+    source: local-scratch

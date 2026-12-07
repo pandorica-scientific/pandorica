@@ -104,14 +104,16 @@ written before 1.8.0.
     or with fewer interfaces than the truth, is refused.
 * **📝 Docs**: the READMEs, `HOW_IT_WORKS.md` and the stitch map describe only what the code does;
   experiment EXP-004 records the shape-context measurement, EXP-005 the check of the hand-recorded
-  poses.
-* **⚠️ Known issues** (neither is new in 1.8.0):
+  poses, EXP-006 the comparison of 1.8.0 with 1.7.0 on the ground truth.
+* **⚠️ Known issues** (none is new in 1.8.0):
   * All four hand-recorded poses of FemalePN are off, by 900–3,200 Å, so the 1.7.0 entry
     (sec11→sec12 is 1,861 Å from its hand-recorded pose) is not a stitch error. Those of
     MaleMeiosis and Monopoles are right to within 160–640 Å.
   * On the graph-only path the warp is often rejected as too twisty and the coarse alignment is
     kept (8 of 10 Monopoles interfaces, 2 of 4 curated). It is fitted on the search matcher's pairs;
     refitted on the decided joins it passes on 8 of 10 Monopoles interfaces. Joins are not affected.
+  * The graph-only path is weak on a sparse stack: FemalePN (50–115 ends per face) gets 7–33 joins
+    per interface, 14–46% matched, as in 1.7.0.
 
 </details>
 
