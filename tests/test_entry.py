@@ -5,11 +5,14 @@
 # See LICENSE for details.
 
 """Tests for the public stitch entry points: the registration core
-(``core.register_section_stack``) and the full pipeline (``stitcher.stitch_sections``).
+(``core.register_section_stack``), the full pipeline (``stitcher.stitch_sections``) and the
+folder-to-files run (``cli.run_stitch``).
 """
 
 import numpy as np
+import pytest
 
+from pandorica.stitch.cli import run_stitch
 from pandorica.stitch.pipeline.core import register_section_stack
 from pandorica.stitch.pipeline.stitcher import stitch_sections
 from pandorica.stitch.transform.solver import rotation_matrix
@@ -77,3 +80,17 @@ def test_matcher_param_threads_through():
         coords, flat, max_dist_rho=1e-6, min_dist_A=0.0, max_dist_A=0.0
     )
     assert ok.accepted and not starved.accepted
+
+
+@pytest.mark.parametrize("exists, message", [(False, "does not exist"), (True, "empty")])
+def test_run_stitch_leaves_nothing_behind_when_the_input_folder_has_no_sections(
+    tmp_path, exists, message
+):
+    # A mistyped or empty input folder must fail before any output folder is made. Making
+    # <input>/stitched_output first created the mistyped folder and then called it empty.
+    folder = tmp_path / "sections"
+    if exists:
+        folder.mkdir()
+    with pytest.raises(FileNotFoundError, match=message):
+        run_stitch(str(folder), use_gpu=False, log=lambda line: None)
+    assert [p.name for p in tmp_path.rglob("*")] == (["sections"] if exists else [])

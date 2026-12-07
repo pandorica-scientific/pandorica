@@ -1027,7 +1027,9 @@ def _build_sg_header_text(
     _append_units_block(out, "Vertex", list(v_int.keys()) + list(v_flt.keys()))
     _append_units_block(out, "Edge", list(e_int.keys()) + list(e_flt.keys()))
     out.append("    SpatialGraphUnitsPoint {")
-    for nm in {"thickness", *p_int.keys(), *p_flt.keys()}:
+    # dict.fromkeys, not a set: a set's order changes between Python processes, so two
+    # identical stitches would write headers in different orders.
+    for nm in dict.fromkeys(["thickness", *p_int.keys(), *p_flt.keys()]):
         out.append(f"        {nm} {{")
         out.append("            Unit -1,")
         out.append("            Dimension -1")

@@ -7,7 +7,10 @@
 """Amira file pairing (:func:`pandorica.io.amira.sort_tomogram_files`) and graph reading."""
 
 import os
+import subprocess
+import sys
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -102,3 +105,30 @@ def test_binary_blocks_read_past_byte_and_double_fields(tmp_path):
     assert np.allclose(blocks[2], values)
     assert blocks[3].ravel().tolist() == [7, 65535, 3]
     assert blocks[4].tolist() == matches.tolist()
+
+
+def test_written_graph_does_not_depend_on_the_hash_seed(tmp_path):
+    # Python orders a set differently in each process. The header must not follow that order,
+    # or two identical stitches write files with different checksums.
+    script = (
+        "import sys\n"
+        "import numpy as np\n"
+        "from pandorica.io import amira\n"
+        "two = np.array([0, 1])\n"
+        "amira.write_spatial_graph(\n"
+        "    sys.argv[1], np.array([[0, 0.0, 0.0, 0.0], [0, 1.0, 0.0, 1.0]]),\n"
+        "    point_int_fields={'SectionIdx': two, 'AtJoint': two},\n"
+        "    point_float_fields={'JointAngleDeg': 1.0 * two, 'JointOverallDeg': 2.0 * two},\n"
+        ")\n"
+    )
+    written = []
+    for seed in ("1", "2", "3"):
+        path = tmp_path / f"seed{seed}.am"
+        subprocess.run(
+            [sys.executable, "-c", script, str(path)],
+            check=True,
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+        )
+        written.append(path.read_bytes())
+    assert written[0] == written[1] == written[2]

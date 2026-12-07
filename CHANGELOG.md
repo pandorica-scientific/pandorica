@@ -10,6 +10,24 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.8.1 (2026-12-07)</b></summary>
+
+📊 Stitching results are the same as in 1.8.0. Two stitches of the same data now write
+byte-identical files (checked on MaleMeiosis).
+
+* **💾 Amira I/O:**
+  * *🐛 Bugfixes*: a written spatial graph lists its point fields in a fixed order in the header.
+    The order came from a Python set, which changes between runs, so two identical stitches wrote
+    files with different checksums (the data was the same).
+* **🧵 Stitcher:**
+  * *🐛 Bugfixes*: a mistyped or empty input folder stops the run before anything is written.
+    `run_stitch` made `<input>/stitched_output` first, so a mistyped folder was created and then
+    reported as empty. This also fixes `pandorica stitch` and tardis_em's `tardis_stitch`.
+    `load_dataset` now says a missing folder does not exist, not "No such file or directory".
+
+</details>
+
+<details>
     <summary><b>1.8.0 (2026-12-07)</b></summary>
 
 📊 Curated joins, now measured with `pandorica score`: image-coarse path F1 0.937 (recall 0.976,

@@ -203,6 +203,8 @@ def load_dataset(folder: str) -> Dataset:
     """
     from pandorica.io.amira import read_segmented_points
 
+    if not isdir(folder):
+        _raise_no_sections(folder)  # says the folder does not exist
     image_paths, coord_paths = sort_tomogram_files(folder)
     if not image_paths and not coord_paths:
         _raise_no_sections(folder)

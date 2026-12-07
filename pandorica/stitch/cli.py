@@ -206,7 +206,6 @@ def run_stitch(
 
     t0 = time.perf_counter()
     out = output_dir or join(input_dir, "stitched_output")
-    makedirs(out, exist_ok=True)
     if workers is None:
         workers = max(1, (_os.cpu_count() or 4) - 2)
     device = "cpu" if use_gpu is False else accel.pick_device(True)
@@ -283,6 +282,9 @@ def run_stitch(
     # --- load -------------------------------------------------------------- #
     t = time.perf_counter()
     ds = load_dataset(input_dir)
+    # Only now, once the input has sections: a mistyped path must not be created as
+    # <input>/stitched_output and then reported as an empty folder.
+    makedirs(out, exist_ok=True)
     coords = ds.coords_list()
     has_vol = all(s.has_volume() for s in ds.sections)
     n_graph = sum(1 for c in coords if len(c) > 0)
