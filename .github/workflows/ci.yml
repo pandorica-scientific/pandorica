@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # the oldest Python pandorica allows, 3.12, and the development Python in .python-version
+        # the oldest Python pandorica allows (3.11), 3.12, and the development Python in .python-version (3.14)
         python: ["3.11", "3.12", "3.14"]
     env:
       UV_PYTHON: ${{ matrix.python }}
