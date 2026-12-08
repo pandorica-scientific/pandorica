@@ -25,14 +25,11 @@ credit the Bepler group's origin of the stitching work.
   volume export. Falls back to an MT-only pose solve when volumes are absent.
   Plain-language tour: [`HOW_IT_WORKS.md`](pandorica/stitch/HOW_IT_WORKS.md).
   Dense reference: [`pandorica/stitch/README.md`](pandorica/stitch/README.md).
-- **`pandorica.napari`** — napari plugin: visually validate the stitcher on
-  real datasets and record coarse-alignment ground truth by hand.
 
 ## Install
 
 ```bash
 pip install pandorica                # core stitcher + CLI
-pip install "pandorica[napari]"      # add the napari validator widgets
 ```
 
 ## Use
@@ -66,7 +63,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.8.1},
+  version = {1.9.0},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

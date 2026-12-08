@@ -29,11 +29,11 @@ truth JSON or an Amira Serial Section Aligner ``SerialSectionStack`` file::
   curator). A join touching one is reported separately; it still counts as not correct.
 * ``unsure`` (optional) — joins the curator could not decide. A predicted join on this list
   is counted on its own and left out of the score; these are not truth joins.
-* ``poses`` (optional) — hand-recorded relative poses, as the napari Coarse GT Recorder
-  writes them to ``coarse_gt.json``: section ``k + 1`` is rotated by
-  ``R(angle) · diag(sx, sy)`` about ``(cx, cy)``, then shifted by ``(tx, ty)``. The recorder
-  rotates about the centroid of the moving face ends and stores that point, because which
-  ends count as face ends has changed between versions.
+* ``poses`` (optional) — hand-recorded relative poses, as in ``coarse_gt.json`` (written by
+  the Coarse GT Recorder of the napari plugin, which pandorica shipped up to 1.8.1): section
+  ``k + 1`` is rotated by ``R(angle) · diag(sx, sy)`` about ``(cx, cy)``, then shifted by
+  ``(tx, ty)``. The recorder rotated about the centroid of the moving face ends and stored that
+  point, because which ends count as face ends has changed between versions.
 * ``sections`` (optional) — the section names the truth was curated on, in stack order. When
   given, a stitch record of other sections is refused instead of scored interface by
   interface against the wrong ones.

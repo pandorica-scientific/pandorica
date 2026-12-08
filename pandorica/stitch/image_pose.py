@@ -449,7 +449,8 @@ def image_only_poses(
     (it already beat its 180° flip on weighted support); only the translation is dropped
     to zero. Contour stays a cross-check (the review flag), not a rotation override.
 
-    :param load_downscale: volume decimation for pose estimation (2 sections held).
+    :param load_downscale: volume decimation for pose estimation (only the two faces of
+        each interface are read).
     :param metric: image similarity for the block-match that scores both the rotation
         sweep and the committed translation.
     :param match_search: block-match search radius (px) for the translation; ``None``
@@ -480,19 +481,22 @@ def image_only_poses(
     ns = max(1, n_slices // max(load_downscale, 1))
     flagged: List[str] = []
 
-    prev = dataset.sections[0].load_volume(downscale=load_downscale)
+    prev = dataset.sections[0].open_volume(downscale=load_downscale)
     for k in range(n - 1):
         s_next = dataset.sections[k + 1]
-        cur = s_next.load_volume(downscale=load_downscale)
+        cur = s_next.open_volume(downscale=load_downscale)
         pxf = s_next.pixel_size  # Å per face pixel at load_downscale
         label = dataset.interface_label(k)
 
         # MIP faces drive the translation block-match; mean faces drive the geometry
         # rotation (segmentation needs the smooth membrane, which a MIP's speckle breaks).
-        fixed = np.asarray(geo.zmax_face(prev, "top", ns, invert_z), np.float32)
-        moving = np.asarray(geo.zmax_face(cur, "bottom", ns, invert_z), np.float32)
-        fixed_mean = geo.face_slab(prev, "top", ns, invert_z).mean(axis=0).astype(np.float32)
-        moving_mean = geo.face_slab(cur, "bottom", ns, invert_z).mean(axis=0).astype(np.float32)
+        # Each face is read once (geo.zmax_face is the max of the same slab).
+        fixed_slab = geo.face_slab(prev, "top", ns, invert_z)
+        moving_slab = geo.face_slab(cur, "bottom", ns, invert_z)
+        fixed = np.asarray(fixed_slab.max(axis=0), np.float32)
+        moving = np.asarray(moving_slab.max(axis=0), np.float32)
+        fixed_mean = fixed_slab.mean(axis=0).astype(np.float32)
+        moving_mean = moving_slab.mean(axis=0).astype(np.float32)
         center = np.array([moving.shape[1] / 2.0, moving.shape[0] / 2.0])  # (x, y) px
 
         hf, wf = fixed.shape

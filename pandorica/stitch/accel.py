@@ -25,13 +25,6 @@ import numpy as np
 from pandorica.stitch.transform.solver import Pose, linear_part
 
 
-def gpu_available() -> bool:
-    """True if a non-CPU torch device (CUDA or MPS) is usable."""
-    import torch
-
-    return bool(torch.cuda.is_available() or torch.backends.mps.is_available())
-
-
 def pick_device(prefer_gpu: bool = True) -> str:
     """Choose a torch device string: 'cuda' > 'mps' > 'cpu'."""
     if not prefer_gpu:

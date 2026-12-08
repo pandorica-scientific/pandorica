@@ -83,14 +83,14 @@ def _dedupe(src: np.ndarray, dst: np.ndarray, tol: float = 1.0):
 
 
 def _faces(dataset: Dataset, n_slices: int, proj_downscale: int, invert_z: bool):
-    """Per-section (top_proj, bottom_proj, px_face); loads each volume once."""
+    """Per-section (top_proj, bottom_proj, px_face); reads only each volume's face slices."""
     out = []
     ns = max(1, n_slices // max(proj_downscale, 1))
     for s in dataset.sections:
         if not s.has_volume():
             out.append((None, None, 1.0))
             continue
-        vol = s.load_volume(downscale=proj_downscale)
+        vol = s.open_volume(downscale=proj_downscale)
         top = np.asarray(geo.zmax_face(vol, "top", ns, invert_z), np.float32)
         bot = np.asarray(geo.zmax_face(vol, "bottom", ns, invert_z), np.float32)
         out.append((top, bot, s.pixel_size))

@@ -289,6 +289,7 @@ def _warp_volume_zblend(
     grid: _CanvasGrid,
     slice_inverse,
     dtype=np.uint8,
+    out=None,
 ):
     """
     Warp a ``[Z, Y, X]`` volume slice by slice with the exact inverse of the export warp.
@@ -304,10 +305,16 @@ def _warp_volume_zblend(
     :param out_pts: ``[M, 2]`` output-grid ``(x, y)`` points (M = Hc*Wc).
     :param grid: the canvas node grid the fields live on.
     :param slice_inverse: callable ``k -> [n_y, n_x, 2]`` node field or ``None``.
+    :param out: optional writable binary file (anything with ``.write``): each warped
+        slice's bytes are written in order and only one slice is held in memory; the
+        file is returned. ``None`` returns the warped ``[Z, Hc, Wc]`` array. Unlike
+        :func:`pandorica.stitch.accel.warp_volume_torch`, an array is not accepted.
     """
     z = volume.shape[0]
     hc, wc = grid.out_hw
-    out = np.empty((z, hc, wc), dtype=dtype)
+    stream = out is not None
+    if not stream:
+        out = np.empty((z, hc, wc), dtype=dtype)
     coords = last = None
     for k in range(z):
         e = slice_inverse(k)
@@ -316,11 +323,15 @@ def _warp_volume_zblend(
             src = apply_pose(inv_pose, pts)  # input (x, y)
             coords = np.vstack([src[:, 1], src[:, 0]])  # map_coordinates wants (row, col)
             last = e
-        out[k] = (
+        sl = (
             map_coordinates(volume[k], coords, order=1, mode="constant", cval=0.0)
             .reshape(hc, wc)
             .astype(dtype)
         )
+        if stream:
+            out.write(np.ascontiguousarray(sl).tobytes())
+        else:
+            out[k] = sl
     return out
 
 
@@ -417,15 +428,19 @@ def export_stitched(
     written: Dict[str, str] = {}
 
     # -- pixel size + nominal frame from the first section that has a volume ---
+    # Opening a section reads only its header. When a volume is written, every section
+    # is opened here, so a bad file fails before any section is warped.
     px = 1.0
     h = w = None
     for s in dataset.sections:
-        if s.has_volume():
-            v0 = s.load_volume(downscale=downscale)
+        if not s.has_volume():
+            continue
+        v0 = s.open_volume(downscale=downscale)
+        if h is None:
             px = s.pixel_size
             h, w = v0.shape[1], v0.shape[2]
-            s.drop_volume()
-            break
+            if not write_volume:
+                break
     poses_px = [pose_to_pixel(p, px) for p in poses]
 
     n_iface = (len(warps) if warps is not None else 0) or (
@@ -512,7 +527,9 @@ def export_stitched(
             if not s.has_volume():
                 log.append(f"  [{i}] {s.name}: no volume — skipped")
                 continue
-            vol = s.load_volume(downscale=downscale)
+            # Read slab by slab: the warp asks for one slice (CPU) or one chunk (GPU) at a
+            # time, so the whole input volume is never in memory.
+            vol = s.open_volume(downscale=downscale)
             z_thickness[i] = vol.shape[0]
             z_origin[i] = float(s.origin[2])
             on_slices[i] = True
@@ -554,8 +571,7 @@ def export_stitched(
                         out=fout,
                     )
                 else:
-                    warped = _warp_volume_zblend(vol, inv_i, out_pts, grid, inverse)
-                    fout.write(np.ascontiguousarray(warped).tobytes())
+                    _warp_volume_zblend(vol, inv_i, out_pts, grid, inverse, out=fout)
                 if not inverse.converged:
                     log.append(
                         f"  [{i}] {s.name}: WARNING the warp inverse did not converge "
@@ -722,7 +738,7 @@ def export_stitched(
             n_filaments = int(np.unique(merged_arr[:, 0]).size)
 
             # Diagnostic labels — let the user colour chains by their score
-            # in napari and tell us whether the metric correlates with what
+            # in a viewer and tell us whether the metric correlates with what
             # they think is right or wrong.
             labels = compute_chain_labels(merged_arr, sec_arr)
             write_fields = {

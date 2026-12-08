@@ -10,12 +10,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pandorica"
-description = "Analytical tools for electron microscopy: serial-section tomogram stitching and a napari validator."
+description = "Analytical tools for electron microscopy: serial-section tomogram stitching."
 readme = "README.md"
 requires-python = ">=3.11.5"
 license = { file = "LICENSE" }
 authors = [{ name = "Robert Kiewisz", email = "robert.kiewisz@gmail.com" }]
-keywords = ["cryo-em", "tomography", "stitching", "microtubules", "napari"]
+keywords = ["cryo-em", "tomography", "stitching", "microtubules"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
@@ -35,15 +35,12 @@ dependencies = [
     # Numerics and image processing
     "numpy>=2.0.0",
     "scipy>=1.10.0",
-    "opencv-python>=5.0.0.93",
+    "opencv-python-headless>=5.0.0.93",
     # CLI
     "click>=8.5.0",
     "rich>=13.0",
     "docstring_parser>=0.15",
 ]
-
-[project.optional-dependencies]
-napari = ["napari>=0.7.0", "qtpy"]
 
 [project.scripts]
 pandorica = "pandorica.cli:main"
@@ -52,9 +49,6 @@ pandorica = "pandorica.cli:main"
 Homepage = "https://github.com/pandorica-scientific/pandorica"
 Repository = "https://github.com/pandorica-scientific/pandorica"
 Changelog = "https://github.com/pandorica-scientific/pandorica/blob/main/CHANGELOG.md"
-
-[project.entry-points."napari.manifest"]
-pandorica = "pandorica.napari:napari.yaml"
 
 [dependency-groups]
 dev = [
@@ -80,18 +74,12 @@ dev = [
     "sphinxcontrib-mermaid",
     "sphinx_rtd_dark_mode",
 ]
-napari = [
-    "napari[all]>=0.7.0",
-]
 
 [tool.setuptools.dynamic]
 version = { attr = "pandorica._version.version" }
 
 [tool.setuptools.packages.find]
 include = ["pandorica*"]
-
-[tool.setuptools.package-data]
-"pandorica.napari" = ["napari.yaml"]
 
 [tool.isort]
 profile = "black"

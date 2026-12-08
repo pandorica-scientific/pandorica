@@ -17,7 +17,7 @@ anisotropic (knife-compression) stretch — and that one pose is applied to both
 volume and the microtubules; the **microtubules** then drive only the *fine residual
 warp* on top of it. With only graphs (no volumes) it falls back to an **MT-pose
 solve** (coarse MT-endpoint rotation search → relative rigid fits → global pose
-solve). It is self-contained (no napari / Qt) and runs headless on a workstation, a
+solve). It is self-contained (no GUI) and runs headless on a workstation, a
 Mac (MPS), or a CUDA box.
 
 ```python
@@ -234,10 +234,6 @@ recall, precision, F1, the wrong joins by kind (wrong partner, unmatched end, ou
 curation, no evidence), and with `--data` the pose error against `coarse_gt.json` (each pose is
 read about the rotation centre it was recorded with, stored as `cx`, `cy`).
 
-**Inspecting a run.** `run_stitch(..., save_inspect=True)` (CLI `--save-inspect`) writes
-`stitch_inspect.npz` — per-interface MT match lines, the warp field, `|curl|`, and QC —
-which the napari **Warp / Match Inspector** overlays without re-running the stitch.
-
 ## Module map
 
 ```
@@ -245,7 +241,6 @@ cli              headless run_stitch orchestration + reporting
 dataset          dataset discovery / loading (Dataset, load_dataset)
 stitch           result accessors + stitched-output export
 chain            cross-section MT chaining for the merged network
-inspect          per-interface match + warp bundle for the napari inspector (--save-inspect)
 score            score a stitch record against a curated ground truth (pandorica score)
 image_pose       image-coarse poses (primary with volumes; sole pose source with no MTs)
 contour_rotation image-only rotation cross-check (nuclear contour + organelle constellation)
@@ -331,7 +326,7 @@ tomograms. Shares the "register then refine" structure; does not address the
 rotational sign degeneracies that motivate `pandorica.stitch`'s ABSTAIN
 machinery, since those don't arise in mSEM imaging the same way.
 
-### napari-EM precedent — Okapi-EM
+### Slice alignment in napari — Okapi-EM
 
 Perdigão, Ho, Cheng, Yee, Glen, Wu, Grange, Dumoux, Basham & Darrow,
 *"Okapi-EM: A napari plugin for processing and analyzing cryogenic serial
@@ -341,7 +336,7 @@ focused ion beam/scanning electron microscopy images,"* *Biological Imaging*
 [`rosalindfranklininstitute/okapi-em`](https://github.com/rosalindfranklininstitute/okapi-em).
 License: Apache-2.0.
 
-Closest napari-EM precedent for `pandorica.napari`. Handles cryo-FIB/SEM
+A napari plugin for a neighbouring problem. Handles cryo-FIB/SEM
 slice-to-slice alignment via SIFT plus charging-artefact filters specific to
 FIB-SEM. The alignment problem (consecutive ablated FIB-SEM slices, microns
 thick) is upstream of serial-section tomogram stitching — slice spacing,
@@ -366,24 +361,32 @@ deformation modes, and biological priors all differ.
 - [ ] **Resolve flagged interfaces beyond ABSTAIN** — add a stronger sign
   authority and/or an operator-assisted path so a genuinely ambiguous large
   rotation is corrected, not just flagged.
-- [ ] **Large-rotation canvas efficiency** — a genuine large inter-section
-  rotation (e.g. ~90°, when tomograms are mounted/imaged rotated) is *correct*,
-  but it produces a large, partly-empty output canvas. This is **not** an error to
-  guard against — large rotations are often real. The streaming export already
-  keeps RAM bounded; the remaining cost (disk + warp time over empty regions)
-  could be cut by allocating/writing only the occupied canvas tiles instead of the
-  full bounding box.
+- [ ] **Large-rotation canvas efficiency** — a genuine large inter-section rotation (e.g.
+  ~90°, when tomograms are mounted/imaged rotated) is *correct*, but it produces a large,
+  partly-empty output canvas. The warp-time half was tried and dropped (EXP-007): warping each
+  section only over the canvas window it can reach gave a byte-identical volume but saved no
+  time (export −4% to +1% on the GPU, −3% on the CPU; the time goes to reading, field
+  evaluation and writing) and raised peak memory. The uncompressed `.am` that pandorica writes
+  stores every voxel; only a compressed encoding (e.g. AmiraMesh `HxZip`) or another output
+  format could save disk, and whether Amira and other readers accept that is untested.
 - [ ] **Loop-closure / multi-gap MT constraints** — the global pose solve
   currently decouples per interface (no shared landmarks across gaps); coupling
   MTs that span multiple sections would let the solve do more than priors.
+- [ ] **Whole-stack join decision** — tried and not shipped (EXP-008). Deciding all joins at
+  once, with a path term (two joins through one piece) and a neighbour term (two nearby joins at
+  one gap), lowered the curated F1 from 0.937 to 0.923–0.931, mostly by removing true joins. The
+  per-gap score already uses the local shift and the tip angles. The code is kept on branch
+  `item3/whole-stack-decision`. Pick it up once there are more curated stacks, starting with a
+  path term that can only add joins, through pieces too short to give their own direction.
 - [x] **Stream volume writing** — the warp output streams to raw temps via
   `f.write` and the `.am` is assembled with `to_am_streamed` (`copyfileobj`), so
-  the full stitched volume is never held in RAM (export peak ~3.5 GB at full res,
-  down from ~11 GB). The remaining peak is the input section volume (loaded whole)
-  + canvas grids — see "lazy input slabs" below.
-- [ ] **Lazy input slabs** — load each section volume in Z-slabs aligned to the
-  warp chunk instead of the whole multi-GB volume up front, removing the
-  input-volume term from peak memory.
+  the full stitched volume is never held in RAM. Since 1.9.0 the CPU warp also writes
+  slice by slice.
+- [x] **Lazy input slabs** — since 1.9.0 each section volume is read slab by slab
+  (`io.amira.LazyAmiraVolume`, `Section.open_volume`): the coarse pose and the image-fill read
+  only the face slices, and export reads one slice (CPU) or one chunk (GPU) at a time. Peak memory
+  at full resolution: FemalePN 6.95 → 2.39 GB, MaleMeiosis 2.18 → 1.12 GB, with byte-identical
+  output (EXP-007).
 - [x] **Image-only fallback rotation** — recover rotation from cell *geometry*
   instead of dense intensity (`contour_rotation.py`): the nuclear-envelope contour
   gives the magnitude (≈5–13° of the MT truth on FemalePN, where the old NCC search

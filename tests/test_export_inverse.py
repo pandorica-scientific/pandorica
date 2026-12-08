@@ -17,12 +17,21 @@ BoundingBox Z-origin (up to 8 slices on the metaphase stacks). Covered here:
 * the exact inverse on that grid, per slice;
 * end to end: the image of a microtubule sits under its graph point in the export,
   uniform and Z-blend;
-* the volume's BoundingBox origin read in Å, used for the graph's Z and in napari.
+* the volume's BoundingBox origin read in Å, used for the graph's Z.
 """
 
-import numpy as np
+import io as io_bytes
+import os
 
-from pandorica.io.amira import read_amira_volume, read_segmented_points
+import numpy as np
+import pytest
+
+from pandorica.io.amira import (
+    AmiraFormatError,
+    LazyAmiraVolume,
+    read_amira_volume,
+    read_segmented_points,
+)
 from pandorica.stitch import dataset as io
 from pandorica.stitch import stitch as st
 from pandorica.stitch.transform import warp
@@ -278,11 +287,212 @@ def test_volume_origin_is_read_in_angstrom(tmp_path):
     np.testing.assert_allclose(s.origin, [10.0, 0.0, 6.0])
 
 
-def test_napari_reader_places_volume_at_its_origin(tmp_path):
-    from pandorica.napari._reader import _read_volume_layer
+# --------------------------------------------------------------------------- #
+# export reads volumes slab by slab
+# --------------------------------------------------------------------------- #
+def _write_byte_am(path, vol):
+    """Binary byte lattice holding ``vol`` ([z, y, x] uint8) with 1 Å voxels."""
+    nz, ny, nx = vol.shape
+    head = "\n".join(
+        [
+            "# AmiraMesh BINARY-LITTLE-ENDIAN 2.1",
+            "",
+            f"define Lattice {nx} {ny} {nz}",
+            "",
+            "Parameters {",
+            "    Units {",
+            '        Coordinates "\xc5"',
+            "    }",
+            f"    BoundingBox 0 {nx - 1} 0 {ny - 1} 0 {nz - 1},",
+            '    CoordType "uniform"',
+            "}",
+            "",
+            "Lattice { byte Data } @1",
+            "",
+            "# Data section follows",
+            "@1",
+            "",
+        ]
+    )
+    with open(path, "wb") as f:
+        f.write(head.encode("latin-1"))
+        f.write(np.ascontiguousarray(vol, np.uint8).tobytes())
+        f.write(b"\n")
+    return str(path)
 
-    p = str(tmp_path / "a.am")
-    _write_tiny_am(p, (10.0, 0.0, 6.0))
-    _, kwargs, kind = _read_volume_layer(p)
-    assert kind == "image"
-    assert kwargs["translate"] == (6.0, 0.0, 10.0)  # napari order (z, y, x)
+
+def _file_stack(tmp_path):
+    """Two file-backed sections of 9 slices (96 x 96), one microtubule each."""
+    z, hw = 9, 96
+    rng = np.random.default_rng(4)
+    vols = [rng.integers(0, 255, (z, hw, hw), endpoint=True).astype(np.uint8) for _ in range(2)]
+    mts = [
+        np.array([[0, 10.0, 10.0, 0.0], [0, 10.0, 10.0, 8.0]]),
+        np.array([[0, 60.0, 60.0, float(k)] for k in range(z)]),
+    ]
+    secs = []
+    for i, (v, mt) in enumerate(zip(vols, mts)):
+        p = _write_byte_am(tmp_path / f"s{i}.am", v)
+        secs.append(io.Section(name=f"s{i}", index=i, image_path=p, coord_path=None, coords=mt))
+    return io.Dataset(folder=str(tmp_path), sections=secs)
+
+
+def _data_bytes(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    return raw[raw.index(b"\n@1\n") + 4 :]
+
+
+_POSES = [dict(IDENTITY), {**IDENTITY, "Tx": 7.0, "Ty": -3.0}]
+
+
+def test_export_does_not_load_whole_volumes(tmp_path, monkeypatch):
+    ds = _file_stack(tmp_path)
+    monkeypatch.setattr(
+        io.Section, "load_volume", lambda *a, **k: pytest.fail("whole volume loaded")
+    )
+    lin = _Field(lambda u: 0.05 * (u - 20.0))
+    written = st.export_stitched(ds, _POSES, str(tmp_path / "out"), write_volume=True, warps=[lin])
+    assert os.path.isfile(written["volume"])
+
+
+def test_export_volume_same_from_lazy_and_whole(tmp_path, monkeypatch):
+    lin = _Field(lambda u: 0.05 * (u - 20.0))
+    lazy = st.export_stitched(
+        _file_stack(tmp_path), _POSES, str(tmp_path / "lazy"), write_volume=True, warps=[lin]
+    )
+    monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
+    ds = _file_stack(tmp_path)
+    for s in ds.sections:
+        s.load_volume()
+    whole = st.export_stitched(ds, _POSES, str(tmp_path / "whole"), write_volume=True, warps=[lin])
+    assert _data_bytes(lazy["volume"]) == _data_bytes(whole["volume"])
+
+
+def test_cpu_warp_streamed_equals_returned():
+    z, hw = 5, 40
+    vol = np.random.default_rng(5).integers(0, 255, (z, hw, hw), endpoint=True).astype(np.uint8)
+    hc, wc = 48, 52
+    grid = st._CanvasGrid((hc, wc), 8)
+    pts = _canvas_pts(hc, wc)
+    b = 0.5 * grid.field(_Field(_wave))
+    inv = {**IDENTITY, "Tx": -3.0, "Ty": -2.0}
+    ref = st._warp_volume_zblend(vol, inv, pts, grid, st._SliceInverse(grid, b, -b, z))
+    buf = io_bytes.BytesIO()
+    got = st._warp_volume_zblend(vol, inv, pts, grid, st._SliceInverse(grid, b, -b, z), out=buf)
+    assert got is buf
+    assert buf.getvalue() == np.ascontiguousarray(ref).tobytes()
+
+
+def _truncate(path, nbytes=500):
+    with open(path, "r+b") as f:
+        f.truncate(os.path.getsize(path) - nbytes)
+
+
+def test_export_of_in_memory_sections_needs_no_patching(tmp_path, monkeypatch):
+    # Export used to drop section 0's volume after reading its frame size, so an
+    # in-memory section (no file to re-read) failed with FileNotFoundError: 'mem'.
+    z, hw, px = 5, 40, 1.0
+    rng = np.random.default_rng(6)
+    vols = [rng.integers(0, 255, (z, hw, hw), endpoint=True).astype(np.uint8) for _ in range(2)]
+    mts = [
+        np.array([[0, 10.0, 10.0, 0.0], [0, 10.0, 10.0, 4.0]]),
+        np.array([[0, 20.0, 20.0, float(k)] for k in range(z)]),
+    ]
+
+    def stack():
+        secs = [
+            _mem_section(f"s{i}", i, v.copy(), px, mt) for i, (v, mt) in enumerate(zip(vols, mts))
+        ]
+        return io.Dataset(folder=str(tmp_path), sections=secs)
+
+    got = st.export_stitched(stack(), _POSES, str(tmp_path / "plain"), write_volume=True)
+    monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
+    ref = st.export_stitched(stack(), _POSES, str(tmp_path / "kept"), write_volume=True)
+    assert _data_bytes(got["volume"]) == _data_bytes(ref["volume"])
+
+
+def test_export_checks_every_volume_before_warping(tmp_path, monkeypatch):
+    ds = _file_stack(tmp_path)
+    _truncate(ds.sections[1].image_path)
+    calls = []
+    orig = st._warp_volume_zblend
+
+    def counting(*a, **k):
+        calls.append(1)
+        return orig(*a, **k)
+
+    monkeypatch.setattr(st, "_warp_volume_zblend", counting)
+    with pytest.raises(AmiraFormatError):
+        st.export_stitched(ds, _POSES, str(tmp_path / "out"), write_volume=True)
+    assert calls == []
+
+
+def test_graph_only_export_ignores_a_bad_later_volume(tmp_path):
+    # The up-front check is for the volume: a graph-only export reads no volume data
+    # and must keep working when a later section's volume file is bad.
+    ds = _file_stack(tmp_path)
+    _truncate(ds.sections[1].image_path)
+    written = st.export_stitched(ds, _POSES, str(tmp_path / "out"), write_volume=False)
+    assert os.path.isfile(written["graph"])
+
+
+def test_export_same_from_lazy_and_whole_downscaled_mixed_frames(tmp_path, monkeypatch):
+    # Frames of different sizes and slice counts that 2 does not divide, at downscale 2.
+    rng = np.random.default_rng(8)
+    shapes = [(9, 75, 81), (7, 63, 97), (11, 80, 70)]
+    paths = [
+        _write_byte_am(
+            tmp_path / f"m{i}.am", rng.integers(0, 255, sh, endpoint=True).astype(np.uint8)
+        )
+        for i, sh in enumerate(shapes)
+    ]
+    mts = [
+        np.array([[0, 30.0, 30.0, 0.0], [0, 30.0 + i, 30.0, sh[0] - 1.0]])
+        for i, sh in enumerate(shapes)
+    ]
+    poses = [
+        dict(IDENTITY),
+        {**IDENTITY, "Tx": 7.0, "Ty": -3.0},
+        {**IDENTITY, "Tx": -4.0, "Ty": 5.0},
+    ]
+    lin = _Field(lambda u: 0.05 * (u - 20.0))
+
+    def stack():
+        secs = [
+            io.Section(name=f"m{i}", index=i, image_path=p, coord_path=None, coords=mt.copy())
+            for i, (p, mt) in enumerate(zip(paths, mts))
+        ]
+        return io.Dataset(folder=str(tmp_path), sections=secs)
+
+    kw = dict(downscale=2, write_volume=True, warps=[lin, lin])
+    lazy = st.export_stitched(stack(), poses, str(tmp_path / "lazy"), **kw)
+    monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
+    ds = stack()
+    for s in ds.sections:
+        s.load_volume(downscale=2)
+    whole = st.export_stitched(ds, poses, str(tmp_path / "whole"), **kw)
+    assert _data_bytes(lazy["volume"]) == _data_bytes(whole["volume"])
+    assert _data_bytes(lazy["graph"]) == _data_bytes(whole["graph"])
+
+
+def test_torch_warp_of_lazy_volume_equals_array(tmp_path):
+    pytest.importorskip("torch")
+    from pandorica.stitch import accel
+
+    vol = np.random.default_rng(9).integers(0, 255, (9, 80, 88), endpoint=True).astype(np.uint8)
+    lazy = LazyAmiraVolume(_write_byte_am(tmp_path / "v.am", vol), downscale=2)
+    arr = vol[::2, ::2, ::2]
+    hc, wc = 48, 52
+    grid = st._CanvasGrid((hc, wc), 8)
+    pts = _canvas_pts(hc, wc)
+    b = 0.5 * grid.field(_Field(_wave))
+    inv = {**IDENTITY, "Tx": -3.0, "Ty": -2.0}
+    z = arr.shape[0]
+    ref = accel.warp_volume_torch(
+        arr, inv, pts, grid, st._SliceInverse(grid, b, -b, z), device="cpu", chunk=2
+    )
+    got = accel.warp_volume_torch(
+        lazy, inv, pts, grid, st._SliceInverse(grid, b, -b, z), device="cpu", chunk=2
+    )
+    np.testing.assert_array_equal(got, ref)
