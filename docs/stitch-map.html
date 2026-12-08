@@ -132,14 +132,12 @@ pre.cmd {
 .b-pr { fill: var(--pr-fill); stroke: var(--pr-line); stroke-width: 1.4; }
 .b-hd { fill: var(--hd-fill); stroke: var(--hd-line); stroke-width: 1.4; }
 .b-io { fill: var(--io-fill); stroke: var(--io-line); stroke-width: 1.4; }
-.dashed { stroke-dasharray: 5 4; }
 .a { stroke: var(--ink); stroke-width: 1.5; fill: none; }
 .a-skip { stroke: var(--muted); stroke-width: 1.4; fill: none; }
 .a-co { stroke: var(--co-line); stroke-width: 1.5; fill: none; }
 .a-pr { stroke: var(--pr-line); stroke-width: 1.5; fill: none; }
 .a-hd { stroke: var(--hd-line); stroke-width: 1.4; fill: none; }
 .mk-ink { fill: var(--ink); }
-.mk-mute { fill: var(--muted); }
 .mk-hd { fill: var(--hd-line); }
 .mk-pr { fill: var(--pr-line); }
 .mk-co { fill: var(--co-line); }
@@ -199,7 +197,6 @@ pre.cmd {
 .sw.pr { background: var(--pr-fill); border-color: var(--pr-line); }
 .sw.hd { background: var(--hd-fill); border-color: var(--hd-line); }
 .sw.io { background: var(--io-fill); border-color: var(--io-line); }
-.sw.opt { background: transparent; border-color: var(--io-line); border-style: dashed; }
 .legend svg { width: 16px; height: 16px; flex: none; }
 
 /* Formulas */
@@ -285,10 +282,9 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
     <div class="panel bleed">
       <figure>
         <div class="diagram">
-<svg viewBox="0 18 1440 522" role="img" aria-label="The stitcher's default path in two lanes. Image lane: section volumes, boundary faces, then the image coarse pose, which sets rotation, shift and x/y stretch for every section; the poses go on to the image fill and the export. Microtubule lane: graphs, boundary ends, the same pose applied to the ends, matching, the guarded warp and the QC certificate. After the first pass, an MT rescue and scale gate correct poses where the microtubules do not match. The MT warp feeds the image fill. The export applies poses and warps to the volume and the graph and writes the stitched volume, the run log, the merged graph and an optional inspect bundle.">
+<svg viewBox="0 18 1440 522" role="img" aria-label="The stitcher's default path in two lanes. Image lane: section volumes, boundary faces, then the image coarse pose, which sets rotation, shift and x/y stretch for every section; the poses go on to the image fill and the export. Microtubule lane: graphs, boundary ends, the same pose applied to the ends, matching, the guarded warp and the QC certificate. After the first pass, an MT rescue and scale gate correct poses where the microtubules do not match. The MT warp feeds the image fill. The export applies poses and warps to the volume and the graph and writes the stitched volume, the run log and the merged graph.">
   <defs>
     <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path class="mk-ink" d="M0,0 L10,5 L0,10 z"/></marker>
-    <marker id="ah-mute" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path class="mk-mute" d="M0,0 L10,5 L0,10 z"/></marker>
     <marker id="ah-co" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path class="mk-co" d="M0,0 L10,5 L0,10 z"/></marker>
     <marker id="ah-pr" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path class="mk-pr" d="M0,0 L10,5 L0,10 z"/></marker>
     <!-- smaller arrowheads, used by the drawings inside the blocks too -->
@@ -452,10 +448,6 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <rect class="b-io" x="1282" y="290" width="148" height="44" rx="6"/>
   <text class="d-title-s" x="1356" y="308" text-anchor="middle">Merged graph</text>
   <text class="op-s" x="1356" y="325" text-anchor="middle">stitched_spatialGraph.am</text>
-  <line class="a-skip" x1="1250" y1="382" x2="1282" y2="382" marker-end="url(#ah-mute)"/>
-  <rect class="b-io dashed" x="1282" y="360" width="148" height="44" rx="6"/>
-  <text class="d-title-s" x="1356" y="378" text-anchor="middle">Inspect bundle</text>
-  <text class="op-s" x="1356" y="395" text-anchor="middle">stitch_inspect.npz</text>
 
   <!-- Run order -->
   <g class="badge"><circle cx="24" cy="100" r="9"/><text x="24" y="103.5" text-anchor="middle">1</text></g>
@@ -477,7 +469,6 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
           <li><span class="sw pr"></span>Warp with the fold and swirl guard</li>
           <li><span class="sw hd"></span>Check: accept, chain or flag</li>
           <li><span class="sw io"></span>Fixed operation, nothing estimated</li>
-          <li><span class="sw opt"></span><span>Optional output (<code>--save-inspect</code>)</span></li>
           <li><svg viewBox="0 0 16 16" aria-hidden="true"><g class="badge"><circle cx="8" cy="8" r="7"/><text x="8" y="11.5" text-anchor="middle">1</text></g></svg>Order in which the steps run</li>
         </ul>
         <figcaption>How one stack moves through the stitcher by default. The image lane sets each section's whole pose; the same pose moves the microtubule ends, which then only shape a fine warp on top of it and decide which ends join. After the first pass over all interfaces, the green box at the bottom revisits two kinds of interface: those whose microtubules match under 30% get a rotation from the microtubules instead, and those whose image stretch the microtubules reject lose it; only these are matched and warped again. The image fill then aligns the regions without microtubules, and the export applies poses and warps to both the volume and the graph. Click a coloured block, or the export, to see inside it.</figcaption>
@@ -544,7 +535,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status hint">Hint</span>
-          <p class="ev">Synthetic: the true branch wins on support, and RANSAC recovers an 18° rotation through 9 gross outliers in 24 pairs (<code>tests/test_napari_stitch.py</code>). The contour cross-check reads the angle within 5–13° of the microtubule answer on all four FemalePN interfaces, where an older image search was off by 120–170° (<code>contour_rotation.py</code>, <code>README.md</code>). Against the claim: on a near-circular section with no nuclear contour the image coarse can still give a grossly wrong rotation, for example −140° (<code>CHANGELOG.md</code>); the microtubule rescue exists for that case. No real-data accuracy for the sweep itself.</p>
+          <p class="ev">Synthetic: the true branch wins on support, and RANSAC recovers an 18° rotation through 9 gross outliers in 24 pairs (<code>tests/test_stitch_core.py</code>). The contour cross-check reads the angle within 5–13° of the microtubule answer on all four FemalePN interfaces, where an older image search was off by 120–170° (<code>contour_rotation.py</code>, <code>README.md</code>). Against the claim: on a near-circular section with no nuclear contour the image coarse can still give a grossly wrong rotation, for example −140° (<code>CHANGELOG.md</code>); the microtubule rescue exists for that case. No real-data accuracy for the sweep itself.</p>
         </div>
       </article>
       <article class="why-row">
@@ -614,7 +605,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status hint">Hint</span>
-          <p class="ev">On a real chiral stack, raising the fill's search radius from 16 to 64 px took it from about 0 to 4 of 4 interfaces filled (<code>CHANGELOG.md</code>): the fill runs, but its accuracy in the corners is not measured. Synthetic tests of the block match and the mask (<code>tests/test_napari_stitch.py</code>).</p>
+          <p class="ev">On a real chiral stack, raising the fill's search radius from 16 to 64 px took it from about 0 to 4 of 4 interfaces filled (<code>CHANGELOG.md</code>): the fill runs, but its accuracy in the corners is not measured. Synthetic tests of the block match and the mask (<code>tests/test_stitch_core.py</code>).</p>
         </div>
       </article>
       <article class="why-row">
@@ -1097,7 +1088,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <li><b>Warp grid.</b> 8 canvas pixels (<code>warp_coarse_px</code>); 0 evaluates the spline at every pixel.</li>
         <li><b>GPU chunk.</b> With CUDA, as many slices as fit in half the free memory, from 1 to 64; Apple MPS reports no free memory, so it uses 4.</li>
         <li><b>Memory.</b> Volumes are read slab by slab (the coarse pose and the image-fill read only the face slices); each warped slab is written straight to a temporary file and the files are joined into the <code>.am</code>, so the stitched volume is never in memory.</li>
-        <li><b>The graph.</b> Each section's points get its pose, the same Z-blended warp and a Z offset that stacks the sections by their slice counts. Microtubules paired across chainable interfaces are joined into one filament id (union–find); each joined filament is oriented so it reads continuously, and every decided join is kept (no joint is cut at export); single-point filaments are dropped. The graph carries labels for checking chains in napari: <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code>, <code>NJoints</code> and others.</li>
+        <li><b>The graph.</b> Each section's points get its pose, the same Z-blended warp and a Z offset that stacks the sections by their slice counts. Microtubules paired across chainable interfaces are joined into one filament id (union–find); each joined filament is oriented so it reads continuously, and every decided join is kept (no joint is cut at export); single-point filaments are dropped. The graph carries labels for checking chains in a viewer: <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code>, <code>NJoints</code> and others.</li>
       </ul>
     </div>
   </section>
@@ -1139,14 +1130,12 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
     <div class="panel">
       <h3>Running it</h3>
 <pre class="cmd">pip install pandorica                 # stitcher and command line
-pip install "pandorica[napari]"       # plus the napari validator
 
 pandorica stitch --input-dir path/to/sections          # writes path/to/sections/stitched_output/
-pandorica stitch --input-dir path/to/sections --save-inspect --dev</pre>
+pandorica stitch --input-dir path/to/sections --dev    # and stream every detail</pre>
       <ul class="facts">
         <li>Every argument of <code>run_stitch</code> is a flag: underscores become dashes, and yes-or-no settings come as pairs such as <code>--image-fill/--no-image-fill</code>. From Python: <code>run_stitch("path/to/sections")</code> in <code>pandorica.stitch.cli</code>.</li>
         <li>The terminal shows one line per interface and per joint; <code>--dev</code> streams every detail. <code>stitch_log.txt</code> always holds everything, starting with the settings used, so a run can be repeated exactly.</li>
-        <li><code>--save-inspect</code> writes <code>stitch_inspect.npz</code> (match lines, warp field, |curl| and QC per interface), which the napari Warp / Match Inspector overlays without running the stitch again.</li>
         <li>ASCII Amira volumes parse about 200 times slower than binary ones, and the run reads each volume more than once; the run warns and suggests re-saving them as binary.</li>
       </ul>
       <p class="small muted">Recorded times, both on 11-section stacks: running the 12 seeds of the Coherent Point Drift search in parallel cut it from 33.2 to 7.3 s per interface; on a Mac with MPS the warp phase took 332.0 s (from 463.6 s) once first-pass results were reused (<code>CHANGELOG.md</code>). No end-to-end time of a current default run is recorded.</p>
@@ -1225,7 +1214,7 @@ pandorica stitch --input-dir path/to/sections --save-inspect --dev</pre>
           <tr><td><code>warp_coarse_px</code></td><td class="v">8</td><td>Grid spacing (canvas pixels) for evaluating the warp; 0 = every pixel.</td></tr>
           <tr><td><code>workers</code></td><td class="v">None</td><td>Processes for image matching; None = CPU count minus 2.</td></tr>
           <tr><td><code>allow_scale</code> · <code>lambda_scale</code></td><td class="v">False · 1.0</td><td>Graphs-only path: per-section scale in the global solve, and its pull towards 1.</td></tr>
-          <tr><td><code>save_inspect</code> · <code>dev</code></td><td class="v">False · False</td><td>Write <code>stitch_inspect.npz</code>; print every detail.</td></tr>
+          <tr><td><code>dev</code></td><td class="v">False</td><td>Print every detail.</td></tr>
           <tr class="group"><th colspan="3">Faces and ends</th></tr>
           <tr><td><code>face_zone_A</code></td><td class="v">1000 Å</td><td>Deepest a tip may lie below the face and still count as a boundary end (<code>matching/mt_endpoints.py</code>).</td></tr>
           <tr><td><code>DIR_SKIP_A</code> · <code>DIR_LEN_A</code></td><td class="v">150 · 1000 Å</td><td>Direction window along the path: skip this much behind the tip, then take the chord over this length.</td></tr>
@@ -1276,8 +1265,8 @@ pandorica stitch --input-dir path/to/sections --save-inspect --dev</pre>
   </section>
 
   <footer>
-    <p>Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>. Reference and related work: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>. Change log: <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a>. Napari validator: <a href="../pandorica/napari/README.md"><code>pandorica/napari/README.md</code></a>.</p>
-    <p>The diagrams are drawn by hand in this page from the code of pandorica 1.8.0; the sketches and the support plot are illustrations, not computed data.</p>
+    <p>Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>. Reference and related work: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>. Change log: <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a>.</p>
+    <p>The diagrams are drawn by hand in this page from the code of pandorica 1.9.0; the sketches and the support plot are illustrations, not computed data.</p>
   </footer>
 </div>
 </body>

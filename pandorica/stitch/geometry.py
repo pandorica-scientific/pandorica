@@ -13,11 +13,8 @@ The pipeline works on ``[id, x, y, z]`` graphs and 2-D in-plane poses
 * lists boundary-face endpoint positions, measures their spacing ρ and maps them
   through a pose,
 * projects the boundary slices of a volume to a 2-D face image,
-* builds a centroid-anchored pose (coarse seeds and the manual GT recorder), and
+* builds a centroid-anchored pose (coarse seeds and hand-recorded poses), and
 * converts a physical-unit pose to the pixel-unit pose the volume applier needs.
-
-The napari-only display glue (pose→napari affine, point reordering, overlay
-colors) lives in ``pandorica.napari._geometry``.
 """
 
 from typing import Dict, List
@@ -155,13 +152,13 @@ def centroid_pose(
     translates by ``(tx, ty)``.
 
     Rotating and scaling the moving face about its own centroid keeps it near the
-    fixed face (so the matcher's distance gate still engages, and the GT recorder's
-    operator can dial in angle / scale), then ``(tx, ty)`` nudges it into place.
+    fixed face (so the matcher's distance gate still engages, and a pose recorded by
+    hand reads as an angle and a scale), then ``(tx, ty)`` nudges it into place.
     Equivalent to ``x' = R · diag(sx, sy) · (x − c) + c + (tx, ty)`` — a centred affine.
 
     ``sx``/``sy`` default to ``scale`` (isotropic). Pass independent ``sx, sy`` to
     record anisotropic in-plane compression (the linear part becomes
-    ``R · diag(sx, sy)``, matching ``napari._geometry``'s aniso convention).
+    ``R · diag(sx, sy)``).
     """
     R = rotation_matrix(angle_deg)
     sx = float(scale) if sx is None else float(sx)

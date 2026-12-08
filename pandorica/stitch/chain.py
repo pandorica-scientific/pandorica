@@ -207,7 +207,7 @@ def compute_chain_labels(
 
     Two kinds of bend angle are computed at every joint:
 
-    * **Local** (the angle the eye sees in napari) — chord through the last
+    * **Local** (the angle the eye sees in a viewer) — chord through the last
       ``local_window`` points of the pre-block versus the chord through the
       first ``local_window`` points of the post-block. This captures the
       *visual* sharpness right at the cut. The primary metric (saved as
@@ -266,7 +266,7 @@ def compute_chain_labels(
     max_overall: List[float] = []
 
     # All angle calculations operate in XY only — that is the projection
-    # the eye sees in napari when looking down the Z axis (the usual
+    # the eye sees in a viewer when looking down the Z axis (the usual
     # viewing convention for serial-section EM). Including Z adds a
     # constant ~45-90° "cross-cut" component to every joint that swamps
     # the actual XY bend the user is judging. We also keep the SIGN of

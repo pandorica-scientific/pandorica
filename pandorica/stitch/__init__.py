@@ -8,8 +8,7 @@
 Serial-section tomogram stitcher (MT-based, with image-only fallback).
 
 This is the self-contained stitching core. The headless entry point is
-``run_stitch``; the napari plugin in ``pandorica.napari`` is a thin UI that
-calls into here and can be removed without affecting the CLI.
+``run_stitch``.
 
 Layout:
     cli           headless ``run_stitch`` orchestration + reporting

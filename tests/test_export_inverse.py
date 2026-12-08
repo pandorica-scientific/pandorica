@@ -17,7 +17,7 @@ BoundingBox Z-origin (up to 8 slices on the metaphase stacks). Covered here:
 * the exact inverse on that grid, per slice;
 * end to end: the image of a microtubule sits under its graph point in the export,
   uniform and Z-blend;
-* the volume's BoundingBox origin read in Å, used for the graph's Z and in napari.
+* the volume's BoundingBox origin read in Å, used for the graph's Z.
 """
 
 import io as io_bytes
@@ -285,16 +285,6 @@ def test_volume_origin_is_read_in_angstrom(tmp_path):
     s = io.Section(name="a", index=0, image_path=p, coord_path=None, coords=np.zeros((0, 4)))
     s.load_volume()
     np.testing.assert_allclose(s.origin, [10.0, 0.0, 6.0])
-
-
-def test_napari_reader_places_volume_at_its_origin(tmp_path):
-    from pandorica.napari._reader import _read_volume_layer
-
-    p = str(tmp_path / "a.am")
-    _write_tiny_am(p, (10.0, 0.0, 6.0))
-    _, kwargs, kind = _read_volume_layer(p)
-    assert kind == "image"
-    assert kwargs["translate"] == (6.0, 0.0, 10.0)  # napari order (z, y, x)
 
 
 # --------------------------------------------------------------------------- #

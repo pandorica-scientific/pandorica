@@ -17,7 +17,7 @@ anisotropic (knife-compression) stretch — and that one pose is applied to both
 volume and the microtubules; the **microtubules** then drive only the *fine residual
 warp* on top of it. With only graphs (no volumes) it falls back to an **MT-pose
 solve** (coarse MT-endpoint rotation search → relative rigid fits → global pose
-solve). It is self-contained (no napari / Qt) and runs headless on a workstation, a
+solve). It is self-contained (no GUI) and runs headless on a workstation, a
 Mac (MPS), or a CUDA box.
 
 ```python
@@ -234,10 +234,6 @@ recall, precision, F1, the wrong joins by kind (wrong partner, unmatched end, ou
 curation, no evidence), and with `--data` the pose error against `coarse_gt.json` (each pose is
 read about the rotation centre it was recorded with, stored as `cx`, `cy`).
 
-**Inspecting a run.** `run_stitch(..., save_inspect=True)` (CLI `--save-inspect`) writes
-`stitch_inspect.npz` — per-interface MT match lines, the warp field, `|curl|`, and QC —
-which the napari **Warp / Match Inspector** overlays without re-running the stitch.
-
 ## Module map
 
 ```
@@ -245,7 +241,6 @@ cli              headless run_stitch orchestration + reporting
 dataset          dataset discovery / loading (Dataset, load_dataset)
 stitch           result accessors + stitched-output export
 chain            cross-section MT chaining for the merged network
-inspect          per-interface match + warp bundle for the napari inspector (--save-inspect)
 score            score a stitch record against a curated ground truth (pandorica score)
 image_pose       image-coarse poses (primary with volumes; sole pose source with no MTs)
 contour_rotation image-only rotation cross-check (nuclear contour + organelle constellation)
@@ -331,7 +326,7 @@ tomograms. Shares the "register then refine" structure; does not address the
 rotational sign degeneracies that motivate `pandorica.stitch`'s ABSTAIN
 machinery, since those don't arise in mSEM imaging the same way.
 
-### napari-EM precedent — Okapi-EM
+### Slice alignment in napari — Okapi-EM
 
 Perdigão, Ho, Cheng, Yee, Glen, Wu, Grange, Dumoux, Basham & Darrow,
 *"Okapi-EM: A napari plugin for processing and analyzing cryogenic serial
@@ -341,7 +336,7 @@ focused ion beam/scanning electron microscopy images,"* *Biological Imaging*
 [`rosalindfranklininstitute/okapi-em`](https://github.com/rosalindfranklininstitute/okapi-em).
 License: Apache-2.0.
 
-Closest napari-EM precedent for `pandorica.napari`. Handles cryo-FIB/SEM
+A napari plugin for a neighbouring problem. Handles cryo-FIB/SEM
 slice-to-slice alignment via SIFT plus charging-artefact filters specific to
 FIB-SEM. The alignment problem (consecutive ablated FIB-SEM slices, microns
 thick) is upstream of serial-section tomogram stitching — slice spacing,

@@ -5,12 +5,9 @@
 # See LICENSE for details.
 
 """
-Logic tests for the napari stitch-validator plugin (no Qt / no GL).
-
-Covers the non-UI surface the dock widgets depend on: the pose↔napari geometry
-glue, dataset model, pipeline adapters, and the stitched volume + microtubule
-export (warp canvas sizing, Z-stacking, graph merge). Widget wiring itself needs
-a live napari Viewer (OpenGL) and is exercised manually / offscreen elsewhere.
+Core stitcher logic tests: pose geometry, dataset names, the pipeline, image
+rotation and RANSAC, block matching, the CPU and GPU warps, and the stitched
+volume + microtubule export (warp canvas sizing, Z-stacking, graph merge).
 """
 
 import os
@@ -19,7 +16,6 @@ import numpy as np
 import pytest
 
 from pandorica.stitch import geometry as geo
-from pandorica.napari import _geometry as npg
 from pandorica.stitch import dataset as io
 from pandorica.stitch import stitch as st
 from pandorica.stitch.pipeline.stitcher import stitch_sections
@@ -39,32 +35,11 @@ from pandorica.stitch.transform.solver import (
 # --------------------------------------------------------------------------- #
 # geometry
 # --------------------------------------------------------------------------- #
-def test_napari_affine_matches_apply_pose():
-    pose = make_pose(37.0, 12.0, -5.0, 1.3)
-    xy = np.array([[3.0, 4.0], [10.0, -2.0], [0.0, 0.0]])
-    A = npg.napari_affine(pose)
-    zyx1 = np.column_stack([np.zeros(len(xy)), xy[:, 1], xy[:, 0], np.ones(len(xy))])
-    got = (A @ zyx1.T).T[:, [2, 1]]  # (x', y')
-    assert np.allclose(got, apply_pose(pose, xy))
-
-
 def test_pose_to_pixel_scales_translation_only():
     pose = make_pose(20.0, 100.0, -40.0, 1.0)
     p = geo.pose_to_pixel(pose, pixel_size=10.0)
     assert p["Angle"] == pytest.approx(20.0) and p["Scale"] == pytest.approx(1.0)
     assert p["Tx"] == 10.0 and p["Ty"] == -4.0
-
-
-def test_apply_pose_to_coords_keeps_id_and_z():
-    coords = np.array([[7.0, 1.0, 2.0, 99.0]])
-    out = npg.apply_pose_to_coords(make_pose(90.0, 0, 0, 1.0), coords)
-    assert out[0, 0] == 7.0 and out[0, 3] == 99.0
-    assert np.allclose(out[0, 1:3], [-2.0, 1.0])  # 90° rotation of (1, 2)
-
-
-def test_coords_to_points_zyx_reorders():
-    coords = np.array([[0, 1.0, 2.0, 3.0]])
-    assert np.allclose(npg.coords_to_points_zyx(coords), [[3.0, 2.0, 1.0]])
 
 
 def test_centroid_pose_fixes_center():
@@ -94,30 +69,6 @@ def test_pose_to_pixel_preserves_anisotropic_linear_part():
         assert p[key] == pytest.approx(pose[key])
     assert p["Tx"] == pytest.approx(pose["Tx"] / 10.0)
     assert p["Ty"] == pytest.approx(pose["Ty"] / 10.0)
-
-
-def test_napari_affine_2d_matches_apply_pose():
-    pose = make_pose(-28.0, 7.0, 3.0, 0.9)
-    xy = np.array([[2.0, 9.0], [-4.0, 1.0]])
-    A = npg.napari_affine_2d(pose)
-    yx1 = np.column_stack([xy[:, 1], xy[:, 0], np.ones(len(xy))])
-    got = (A @ yx1.T).T[:, [1, 0]]  # (x', y')
-    assert np.allclose(got, apply_pose(pose, xy))
-
-
-def test_napari_affines_match_apply_pose_anisotropic():
-    # Both the 2-D and 3-D napari affines must reproduce apply_pose for an
-    # anisotropic + sheared pose, i.e. honour the full 2×2 L, not just Angle/Scale.
-    pose = pose_from_matrix(np.array([[1.1, 0.07], [-0.05, 0.92]]), np.array([7.0, 3.0]))
-    xy = np.array([[2.0, 9.0], [-4.0, 1.0], [11.0, -6.0]])
-
-    A2 = npg.napari_affine_2d(pose)
-    yx1 = np.column_stack([xy[:, 1], xy[:, 0], np.ones(len(xy))])
-    assert np.allclose((A2 @ yx1.T).T[:, [1, 0]], apply_pose(pose, xy))
-
-    A3 = npg.napari_affine(pose)
-    zyx1 = np.column_stack([np.zeros(len(xy)), xy[:, 1], xy[:, 0], np.ones(len(xy))])
-    assert np.allclose((A3 @ zyx1.T).T[:, [2, 1]], apply_pose(pose, xy))
 
 
 def test_zmax_face_picks_correct_end():

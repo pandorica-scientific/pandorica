@@ -12,7 +12,7 @@ load → coarse (CPD) + MT match + guarded TPS warp + global solve → optional
 image-fill of MT-free regions → GPU/CPU volume warp + microtubule merge — and
 writes a stitched ``.am`` volume, merged ``*_spatialGraph.am``, and a detailed log
 (settings used, per-interface transforms + QC, global poses, device, and a compute
-time breakdown). No napari / Qt; safe to call from a terminal CLI or a cluster job.
+time breakdown). No GUI; safe to call from a terminal CLI or a cluster job.
 
 GPU is auto-selected (CUDA → MPS → CPU) and memory-bounded (slice-chunked warp,
 lazy volume loading), so the same call runs on a workstation, a Mac, or a CUDA box.
@@ -145,7 +145,6 @@ def run_stitch(
     workers: Optional[int] = None,
     allow_scale: bool = False,
     lambda_scale: float = 1.0,
-    save_inspect: bool = False,
     dev: bool = False,
     log=print,
 ) -> dict:
@@ -191,10 +190,6 @@ def run_stitch(
         (only active with ``allow_scale=True``). Higher = pulled harder
         toward 1; default ``1.0`` is a mild bias that suppresses greedy's
         multiplicative scale drift while still letting the solve adapt.
-    :param save_inspect: also write ``stitch_inspect.npz`` — a per-interface
-        bundle of MT matches + warp field + ``|curl|`` + QC, for the napari
-        ``WarpMatchInspectorWidget`` to overlay (inspect which matches / warp
-        regions misbehave without re-running the stitch). Default ``False``.
     :param dev: stream the full per-interface internals, the dense QC table, the
         per-section pose matrices, and the per-stage timing to the terminal (for
         debugging). Default ``False`` prints a clean, legible summary instead; the
@@ -227,7 +222,6 @@ def run_stitch(
         f"({'auto (sized from free VRAM)' if gpu_chunk is None else 'manual'})",
         f"warp_coarse_px : {warp_coarse_px}",
         f"workers        : {workers}",
-        f"save_inspect   : {save_inspect}",
         f"dev            : {dev}",
         "",
     ]
@@ -562,17 +556,6 @@ def run_stitch(
     else:
         written = _export(lambda m, fr: log(f"  export: {m} ({fr * 100:.0f}%)"))
     t_export = time.perf_counter() - t
-
-    if save_inspect and use_mt:
-        from pandorica.stitch.inspect import write_inspection_bundle
-
-        written["inspect"] = write_inspection_bundle(
-            result,
-            ds.coords_list(),
-            poses,
-            [s.name for s in ds.sections],
-            join(out, "stitch_inspect.npz"),
-        )
 
     total = time.perf_counter() - t0
     _say("")

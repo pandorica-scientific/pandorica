@@ -18,6 +18,20 @@ curated stack 1.80 → 0.73 GB at downscale 2. Total time, one run per version: 
 MaleMeiosis −7%, curated stack +3% (EXP-007).
 
 * **📦 General:**
+  * *🗑️ Removed*:
+    * The napari plugin (`pandorica.napari`: the validator widgets, the Coarse GT Recorder, the
+      Warp / Match Inspector and the `.am` reader), the `napari` extra and the `napari`
+      dependency group. Existing `coarse_gt.json` files still score with `pandorica score --data`.
+    * `run_stitch(save_inspect=...)` and `--save-inspect`, with their `stitch_inspect.npz`, which
+      only the Warp / Match Inspector read; and `stitch.accel.gpu_available`, which only the
+      plugin used.
+    * The eight napari and inspect tests (308 → 300); `tests/test_napari_stitch.py`, which
+      mostly tests the stitcher, is now `tests/test_stitch_core.py`.
+  * *🔧 Changed*: OpenCV comes as `opencv-python-headless` instead of `opencv-python`. The code
+    opens no OpenCV windows, and on Linux the headless package bundles no Qt and needs no system
+    `libGL`. Upgrading with pip keeps an old `opencv-python` next to it, and both install `cv2`;
+    if you had it only for pandorica, run `pip uninstall -y opencv-python opencv-python-headless`
+    and then `pip install opencv-python-headless`.
   * *🐛 Fixed*: CI reports the `test` check that `main`'s branch rule requires again. Since 1.7.0
     the tests ran once per Python and reported only `test (3.11)` and so on, so a pull request
     could not be merged without an admin override.

@@ -738,7 +738,7 @@ def export_stitched(
             n_filaments = int(np.unique(merged_arr[:, 0]).size)
 
             # Diagnostic labels — let the user colour chains by their score
-            # in napari and tell us whether the metric correlates with what
+            # in a viewer and tell us whether the metric correlates with what
             # they think is right or wrong.
             labels = compute_chain_labels(merged_arr, sec_arr)
             write_fields = {
