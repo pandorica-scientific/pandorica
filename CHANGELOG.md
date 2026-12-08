@@ -10,7 +10,7 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
-    <summary><b>Unreleased</b></summary>
+    <summary><b>1.9.0 (2026-12-08)</b></summary>
 
 📊 Stitch output is byte-identical to 1.8.1 (curated stack, FemalePN, MaleMeiosis; curated F1
 0.937). Peak memory: FemalePN 6.95 → 2.39 GB and MaleMeiosis 2.18 → 1.12 GB at full resolution,
@@ -38,6 +38,12 @@ MaleMeiosis −7%, curated stack +3% (EXP-007).
     is black on the CPU. Microtubules and joins are not affected.
 * **📝 Docs:** EXP-007. Roadmap: lazy input slabs done. A footprint-only warp was tried and dropped
   because it saved no time; an uncompressed `.am` cannot skip empty regions on disk.
+  EXP-008: deciding all joins of a stack at once (path and neighbour terms) was tried and not
+  shipped. It lowered the curated F1 from 0.937 to 0.923–0.931, mostly by removing true joins. The
+  code is kept on branch `item3/whole-stack-decision` until there is more ground truth. Side
+  finding: the 15 nm tip-direction skip, never swept before, is as good as any start from 0 to
+  30 nm; starting the window further from the tip, whether measured along the path or as depth
+  below the cut face, is worse.
 
 </details>
 

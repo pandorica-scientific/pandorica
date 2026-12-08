@@ -377,6 +377,12 @@ deformation modes, and biological priors all differ.
 - [ ] **Loop-closure / multi-gap MT constraints** — the global pose solve
   currently decouples per interface (no shared landmarks across gaps); coupling
   MTs that span multiple sections would let the solve do more than priors.
+- [ ] **Whole-stack join decision** — tried and not shipped (EXP-008). Deciding all joins at
+  once, with a path term (two joins through one piece) and a neighbour term (two nearby joins at
+  one gap), lowered the curated F1 from 0.937 to 0.923–0.931, mostly by removing true joins. The
+  per-gap score already uses the local shift and the tip angles. The code is kept on branch
+  `item3/whole-stack-decision`. Pick it up once there are more curated stacks, starting with a
+  path term that can only add joins, through pieces too short to give their own direction.
 - [x] **Stream volume writing** — the warp output streams to raw temps via
   `f.write` and the `.am` is assembled with `to_am_streamed` (`copyfileobj`), so
   the full stitched volume is never held in RAM. Since 1.9.0 the CPU warp also writes

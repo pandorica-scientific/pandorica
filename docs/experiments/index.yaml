@@ -57,6 +57,14 @@ experiments:
     intent: "Read section volumes slab by slab (LazyAmiraVolume) and warp only each section's canvas footprint: same output as 1.8.1, and how much memory and time each saves"
     status: done
     data_kind: real
-    refs: ["docs/experiments/EXP-007-lazy-input-slabs-and-footprint-warp.md", "CHANGELOG.md [Unreleased]"]
+    refs: ["docs/experiments/EXP-007-lazy-input-slabs-and-footprint-warp.md", "CHANGELOG.md [1.9.0]"]
     output: "Outputs byte-identical to 1.8.1 (curated, FemalePN, MaleMeiosis; curated F1 0.937). Slab reader: peak memory FemalePN 6.95 -> 2.39 GB, MaleMeiosis 2.18 -> 1.12 GB, curated 1.80 -> 0.73 GB; total time FemalePN -18%, MaleMeiosis -7%, curated +3%. Footprint warp: no time saved (GPU -4% to +1%, CPU -3% of export), memory up; dropped. Side finding: CPU and GPU warps differ in 1.8.1 (rounding, edge band)."
+    source: local-scratch
+  - id: EXP-008
+    date: "2026-12-08"
+    intent: "Decide all joins of a stack at once (path and neighbour terms, exact integer program) against the per-gap decision; side finding: the tip-direction window"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-008-whole-stack-join-decision.md", "CHANGELOG.md [1.9.0]", "branch item3/whole-stack-decision"]
+    output: "Not shipped. Curated F1: per gap 0.937; whole stack 0.923 (v1) and 0.931 (v2, 'other' fitted on decoys); path only 0.935 / 0.937; neighbour only 0.923 / 0.929. Mostly removes joins, about two thirds of them true. Terms off is byte-identical. Tip-direction window: starting 0-30 nm along the path is flat (0.936-0.937); further, or by depth below the face, is worse (0.925-0.932)."
     source: local-scratch
