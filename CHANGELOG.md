@@ -17,6 +17,10 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
 curated stack 1.80 → 0.73 GB at downscale 2. Total time, one run per version: FemalePN −18%,
 MaleMeiosis −7%, curated stack +3% (EXP-007).
 
+* **📦 General:**
+  * *🐛 Fixed*: CI reports the `test` check that `main`'s branch rule requires again. Since 1.7.0
+    the tests ran once per Python and reported only `test (3.11)` and so on, so a pull request
+    could not be merged without an admin override.
 * **💾 Amira I/O:**
   * *✨ New*: `LazyAmiraVolume` reads an image lattice slice by slice. Opening it reads only the
     header; `vol[k]` and `vol[a:b]` read only those slices, with downscale applied while reading.

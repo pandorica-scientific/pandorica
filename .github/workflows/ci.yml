@@ -36,6 +36,21 @@ jobs:
       - run: uv run pytest -q
       - run: python scripts/sync_version.py --check
 
+  # main's branch rule requires one check named "test"; the matrix above reports "test (3.11)" and
+  # so on. This job reports "test", and passes only if every Python passed. It also runs when one
+  # failed, because GitHub counts a skipped check as passed.
+  test-gate:
+    name: test
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every Python passed
+        run: |
+          echo "tests on every Python: ${{ needs.test.result }}"
+          test "${{ needs.test.result }}" = "success"
+
   # Release: on main, a version in pandorica/_version.py that PyPI does not have yet is built,
   # published to PyPI and tagged as a GitHub release, after the tests pass.
   release-check:
