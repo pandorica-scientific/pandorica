@@ -88,7 +88,12 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
      each interface by soft expectation-maximisation. The *same* component is a
      Student-t (ν = 4) in-plane offset whose spread grows with the tips' summed
      distance from the face, with more slack along the microtubule's in-plane
-     direction than across it (the ratio is learned, 1–4); offsets are measured
+     direction than across it (the ratio is learned, 1–4); the partner of a
+     tilted microtubule is expected further along it, by a fitted fraction (0–1)
+     of `tan(tilt)` × that summed distance (the *depth slope*; tilt is measured
+     from the section normal; the fraction stays 0 unless the fit is precise and
+     its evidence is spread over the equivalent of at least 20 likely pairs);
+     offsets are measured
      against the neighbours' shared shift (a Gaussian-kernel average over 200 nm);
      and the 3D angle between the directions is half-normal. The *unrelated*
      component is the local density of candidates and the observed angle
@@ -218,21 +223,29 @@ A few further behaviours are specific to the image-coarse path:
   that has no reliable in-plane direction to judge it by).
 
 **Measured accuracy.** On a curated five-section stack (an Amira Serial Section
-Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path in 1.8.0 reaches
-recall 0.976, precision 0.900 and F1 0.937, as in 1.7.0 (1.6.1: 0.970 / 0.894 / 0.930; 1.6.0:
+Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path in 1.10.0 reaches
+recall 0.985, precision 0.899 and F1 0.940: 1,207 curated joins found, 10 more than in 1.9.0
+and none lost (1.7.0 to 1.9.0: 0.976 / 0.900 / 0.937; 1.6.1: 0.970 / 0.894 / 0.930; 1.6.0:
 0.958 / 0.900 / 0.928, which cut 26 decided joins at export; 1.5.0: 0.749 / 0.829 /
-0.787); wrong-partner joins fall from 82 (1.5.0) to 1, and 124 of the 133 joins outside
-the curation go to pieces the curator deleted. The graph-only path reaches F1 0.935
-(recall 0.977, precision 0.897, 2 wrong-partner joins; 1.5.0 matcher: 0.574). Both
-numbers were measured with `pandorica score`.
-Learned along/across slack ratios on that stack: 1.2–2.7.
+0.787); wrong-partner joins fall from 82 (1.5.0) to 1, and 130 of the 136 joins outside
+the curation go to pieces the curator deleted. The graph-only path reaches F1 0.941
+(recall 0.985, precision 0.901, no wrong-partner join; 1.9.0: 0.935; 1.5.0 matcher: 0.574).
+Both numbers were measured with `pandorica score`.
+Learned along/across slack ratios on that stack: 1.3–2.3; fitted depth slopes: 0.96 on the
+first gap, 0.15–0.23 on the other three (EXP-009).
 
-**Scoring a run.** Every export writes `stitch_record.json` (section names, poses, and each
-exported join as Amira edge ends). `pandorica score OUTPUT TRUTH [--data DIR]` compares it with a
+**Scoring a run.** Every export writes `stitch_record.json` (section names, poses, each
+exported join as Amira edge ends, and per interface the values the join decision fitted,
+`join_fit`). `pandorica score OUTPUT TRUTH [--data DIR]` compares the record with a
 curated truth — an Amira `SerialSectionStack` file or a truth JSON (`score.py`) — and reports
 recall, precision, F1, the wrong joins by kind (wrong partner, unmatched end, outside the
 curation, no evidence), and with `--data` the pose error against `coarse_gt.json` (each pose is
 read about the rotation centre it was recorded with, stored as `cx`, `cy`).
+
+`join_fit.depth_slope` is the correction applied in the last decision round, after the warp
+between the two rounds took up its share. It is not a property of the specimen and should not be
+compared between stacks. The fit cannot go below 0, so noise shows only as positive values: a
+slope of 0.1–0.3 on a gap with few joins is not evidence of an effect.
 
 ## Module map
 
@@ -376,8 +389,10 @@ deformation modes, and biological priors all differ.
   once, with a path term (two joins through one piece) and a neighbour term (two nearby joins at
   one gap), lowered the curated F1 from 0.937 to 0.923–0.931, mostly by removing true joins. The
   per-gap score already uses the local shift and the tip angles. The code is kept on branch
-  `item3/whole-stack-decision`. Pick it up once there are more curated stacks, starting with a
-  path term that can only add joins, through pieces too short to give their own direction.
+  `item3/whole-stack-decision`. A re-examination (EXP-009) measured why it cannot help: once one
+  joint of a path is known, it explains about 1% of what happens at the next, so a path is
+  decided joint by joint and a whole-stack decision can only repeat the per-gap ones. The earlier
+  advice to pick this up with a path term is withdrawn.
 - [x] **Stream volume writing** — the warp output streams to raw temps via
   `f.write` and the `.am` is assembled with `to_am_streamed` (`copyfileobj`), so
   the full stitched volume is never held in RAM. Since 1.9.0 the CPU warp also writes

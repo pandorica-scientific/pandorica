@@ -18,7 +18,9 @@ import pytest
 from pandorica.stitch import geometry as geo
 from pandorica.stitch import dataset as io
 from pandorica.stitch import stitch as st
-from pandorica.stitch.pipeline.stitcher import stitch_sections
+from pandorica.stitch.coarse.coarse_hybrid import HybridCoarseResult
+from pandorica.stitch.pipeline import core
+from pandorica.stitch.pipeline.stitcher import SerialStitchResult, stitch_sections
 from pandorica.stitch.match import block_match
 from pandorica.stitch import accel as accel
 from pandorica.stitch import image_pose as ip
@@ -470,6 +472,20 @@ def test_export_graph_only(tmp_path):
     written = st.export_stitched(ds, poses, str(tmp_path / "out"), write_volume=False)
     assert "volume" not in written
     assert os.path.isfile(written["graph"])
+
+
+def test_rows_of_an_interface_without_a_join_decision():
+    # A failed interface and one without a warp carry no fitted values: the rows say so.
+    c = np.column_stack([np.zeros(4), np.zeros(4), np.zeros(4), np.linspace(0.0, 300.0, 4)])
+    ds = io.Dataset(".", [io.Section(f"s{i}", i, None, None, c.copy()) for i in range(3)])
+    ifaces = [core._failed_interface("too few matches"), core._warpless_interface(dict(IDENTITY))]
+    base = core.StitchResult(poses=[make_pose()] * 3, interfaces=ifaces, accepted=False)
+    res = SerialStitchResult(
+        poses=base.poses, base=base, hybrid=HybridCoarseResult(angles=[0.0, 0.0], records=[])
+    )
+    rows = st.interface_rows(res, ds)
+    assert all(np.isnan(r["along_ratio"]) and np.isnan(r["depth_slope"]) for r in rows)
+    assert f"{rows[0]['depth_slope']:.2f}" == "nan"  # as the joints line prints it
 
 
 # --------------------------------------------------------------------------- #

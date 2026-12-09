@@ -105,7 +105,8 @@ def interface_rows(result, dataset: Dataset) -> List[Dict]:
     Flatten a stitch result into per-interface rows for the QC table.
 
     Core columns come from the registration ``base``; the hybrid coarse angle and flag
-    are added when available.
+    are added when available. ``along_ratio`` and ``depth_slope`` are the join decision's
+    fitted values (``nan`` for an interface without a decision).
     """
     base = result.base
     rows: List[Dict] = []
@@ -115,6 +116,8 @@ def interface_rows(result, dataset: Dataset) -> List[Dict]:
             "coarse_deg": iface.coarse.get("Angle", 0.0),
             "relative_deg": iface.relative.get("Angle", 0.0),
             "match_frac": iface.qc.match_fraction,
+            "along_ratio": float(iface.confidence.get("along_ratio", np.nan)),
+            "depth_slope": float(iface.confidence.get("depth_slope", np.nan)),
             "incoherence_rho": iface.qc.shift_incoherence_rho,
             "tangent_deg": iface.qc.tangent_discontinuity_deg,
             "warp_ok": bool(iface.warp.accepted),
@@ -359,6 +362,7 @@ def export_stitched(
     warp_coarse_px: int = 8,
     interface_id_pairs: Optional[Sequence] = None,
     interface_accepted: Optional[Sequence[bool]] = None,
+    interface_join_fit: Optional[Sequence[Optional[Dict[str, float]]]] = None,
 ) -> Dict[str, str]:
     """
     Write a stitched volume + merged microtubule graph under the solved poses.
@@ -403,6 +407,10 @@ def export_stitched(
     :param interface_accepted: parallel ``[n-1]`` booleans (one per interface)
         telling the chain builder which joints to extend across. Required
         whenever ``interface_id_pairs`` is given.
+    :param interface_join_fit: optional ``[n-1]`` dicts (or ``None``), one per interface:
+        the values the join decision fitted there (``along_ratio``, ``depth_slope``). A
+        non-empty dict is written to the record, as floats, whether or not the graph is
+        chained.
     :return: dict of written paths (``volume``, ``graph``, ``record``, ``log`` as
         available). ``record`` is ``stitch_record.json`` (see :func:`write_stitch_record`).
     """
@@ -418,6 +426,9 @@ def export_stitched(
     makedirs(output_dir, exist_ok=True)
     n = len(dataset.sections)
     assert n == len(poses), f"poses ({len(poses)}) must match sections ({n})"
+    assert (
+        interface_join_fit is None or len(interface_join_fit) == n - 1
+    ), f"interface_join_fit ({len(interface_join_fit)}) must match interfaces ({n - 1})"
     log: List[str] = [
         f"PANDORICA serial-section stitch export  (pandorica v{version})",
         f"folder:     {dataset.folder}",
@@ -774,6 +785,7 @@ def export_stitched(
         poses,
         interface_id_pairs if use_chain else None,
         interface_accepted if use_chain else None,
+        interface_join_fit,
     )
     log_path = join(output_dir, "stitch_log.txt")
     with open(log_path, "w") as f:
@@ -789,6 +801,7 @@ def write_stitch_record(
     poses: Sequence[Pose],
     interface_id_pairs: Optional[Sequence] = None,
     interface_accepted: Optional[Sequence[bool]] = None,
+    interface_join_fit: Optional[Sequence[Optional[Dict[str, float]]]] = None,
 ) -> str:
     """
     Write ``stitch_record.json``: what the export did, in input terms, for scoring.
@@ -799,6 +812,14 @@ def write_stitch_record(
     ``edge_b`` (bottom face); the edge is the Amira edge index in that section's spatial
     graph, and ``end`` is ``0`` for the edge's first point, ``1`` for its last. Only
     chained interfaces carry joins: those are the joins in the merged graph.
+
+    An interface whose entry in ``interface_join_fit`` is a non-empty dict also carries
+    ``"join_fit"``: the values the join decision fitted there in its last round
+    (``along_ratio``, the slack along a microtubule against across it, and ``depth_slope``,
+    the fraction of ``tan(tilt) × tip depth`` by which partners were expected further
+    along). It is present for an interface that is not chained too. ``depth_slope`` is the
+    correction that was applied, after the warp between the decision rounds took up its
+    share; it is not a property of the specimen and is not comparable between stacks.
 
     :return: ``path``.
     """
@@ -822,7 +843,11 @@ def write_stitch_record(
                 for a, b, *_ in interface_id_pairs[k]
                 if int(a) in top and int(b) in bot
             ]
-        interfaces.append({"label": dataset.interface_label(k), "chained": chained, "joins": joins})
+        entry = {"label": dataset.interface_label(k), "chained": chained, "joins": joins}
+        fit = interface_join_fit[k] if interface_join_fit is not None else None
+        if fit:
+            entry["join_fit"] = {key: float(v) for key, v in fit.items()}
+        interfaces.append(entry)
     record = {
         "pandorica_version": version,
         "sections": [s.name for s in dataset.sections],

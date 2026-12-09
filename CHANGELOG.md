@@ -10,6 +10,49 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.10.0 (2026-12-09)</b></summary>
+
+📊 Curated stack, image path: 1,207 of the 1,226 curated joins found (1.9.0: 1,197; 10 gained, none
+lost), and false joins (wrong partner or no evidence) fall from 9 to 6. Recall 0.976 → 0.985, F1
+0.937 → 0.940; precision 0.900 → 0.899, because 6 more joins go to pieces the curator deleted
+(124 → 130). Graph-only path: 1,198 → 1,207 correct, F1 0.935 → 0.941. One of the eight release
+checks failed, on one Monopoles gap, by less than its noise (see the known issue; EXP-009).
+
+* **🧵 Stitcher:**
+  * *✨ New*: the join decision fits a **depth slope** on each gap. A microtubule that crosses the
+    cut at a slant, with its tips below the two cut faces, comes out further along its own
+    direction on the other side. Its partner is now expected there: moved along by a fitted share
+    (0 to 1) of tan(tilt) × the two tips' summed depth. The share is used only where the gap's
+    likely joins determine it (standard error under 0.25, evidence spread over the equivalent of
+    20 pairs). Where they do not, the decision is the same as in 1.9.0, bit for bit.
+  * *✨ New*: each gap's fitted values are written out as `join_fit` (`along_ratio`,
+    `depth_slope`) in `stitch_record.json`, as two columns of `interface_rows`, as
+    `confidence["depth_slope"]` and in the joints line of the log. `export_stitched` and
+    `write_stitch_record` take `interface_join_fit`.
+  * *🔧 Changed*: joins on the stacks without ground truth, so the changes are not scored.
+    FemalePN: slope 0 on all four gaps, the same 162 joins. MaleMeiosis: slopes 0.22–0.57, 1,041 →
+    1,048 joins (12 new, 5 gone). Monopoles: slopes 0.03–0.12, 10,538 → 10,538 (14 new, 14 gone).
+    Every interface is still chained, with the same acceptance flags.
+  * *🔧 Changed*: one join decision takes about 7% longer; the peak memory of a run does not rise.
+    The private `matcher._continuation_log_ratio` returns three values instead of two.
+  * *⚠️ Known issues*: the depth slope is a fitted correction, not a property of the specimen and
+    not a general law: 0.96 on the first curated gap, 0.15–0.23 on the other three. It was chosen
+    and measured on the one curated stack, so the gain is not confirmed on any other. The fit
+    cannot go below 0, so a small positive slope on a gap with few joins may be noise.
+  * *⚠️ Known issues*: the check that the correction narrows the spread of the offset along the
+    fibre (on 1.9.0's own tilted joins) failed as written. The spread fell on 17 of the 18 gaps
+    with a slope above 0 and rose on one, Monopoles sec01→sec02 (slope 0.03): 84.0 → 85.9 Å, with
+    a 95% range of the change from −3.4 to +5.6 Å. The check had no allowance for noise and was
+    not changed; on Monopoles the correction is too small to show in it either way.
+* **📝 Docs:** EXP-009. A re-examination of EXP-008 found that the first joint of a path explains
+  about 1% of the second, and confident joins nearby explain none of a join, so the best
+  whole-stack decision is the set of per-gap decisions; EXP-008's recommendation to test a path
+  term that can only add joins is withdrawn. The record also holds the depth slope's eight
+  release checks and their results. 33 new tests (303 → 336).
+
+</details>
+
+<details>
     <summary><b>1.9.0 (2026-12-08)</b></summary>
 
 📊 Stitch output is byte-identical to 1.8.1 (curated stack, FemalePN, MaleMeiosis; curated F1

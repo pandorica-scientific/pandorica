@@ -68,3 +68,11 @@ experiments:
     refs: ["docs/experiments/EXP-008-whole-stack-join-decision.md", "CHANGELOG.md [1.9.0]", "branch item3/whole-stack-decision"]
     output: "Not shipped. Curated F1: per gap 0.937; whole stack 0.923 (v1) and 0.931 (v2, 'other' fitted on decoys); path only 0.935 / 0.937; neighbour only 0.923 / 0.929. Mostly removes joins, about two thirds of them true. Terms off is byte-identical. Tip-direction window: starting 0-30 nm along the path is flat (0.936-0.937); further, or by depth below the face, is worse (0.925-0.932)."
     source: local-scratch
+  - id: EXP-009
+    date: "2026-12-09"
+    intent: "Re-examine EXP-008 (evidence along a path, confident joins as cores), then test the one term left: a fitted depth slope that expects a tilted microtubule's partner further along it"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-009-depth-slope-term.md", "docs/experiments/EXP-008-whole-stack-join-decision.md", "CHANGELOG.md [1.10.0]"]
+    output: "A second joint adds about 1% of evidence and cores add none: no path or whole-stack term. Depth slope, fitted per gap (0-1): curated image path 1,197 -> 1,207 correct, 0 lost, false 9 -> 6 (F1 0.937 -> 0.940); graph-only 1,198 -> 1,207, false 10 -> 4. Off it is 1.9.0 bit for bit. FemalePN unchanged; MaleMeiosis +12 / -5 joins, Monopoles +14 / -14 (no truth). Seven of eight gates passed; the along-spread gate failed on one Monopoles gap (84.0 -> 85.9 A, inside its noise). Shipped as built in 1.10.0, with the failed gate stated."
+    source: local-scratch

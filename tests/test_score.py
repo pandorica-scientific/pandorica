@@ -235,6 +235,74 @@ def test_export_writes_record_with_edge_ends(tmp_path):
     assert sorted(record["interfaces"][0]["joins"]) == [[0, 1, 0, 0], [1, 0, 1, 1]]
     assert sc.record_joins(record) == {(0, 0, 1, 0, 0), (0, 1, 0, 1, 1)}
     assert record["poses"][1]["Angle"] == pytest.approx(3.0)
+    assert "join_fit" not in record["interfaces"][0]
+
+
+@pytest.mark.parametrize(
+    "fit, want",
+    [
+        (
+            [{"along_ratio": np.float32(2.5), "depth_slope": 0.25}],
+            {"along_ratio": 2.5, "depth_slope": 0.25},
+        ),
+        ([{}], None),
+        ([None], None),
+    ],
+)
+def test_record_carries_the_join_fit_when_given(tmp_path, fit, want):
+    ds = _two_sections(tmp_path)
+    export_stitched(
+        ds,
+        [make_pose(), make_pose()],
+        str(tmp_path / "out"),
+        write_volume=False,
+        interface_id_pairs=[[(0, 0, 0.1), (1, 1, 0.2)]],
+        interface_accepted=[True],
+        interface_join_fit=fit,
+    )
+    record = sc.load_record(str(tmp_path / "out"))
+    assert record["interfaces"][0].get("join_fit") == want
+    # The scorer reads a record with the extra key.
+    truth = sc.Truth(joins={(0, 0, 1, 0, 0), (0, 1, 0, 1, 1)})
+    assert sc.score(record, truth)["correct"] == 2
+
+
+@pytest.mark.parametrize("chain", [True, False])
+def test_record_keeps_each_interface_its_own_fit_chained_or_not(tmp_path, chain):
+    # Three sections; the second interface is not chained; with and without chain arguments.
+    cs = [
+        np.vstack([_piece(0, 100.0, 100.0, z, z + 1000.0), _piece(1, 900.0, 300.0, z + 1000.0, z)])
+        for z in (0.0, 1100.0, 2200.0)
+    ]
+    secs = [
+        Section(name=f"sec{i}", index=i, image_path=None, coord_path=None, coords=c, pixel_size=1.0)
+        for i, c in enumerate(cs)
+    ]
+    fit = [{"along_ratio": 2.0, "depth_slope": 0.3}, {"along_ratio": 1.5, "depth_slope": 0.0}]
+    chain_args = dict(interface_id_pairs=[[(0, 0, 0.1)], []], interface_accepted=[True, False])
+    export_stitched(
+        Dataset(folder=str(tmp_path), sections=secs),
+        [make_pose()] * 3,
+        str(tmp_path / "out"),
+        write_volume=False,
+        interface_join_fit=fit,
+        **(chain_args if chain else {}),
+    )
+    got = sc.load_record(str(tmp_path / "out"))["interfaces"]
+    assert [it["chained"] for it in got] == [chain, False]
+    assert [it["join_fit"] for it in got] == fit
+
+
+def test_export_rejects_a_join_fit_of_the_wrong_length(tmp_path):
+    ds = _two_sections(tmp_path)
+    with pytest.raises(AssertionError, match="interface_join_fit"):
+        export_stitched(
+            ds,
+            [make_pose(), make_pose()],
+            str(tmp_path / "out"),
+            write_volume=False,
+            interface_join_fit=[None, None],
+        )
 
 
 def test_unchained_interface_records_no_joins(tmp_path):
