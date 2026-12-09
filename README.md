@@ -9,8 +9,8 @@
 
 Analytical tools for electron microscopy.
 
-Status (2026-12-07): version 1.8.0 is measured against one curated ground truth, an expert-reviewed
-five-section Amira stitch: the stitcher finds 98% of its microtubule joins (F1 0.937, up from 0.787 in 1.5.0).
+Status (2026-12-09): version 1.10.0 is measured against one curated ground truth, an expert-reviewed
+five-section Amira stitch: the stitcher finds 98% of its microtubule joins (F1 0.940, up from 0.787 in 1.5.0).
 More curated stacks are needed before the numbers can be called general. A new version is published to
 PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every package with a
 GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado). Open: how to
@@ -63,7 +63,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.9.0},
+  version = {1.10.0},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

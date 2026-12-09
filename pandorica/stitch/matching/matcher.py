@@ -28,6 +28,13 @@ Two matchers, for two jobs:
     the face, with more slack *along* the microtubule than *sideways* (tips over- or
     under-extend along the fibre; the sideways offset is alignment error). The ratio is
     learned per interface, clipped to 1–4;
+  - depth slope: a microtubule tilted against the section normal, whose tips sit below the
+    two faces, travels ``tan(tilt) × depth`` in-plane between them (``depth``: the two tips'
+    summed distance from their faces), so its partner is expected further along its
+    direction of travel. The offset is measured against a fraction of that distance, fitted
+    per interface (0–1) from the pairs the model takes for joins. The fraction stays 0
+    unless the fit is precise and its evidence is spread over the equivalent of at least 20
+    pairs;
   - neighbours: each offset is measured against the mean offset of the neighbouring ends'
     likely partners, so a shared local residual shift does not count against a pair;
   - angle: a half-normal on the 3D angle between the two travel directions;
@@ -567,6 +574,15 @@ _MIN_INPLANE = 0.25  # mean in-plane direction shorter than this: no "along" axi
 _ALONG_START, _ALONG_BOUNDS = 2.0, (1.0, 4.0)
 _NEIGHBOUR_SHRINK = 2.0  # pseudo-count pulling the neighbour shift towards zero
 _NEIGHBOUR_START = 2  # EM iteration from which the neighbour shift is used
+# Depth slope. A straight microtubule tilted against the section normal travels
+# tan(tilt) × depth in-plane between two tips that lie ``depth`` apart in z (their summed
+# distance from the faces): the pair's "reach". The partner is expected a fitted fraction of
+# the reach further along the direction of travel.
+_REACH_MAX_TAN = 6.0  # about 80° from the normal; beyond it tan(tilt) is mostly tracing error
+_SLOPE_BOUNDS = (0.0, 1.0)  # 0: no effect; 1: the geometric value
+_SLOPE_MIN_RESP = 0.5  # lowest responsibility (chance of being a join) of a pair in the fit
+_SLOPE_MAX_SE = 0.25  # used only when its standard error is below a quarter of its range ...
+_SLOPE_MIN_PAIRS = 20.0  # ... and its evidence is spread over the equivalent of this many pairs
 
 
 def _offset_distance(disp, along_unit, tilted, ratio):
@@ -576,6 +592,32 @@ def _offset_distance(disp, along_unit, tilted, ratio):
     return np.sqrt(side2 + (along / np.where(tilted, ratio, 1.0)) ** 2)
 
 
+def _depth_slope(reach, along, weight, ratio):
+    """Fraction of its reach by which a pair is offset along the microtubule.
+
+    Weighted least squares through the origin of the along offsets on the reaches, one entry
+    per pair. Each pair's lever is ``weight × reach²``.
+
+    :param reach: ``tan(tilt) × depth`` of each pair, in Å.
+    :param along: each pair's offset along the microtubule, in Å.
+    :param weight: the offset model's weight of each pair (responsibility × heavy-tail weight
+        ÷ variance), so ``ratio / sqrt(sum of levers)`` is the slope's standard error.
+    :param ratio: the along/sideways slack ratio.
+    :return: ``(fitted, determined)``. ``fitted`` is clipped to :data:`_SLOPE_BOUNDS` (0
+        without any lever). ``determined``: the standard error is below
+        :data:`_SLOPE_MAX_SE` and the levers are spread over the equivalent of at least
+        :data:`_SLOPE_MIN_PAIRS` pairs (``(Σ lever)² / Σ lever²``: 1 when one pair carries
+        everything, N when N pairs carry equal shares).
+    """
+    lever = weight * reach**2
+    total, squares = float(lever.sum()), float((lever**2).sum())
+    if total <= 0.0 or squares <= 0.0:  # no lever, or levers too small to count
+        return 0.0, False
+    fitted = float(np.clip((weight * reach * along).sum() / total, *_SLOPE_BOUNDS))
+    worth = total**2 / squares
+    return fitted, bool(ratio / np.sqrt(total) < _SLOPE_MAX_SE and worth >= _SLOPE_MIN_PAIRS)
+
+
 def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neighbour_width_A):
     """Log likelihood ratio *same microtubule* vs *unrelated* for every (ref, mov) pair.
 
@@ -583,8 +625,13 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
     no partner, so the parameters come from all candidates weighted by how likely each is a
     continuation, not from a hard pairing truncated at a decision boundary.
 
-    :return: ``(log_ratio, along_ratio)``; ``log_ratio`` is ``-inf`` outside the candidate
-        set (in-plane offset above ``search_radius_A`` or 3D angle above ``max_angle_deg``).
+    The depth slope (see :func:`_depth_slope`) is 0 until a round finds it determined. From
+    then on the switch stays on and every remaining round uses its own fitted value, which
+    can itself be 0. If no round finds it determined, the result is the one without the term.
+
+    :return: ``(log_ratio, along_ratio, depth_slope)``; ``log_ratio`` is ``-inf`` outside the
+        candidate set (in-plane offset above ``search_radius_A`` or 3D angle above
+        ``max_angle_deg``).
     """
     n, m = len(ref), len(mov)
     P, Q = endpoints_xy(ref), endpoints_xy(mov)
@@ -595,17 +642,20 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
     za = np.array([e["zgap"] for e in ref], float)
     zb = np.array([e["zgap"] for e in mov], float)
 
-    disp0 = Q[None, :, :] - P[:, None, :]  # raw offset ref -> mov
+    disp_raw = Q[None, :, :] - P[:, None, :]  # raw offset ref -> mov
     angle = np.degrees(np.arccos(np.clip(Dr @ Dm.T, -1.0, 1.0)))  # both directions point +Z
     depth = za[:, None] + zb[None, :]
     mean_dir = 0.5 * (Dr[:, None, :2] + Dm[None, :, :2])
     md_norm = np.linalg.norm(mean_dir, axis=2)
     tilted = md_norm > _MIN_INPLANE
     along_unit = np.where(tilted[..., None], mean_dir / np.maximum(md_norm, 1e-9)[..., None], 0.0)
+    mean_z = 0.5 * np.abs(Dr[:, None, 2] + Dm[None, :, 2])
+    tan_tilt = np.minimum(md_norm / np.maximum(mean_z, 1e-3), _REACH_MAX_TAN)
+    reach = np.where(tilted, tan_tilt * depth, 0.0)
 
-    cand0 = (np.linalg.norm(disp0, axis=2) <= search_radius_A) & (angle <= max_angle_deg)
+    cand0 = (np.linalg.norm(disp_raw, axis=2) <= search_radius_A) & (angle <= max_angle_deg)
     if not cand0.any():
-        return np.full((n, m), -np.inf), _ALONG_START
+        return np.full((n, m), -np.inf), _ALONG_START, 0.0
 
     # Background: candidate density around each end, and the angle histogram of candidates.
     area = np.pi * search_radius_A**2
@@ -632,6 +682,9 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
     np.fill_diagonal(kernel, 0.0)
 
     s0, kappa, s_angle, ratio = 300.0, 0.2, 12.0, _ALONG_START
+    slope, use_slope = 0.0, False
+    shift = np.zeros((n, 2))
+    disp0 = disp_raw  # the raw offset less the depth prediction
     disp, cand = disp0, cand0
     dist = _offset_distance(disp, along_unit, tilted, ratio)
     nu = _T_DOF
@@ -658,12 +711,26 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
         resp_c = wc / ((1 - qb)[None, :] + wc.sum(0, keepdims=True))
         resp = 0.5 * (resp_r + resp_c)
 
+        if it >= 1:
+            # Depth slope, from the pairs the model takes for joins, with the offset model's
+            # own weights (as the spread below).
+            i, j = np.nonzero(cand & tilted & (resp >= _SLOPE_MIN_RESP))
+            var = s0**2 + (kappa * depth[i, j]) ** 2
+            weight = resp[i, j] * (nu + 2) / (nu + dist[i, j] ** 2 / var) / var
+            along = ((disp_raw[i, j] - shift[i]) * along_unit[i, j]).sum(1)
+            fitted, determined = _depth_slope(reach[i, j], along, weight, ratio)
+            use_slope = use_slope or determined
+            if use_slope:
+                slope = fitted
+                disp0 = disp_raw - slope * reach[..., None] * along_unit
         if it >= _NEIGHBOUR_START:
             # Offset relative to the neighbours' expected shift (shrunk towards zero).
             num = kernel @ (resp[..., None] * disp0).sum(1)
             shift = num / (kernel @ resp.sum(1) + _NEIGHBOUR_SHRINK)[:, None]
             disp = disp0 - shift[:, None, :]
             cand = cand0 & (np.linalg.norm(disp, axis=2) <= search_radius_A)
+        else:
+            disp = disp0
         if it >= 1:
             # Along/sideways slack ratio = ratio of the two offset standard deviations.
             k = cand & tilted
@@ -726,7 +793,7 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
         - 0.5 * (ln_bg_ref[:, None] + ln_bg_mov[None, :])
         + 0.5 * (np.log(qa / (1 - qa))[:, None] + np.log(qb / (1 - qb))[None, :])
     )
-    return np.where(cand, log_ratio, -np.inf), ratio
+    return np.where(cand, log_ratio, -np.inf), ratio, slope
 
 
 def _assign_positive(log_ratio) -> List[Tuple[int, int, float]]:
@@ -757,23 +824,30 @@ def decide_joins(
 
     Call it in the final, already aligned frame: it assumes the remaining offsets are small
     and smooth. Ends are ``{id, pos, dir, zgap}`` as :func:`mt_endpoints.face_endpoints`
-    returns them; a missing ``zgap`` counts as 0 (the tip on the face). Directions need not
-    be unit length.
+    returns them: the reference ends from the lower section's top face, the moving ends from
+    the upper section's bottom face. The depth slope reads the direction of travel from that
+    order and from the directions' sign; with the sides swapped or the directions reversed
+    it is fitted as 0 and does nothing. Directions need not be unit length.
 
     :param rho: endpoint spacing; sets the dedupe radius and a floor on the offset spread.
     :param search_radius_A: candidate partners lie within this in-plane distance (Å).
     :param max_angle_deg: and within this 3D angle between travel directions.
     :param neighbour_width_A: width of the Gaussian neighbourhood for the shared-shift term.
     :return: ``(matches, ref_xy, mov_xy, confidence, id_pairs)`` as :func:`match_sections`;
-        ``confidence`` also carries ``along_ratio``, the learned along/sideways slack ratio.
+        ``confidence`` also carries ``along_ratio``, the learned along/sideways slack ratio,
+        and ``depth_slope``, the fraction of ``tan(tilt) ×`` the two tips' summed depth by
+        which partners were expected further along the microtubule in the last round (0 when
+        no round found it determined, or when the last fit was not above 0). Both are absent
+        when a side has no ends.
     """
     ref = dedupe_endpoints(ref_endpoints, rho)
     mov = dedupe_endpoints(mov_endpoints, rho)
     if not ref or not mov:
         return _result([], ref, mov, rho)
-    log_ratio, along_ratio = _continuation_log_ratio(
+    log_ratio, along_ratio, depth_slope = _continuation_log_ratio(
         ref, mov, rho, search_radius_A, max_angle_deg, neighbour_width_A
     )
     out = _result(_assign_positive(log_ratio), ref, mov, rho)
     out[3]["along_ratio"] = float(along_ratio)
+    out[3]["depth_slope"] = float(depth_slope)
     return out

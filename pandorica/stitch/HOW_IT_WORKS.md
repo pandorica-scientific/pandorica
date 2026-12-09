@@ -248,11 +248,12 @@ happens to be nearby?* The answer weighs:
 ```mermaid
 flowchart TB
     P[Candidate pair:<br/>a tip on each side,<br/>within 250 nm and 60°] --> O[Offset between the tips<br/>sideways: strict<br/>along the fibre: more slack]
+    P --> S[Where a slanted fibre<br/>should come out<br/>on the other side]
     P --> N[That offset compared with<br/>the neighbours' shared shift]
     P --> A[Angle between<br/>the two directions]
     P --> Z[How deep each tip<br/>sits below the cut]
     P --> B[How crowded<br/>the area is]
-    O & N & A & Z & B --> L{Same microtubule<br/>more likely than<br/>an unrelated tip?}
+    O & S & N & A & Z & B --> L{Same microtubule<br/>more likely than<br/>an unrelated tip?}
     L -->|yes| J[Join · one partner each]
     L -->|no| U[Leave both unpaired]
 ```
@@ -261,6 +262,11 @@ flowchart TB
   too short shifts *along* its microtubule; a wrong partner usually sits
   *beside* it. So an offset along the fibre is forgiven about twice as much as
   the same offset sideways. How much exactly is measured on each cut.
+- **Slant and depth.** A microtubule that crosses the cut at a slant, with its
+  tips a little below the two cut faces, comes out further along its own
+  direction on the other side. Where enough clear pairs on a cut show this, the
+  place where the partner is expected moves along by the measured share. Where
+  they do not, nothing moves.
 - **Neighbours.** If a whole region is still shifted by the same amount, that
   shift is not held against any single pair in it.
 - **Angle** between the two travel directions, **depth** of each tip below the
@@ -360,9 +366,10 @@ any bending could hide a wrong rotation.)
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.8.0 finds **98%** of the curated joins, and **99%**
-of its joins are curated ones, leaving out 124 joins to pieces the curator
-deleted. Wrong-partner joins fell from 82 (version 1.5.0) to 1. One curated
+43 disputed cases), version 1.10.0 finds **98%** of the curated joins (1,207,
+ten more than version 1.9.0), and more than **99%** of its joins are curated
+ones, leaving out 130 joins to pieces the curator deleted. Wrong-partner joins
+fell from 82 (version 1.5.0) to 1. One curated
 stack is still a small test: the numbers say the method works on this kind of
 data, not that every stack will look the same.
 

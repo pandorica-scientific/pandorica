@@ -104,3 +104,11 @@ per-gap decision on the curated stack:
 Starting anywhere from 0 to 30 nm along the path gives the same result. Starting further away,
 whether measured along the path or as depth below the cut face, is worse: the part of the
 microtubule nearest the joint predicts its continuation best. The default stays.
+
+## Follow-up (2026-12-09)
+
+EXP-009 re-examined this result. Once one joint of a path is known, it and the piece's own bend
+explain 1.3% of the direction change at the next joint (430 true paths on the curated stack). A
+path therefore factorises into its joints, and the best whole-stack decision is the set of best
+per-gap decisions. The recommendation above, to test a path term that can only add joins, is
+withdrawn: there is no evidence for such a term to use.

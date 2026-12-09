@@ -388,12 +388,22 @@ def run_stitch(
         # is still safe to CONNECT. The volume already falls back to coarse for the
         # rejected warp.
         chain_accepted = [bool(iface.qc.chainable) for iface in result.base.interfaces]
+        # What the join decision fitted on each interface, for the record.
+        chain_fit = [
+            {
+                key: float(iface.confidence[key])
+                for key in ("along_ratio", "depth_slope")
+                if key in iface.confidence
+            }
+            for iface in result.base.interfaces
+        ]
         _say("--- Joints ---")
         rows = stitch.interface_rows(result, ds)
         for row in rows:
             _dev(
                 f"  {row['interface']:>16}: coarse={row['coarse_deg']:+7.1f}°  "
                 f"rel={row['relative_deg']:+7.2f}°  match={row['match_frac'] * 100:4.0f}%"
+                f"  along={row['along_ratio']:.2f}  depth_slope={row['depth_slope']:.2f}"
                 f"  warp_ok={row['warp_ok']!s:5}  qc_ok={row['qc_ok']!s:5}"
                 f"  chained={row['chained']!s:5}"
                 f"  coarse_flag={row['hybrid_flag']!s:5}"
@@ -475,6 +485,7 @@ def run_stitch(
         mt_warps = None
         chain_pairs = None
         chain_accepted = None
+        chain_fit = None
     t_stitch = time.perf_counter() - t
     _dev("")
     _dev("--- Global per-section poses (section 0 = gauge) ---")
@@ -526,6 +537,7 @@ def run_stitch(
             warp_coarse_px=warp_coarse_px,
             interface_id_pairs=chain_pairs,
             interface_accepted=chain_accepted,
+            interface_join_fit=chain_fit,
             progress=progress,
         )
 
