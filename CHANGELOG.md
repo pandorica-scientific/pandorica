@@ -41,9 +41,9 @@ files. The Amira output is byte-for-byte the same as before the format work (EXP
     (`imodtrans -i`).
   * *✨ New*: **the output keeps the input's format and data type.** Amira volumes give
     `stitched_volume.am`, MRC and TIFF volumes `stitched_volume.mrc`; Amira graphs give
-    `stitched_spatialGraph.am`, IMOD models `stitched_model.mod` (it opens on the stitched MRC in
-    3dmod). 16-bit, signed and float values keep their range on the CPU and the GPU; the GPU warp
-    used to clip to 0–255.
+    `stitched_spatialGraph.am`, IMOD models `stitched_model.mod` (IMOD's `imodmop` places it on the
+    stitched MRC where the input model sat on its section). 16-bit, signed and float values keep
+    their range on the CPU and the GPU; the GPU warp used to clip to 0–255.
   * *🔧 Changed*: **one format and one data type per stack.** Amira volumes mixed with MRC or TIFF
     volumes, or sections of different data types (Amira-only stacks too), stop the run before
     matching; an Amira stack of float sections used to be written as 8-bit garbage. Two volumes

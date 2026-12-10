@@ -201,7 +201,8 @@ def write_imod_model(
             np.column_stack([sel[:, 0] / px + 0.5, sel[:, 1] / px + 0.5, sel[:, 2] / px])
         )
     # The header flags of a model IMOD's point2model writes (bits 9-13 and 15, see
-    # tests/data/imod/on_full.mod), less bit 11; 3dmod and imodinfo read the result.
+    # tests/data/imod/on_full.mod), less bit 11. IMOD's imodinfo and model2point read the
+    # result (tests/test_io_imod.py).
     flags = (1 << 9) | FLAG_Z_FROM_MINUS_HALF | (1 << 12) | (1 << 13) | FLAG_TILT_OK
     nx, ny, nz = (int(v) for v in size_xyz)
     out = bytearray(b"IMODV1.2")

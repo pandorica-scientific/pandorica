@@ -361,7 +361,7 @@ def _corner_bbox(poses_px: Sequence[Pose], h: int, w: int) -> Tuple[int, int, np
 def _imod_frame(dataset, merged, px, h, full_z, hc, wc, wrote_volume):
     """Pixel size and ``(nx, ny, nz)`` for the stitched IMOD model.
 
-    With a stitched volume, its pixel size and size, so 3dmod shows the model on it.
+    With a stitched volume, its pixel size and size, so IMOD places the model on it.
     Without one (graph-only), the sections' pixel size and the points' extent.
     """
     if h is not None and wrote_volume:
