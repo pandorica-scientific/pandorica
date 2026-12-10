@@ -15,8 +15,12 @@ serial-section stitcher, operating on spatial graphs
         boundary ends → stage 1, warp search (search matcher + guarded TPS bootstrap)
         → stage 2, join decision (continuation model) → final warp → QC
     graph-only path:  coarse (spline-PCA + oriented ICP) → search match → relative rigid
-        fit → guarded TPS warp → join decision in the final frame → QC → global pose
+        fit → the same two stages from the posed ends → final warp → QC → global pose
         refinement (with priors)
+
+There is one warp at any time: every warp, in the search, in the decision and for the
+export, is fitted from the ends as the pose left them, onto the partners of the moment
+(:func:`_refit_frame`). No warp is applied on top of another.
 
 For each consecutive interface it matches the **top face of section n to the
 bottom face of section n+1**. Which ends are *joined* (one microtubule across the gap)
@@ -353,17 +357,30 @@ def register_section_stack(
             tangent_weight=warp_tangent_weight,
         )
 
-        # The search matches above aligned the sections; the joins are decided in the final
-        # frame (relative pose, then warp), as on the image-coarse path (see _find_joins).
-        mov_final = _apply_warp_to_eps(mov_rel, warp) if warp.accepted else mov_rel
+        # The search matches above aligned the sections. The joins are found from the posed
+        # ends as on the image-coarse path: search and refit the warp, then decide (see
+        # _find_joins).
         warp_kw = dict(eps=warp_eps, omega_max=warp_omega_max, grid_n=warp_grid_n, pad=warp_pad)
-        _, _, _, j_conf, id_pairs = _decide_in_frame(ref_eps, mov_final, rho_k, warp_kw)
+        _, j_conf, id_pairs, _, _ = _find_joins(ref_eps, mov_rel, rho_k, match_kwargs, warp_kw)
         ref_by = {int(e["id"]): e for e in ref_eps}
         mov_by = {int(e["id"]): e for e in mov_rel}
         j_ref = np.array([ref_by[a]["pos"][:2] for a, _, _ in id_pairs]).reshape(-1, 2)
         j_mov = np.array([mov_by[b]["pos"][:2] for _, b, _ in id_pairs]).reshape(-1, 2)
         j_ref_dirs = np.array([ref_by[a]["dir"][:2] for a, _, _ in id_pairs]).reshape(-1, 2)
         j_mov_dirs = np.array([mov_by[b]["dir"][:2] for _, b, _ in id_pairs]).reshape(-1, 2)
+        # The warp for the export and the QC is refitted on the decided joins, from the posed
+        # ends, as on the image-coarse path: the warp above knows only the pairs of the one
+        # search pass that the rigid fit used. An interface without joins keeps that warp.
+        if len(id_pairs) >= 2:
+            warp = fit_guarded_warp(
+                j_mov,
+                j_ref,
+                rho=rho_k,
+                src_tan=j_mov_dirs,
+                dst_tan=j_ref_dirs,
+                tangent_weight=warp_tangent_weight,
+                **warp_kw,
+            )
         # Shift spread on the real residual (before the warp), as on the image-coarse path.
         shifts = j_ref - j_mov
         j_conf = {
@@ -404,8 +421,9 @@ def register_section_stack(
 
 _BOOTSTRAP_MAX_PASSES = 6
 _BOOTSTRAP_MIN_GAIN = 0.01
-# Join decisions in stage 2: decide, warp on the decided pairs, decide again.
-_JOIN_ROUNDS = 2
+# Join decisions in stage 2: decide, refit the warp on the decided pairs and decide again,
+# until the joins repeat. This many decisions at most.
+_JOIN_MAX_ROUNDS = 25
 
 
 def _apply_warp_to_eps(endpoints, warp):
@@ -418,22 +436,64 @@ def _apply_warp_to_eps(endpoints, warp):
     return out
 
 
-def _decide_in_frame(ref_eps, movc, rho, warp_kw):
-    """Stage 2 of :func:`_find_joins`: decide the joins in an aligned frame.
+def _refit_frame(start_eps, id_pairs, ref_xy, rho, warp_kw):
+    """The unwarped moving ends, moved by ONE guarded warp fitted on the given pairs.
 
-    Runs the join decision, fits a guarded warp on its own pairs to take up what the search
-    left, and decides once more in that frame (:data:`_JOIN_ROUNDS` decisions in all).
-    Returns ``decide_joins``' result tuple from the last round.
+    There is one warp at any time. It is fitted from where the paired moving ends lie in
+    ``start_eps`` (before any warp) onto their partners ``ref_xy``, so a new warp replaces
+    the one before it and is never applied on top of it: an end that is newly paired, or no
+    longer paired, changes the whole field. Warps applied one on another pull the paired
+    ends onto each other a little more with every pass, which the join decision then reads
+    as a tighter offset spread than the data have.
+
+    :param start_eps: all moving ends at their unwarped positions; ids are unique.
+    :param id_pairs: ``(ref_id, mov_id, cost)`` of the pairs, row for row with ``ref_xy``.
+    :return: the moved copy of ``start_eps``, or ``None`` when no safe warp exists.
     """
-    for r in range(_JOIN_ROUNDS):
-        out = decide_joins(ref_eps, movc, rho)
-        _, rx, mxc, _, _ = out
-        if r == _JOIN_ROUNDS - 1 or len(rx) < 4:
-            break
-        w = fit_guarded_warp(mxc, rx, rho=rho, **warp_kw)
-        if not w.accepted:
-            break
-        movc = _apply_warp_to_eps(movc, w)
+    start_xy = {int(e["id"]): e["pos"][:2] for e in start_eps}
+    src = np.array([start_xy[int(b)] for _, b, _ in id_pairs]).reshape(-1, 2)
+    warp = fit_guarded_warp(src, ref_xy, rho=rho, **warp_kw)
+    return _apply_warp_to_eps(start_eps, warp) if warp.accepted else None
+
+
+def _decide_in_frame(ref_eps, frame, start_eps, rho, warp_kw):
+    """Stage 2 of :func:`_find_joins`: decide the joins, starting in an aligned frame.
+
+    Runs the join decision in ``frame``, refits the warp on the decided pairs (see
+    :func:`_refit_frame`) and decides again in that frame, until one of four things ends it:
+
+    * ``"repeat"``: the decision returned joins that an earlier one returned. Nothing changes
+      any more, or the joins go round in a loop;
+    * ``"few joins"``: fewer than four joins, which cannot pin a warp;
+    * ``"warp refused"``: no safe warp exists on the joins, so the frame cannot follow them;
+    * ``"limit"``: :data:`_JOIN_MAX_ROUNDS` decisions were made.
+
+    :param frame: the moving ends in the frame of the first decision.
+    :param start_eps: the same ends before any warp.
+    :return: ``decide_joins``' result tuple from the last decision; its confidence also
+        carries ``join_rounds``, the number of decisions made, and ``join_stop``, which of
+        the four ended the loop.
+    """
+    seen = []
+    for rounds in range(1, _JOIN_MAX_ROUNDS + 1):
+        out = decide_joins(ref_eps, frame, rho)
+        _, rx, _, _, id_pairs = out
+        joins = frozenset((a, b) for a, b, _ in id_pairs)
+        if joins in seen:
+            stop = "repeat"
+        elif len(rx) < 4:
+            stop = "few joins"
+        elif rounds == _JOIN_MAX_ROUNDS:
+            stop = "limit"
+        else:
+            seen.append(joins)
+            refit = _refit_frame(start_eps, id_pairs, rx, rho, warp_kw)
+            if refit is not None:
+                frame = refit
+                continue
+            stop = "warp refused"
+        break
+    out[3].update(join_rounds=rounds, join_stop=stop)
     return out
 
 
@@ -442,15 +502,16 @@ def _find_joins(ref_eps, mov_c0, rho, match_kwargs, warp_kw):
 
     **Stage 1 — warp search.** When the coarse pose leaves a spatially varying residual, a
     single match drops displaced but true pairs: the search matcher's gates expect partners
-    within about 1 ρ, and the uneven shrink leaves some 2–3 ρ apart. So each pass fits the
-    guarded TPS warp on the pairs it found, moves the moving ends by it and matches again
-    with the same gates. A false neighbour is not pulled along coherently by a smooth field,
-    so it still fails. The loop stops when the match fraction stops improving, when no safe
-    warp exists, or after :data:`_BOOTSTRAP_MAX_PASSES`; the frame of the best pass is kept.
+    within about 1 ρ, and the uneven shrink leaves some 2–3 ρ apart. So each pass refits the
+    guarded TPS warp on the pairs it found (see :func:`_refit_frame`), moves the unwarped
+    moving ends by it and matches again with the same gates. A false neighbour is not pulled
+    along coherently by a smooth field, so it still fails. The loop stops when the match
+    fraction stops improving, when no safe warp exists, or after
+    :data:`_BOOTSTRAP_MAX_PASSES`; the frame of the best pass is kept.
 
-    **Stage 2 — join decision.** In that frame :func:`matcher.decide_joins` decides which
-    ends continue (see :func:`_decide_in_frame`). The search matcher pairs as many ends as
-    its gates allow, which a warp needs but which also joins real microtubule ends to
+    **Stage 2 — join decision.** Starting in that frame :func:`matcher.decide_joins` decides
+    which ends continue (see :func:`_decide_in_frame`). The search matcher pairs as many ends
+    as its gates allow, which a warp needs but which also joins real microtubule ends to
     unrelated neighbours; the decision keeps a pair only when the continuation model
     prefers it.
 
@@ -460,23 +521,23 @@ def _find_joins(ref_eps, mov_c0, rho, match_kwargs, warp_kw):
     above its gate; ``best_frac`` (the best pass) scores a pose for the scale gate and the
     rescue's stretch recovery, which were tuned on the search matcher.
     """
-    movc = [dict(e) for e in mov_c0]
-    frame, best_frac, prev, first_frac = movc, -1.0, -1.0, 0.0
+    start = [dict(e) for e in mov_c0]
+    frame, best, best_frac, prev, first_frac = start, start, -1.0, -1.0, 0.0
     for i in range(_BOOTSTRAP_MAX_PASSES):
-        _, rx, mxc, conf, _ = match_sections(ref_eps, movc, rho, **match_kwargs)
+        _, rx, _, conf, id_pairs = match_sections(ref_eps, frame, rho, **match_kwargs)
         frac = conf.get("match_fraction", 0.0)
         if i == 0:
             first_frac = frac
         if frac > best_frac:
-            best_frac, frame = frac, movc
+            best_frac, best = frac, frame
         if len(rx) < 4 or frac - prev < _BOOTSTRAP_MIN_GAIN:
             break
         prev = frac
-        w = fit_guarded_warp(mxc, rx, rho=rho, **warp_kw)
-        if not w.accepted:
+        refit = _refit_frame(start, id_pairs, rx, rho, warp_kw)
+        if refit is None:
             break
-        movc = _apply_warp_to_eps(movc, w)
-    _, rx, _, conf, id_pairs = _decide_in_frame(ref_eps, frame, rho, warp_kw)
+        frame = refit
+    _, rx, _, conf, id_pairs = _decide_in_frame(ref_eps, best, start, rho, warp_kw)
     return rx, conf, id_pairs, first_frac, max(best_frac, 0.0)
 
 

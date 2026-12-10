@@ -504,3 +504,17 @@ def test_real_dataset_load_run_rows():
     rows = st.interface_rows(res_c, ds)
     assert len(rows) == len(ds) - 1
     assert {"interface", "hybrid_deg", "qc_ok"} <= set(rows[0])
+
+
+def test_rows_carry_the_decision_rounds_of_each_interface_and_why_they_ended():
+    c = np.column_stack([np.zeros(4), np.zeros(4), np.zeros(4), np.linspace(0.0, 300.0, 4)])
+    ds = io.Dataset(".", [io.Section(f"s{i}", i, None, None, c.copy()) for i in range(3)])
+    decided = core._warpless_interface(dict(IDENTITY))
+    decided.confidence.update(join_rounds=4, join_stop="repeat")
+    ifaces = [decided, core._failed_interface("too few matches")]  # the second: no decision
+    base = core.StitchResult(poses=[make_pose()] * 3, interfaces=ifaces, accepted=False)
+    res = SerialStitchResult(
+        poses=base.poses, base=base, hybrid=HybridCoarseResult(angles=[0.0, 0.0], records=[])
+    )
+    rows = st.interface_rows(res, ds)
+    assert [(r["join_rounds"], r["join_stop"]) for r in rows] == [(4, "repeat"), (0, "")]

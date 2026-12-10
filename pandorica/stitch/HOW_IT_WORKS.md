@@ -238,7 +238,9 @@ Obvious mismatched pairs are thrown out. The bend is then fitted on these pairs
 (see below), the stubs are moved by it, and they are paired again: true
 partners that the uneven shrink had pushed apart come within reach, while a
 false neighbour is not pulled along coherently. This repeats until the pairing
-stops improving.
+stops improving. There is only ever **one bend**: each time it is fitted afresh
+from where the stubs lay before any bending, so it changes whenever the pairs
+change and is never laid on top of an earlier bend.
 
 **Stage 2 — decide the joins.** In the frame stage 1 found, every candidate pair
 (a tip on each side, close enough and pointing roughly the same way) gets one
@@ -276,8 +278,9 @@ flowchart TB
 None of these is a fixed threshold tuned to one dataset: how strongly each
 counts is **learned on every cut** from the pairs themselves. Each tip gets at
 most one partner, and only when "same microtubule" wins. The bend is then fitted
-once more on the joined pairs and the question asked again, and the final bend
-and the QC use the joined pairs.
+afresh on the joined pairs and the question asked again, until the answer stops
+changing (it rarely takes more than a handful of rounds; 25 is the limit). The
+final bend and the QC use the joined pairs.
 
 **Bend to fit — safely.** The matched stub pairs say "this point should move
 to there." We honour them with a **thin-plate spline** (TPS) warp: imagine
@@ -366,10 +369,10 @@ any bending could hide a wrong rotation.)
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.10.0 finds **98%** of the curated joins (1,207,
+43 disputed cases), version 1.11.0 finds **98%** of the curated joins (1,207,
 ten more than version 1.9.0), and more than **99%** of its joins are curated
-ones, leaving out 130 joins to pieces the curator deleted. Wrong-partner joins
-fell from 82 (version 1.5.0) to 1. One curated
+ones, leaving out 129 joins to pieces the curator deleted. Wrong-partner joins
+fell from 82 (version 1.5.0) to none. One curated
 stack is still a small test: the numbers say the method works on this kind of
 data, not that every stack will look the same.
 

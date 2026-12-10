@@ -27,6 +27,7 @@ from pandorica.stitch import geometry as geo
 from pandorica.stitch.matching.mt_endpoints import face_endpoints
 from pandorica.stitch.pipeline import core
 from pandorica.stitch.pipeline.stitcher import stitch_sections
+from pandorica.stitch.transform.diagnostics import FieldCertificate
 from pandorica.stitch.transform.solver import (
     IDENTITY,
     apply_pose,
@@ -36,6 +37,7 @@ from pandorica.stitch.transform.solver import (
     pose_from_matrix,
     linear_part,
 )
+from pandorica.stitch.transform.warp import GuardedWarp
 
 _STEP = make_pose(0.5, 6.0, -3.0, 1.0)
 
@@ -467,3 +469,271 @@ def test_a_rotated_coarse_pose_leaves_continuing_directions_continuous():
     it = r.interfaces[0]
     assert len(it.id_pairs) >= 60
     assert it.qc.tangent_discontinuity_deg < 2.0
+
+
+# --------------------------------------------------------------------------- #
+# one warp at a time: every warp is fitted from the unwarped ends, never on a warp
+# --------------------------------------------------------------------------- #
+_WARP_KW = dict(eps=0.05, omega_max=1.0, grid_n=48, pad=0.1)
+
+
+def _wavy(glob):  # smooth residual of several ρ: one search pass does not find every pair
+    return 34.0 * np.column_stack([np.sin(glob[:, 1] / 80.0), np.cos(glob[:, 0] / 80.0)])
+
+
+def _record_warp_sources(monkeypatch):
+    """Every ``src_xy`` that ``core`` hands to ``fit_guarded_warp`` (the fit itself is real)."""
+    sources, real = [], core.fit_guarded_warp
+
+    def fit(src_xy, dst_xy, **kwargs):
+        sources.append(np.array(src_xy, dtype=float))
+        return real(src_xy, dst_xy, **kwargs)
+
+    monkeypatch.setattr(core, "fit_guarded_warp", fit)
+    return sources
+
+
+def _rows(xy):
+    return {tuple(np.round(p, 6)) for p in np.asarray(xy, dtype=float).reshape(-1, 2)}
+
+
+def test_find_joins_fits_every_warp_from_the_unwarped_ends(monkeypatch):
+    gt = _coarse_chain(2)
+    coords = _stack(gt, m=45, seed=5, residual=_wavy, spread=(60.0, 60.0))
+    ref_eps = face_endpoints(coords[0], "top")
+    mov_c0 = geo.transform_endpoints(face_endpoints(coords[1], "bottom"), _STEP)
+    sources = _record_warp_sources(monkeypatch)
+
+    core._find_joins(ref_eps, mov_c0, geo.endpoint_rho(ref_eps), {}, _WARP_KW)
+
+    unwarped = _rows(geo.endpoints_xy(mov_c0))
+    assert len(sources) >= 3  # the search refits, and so does the decision
+    for src in sources:
+        assert _rows(src) <= unwarped  # a warped position here means a warp went on a warp
+
+
+def test_graph_only_path_fits_every_warp_from_the_posed_ends(monkeypatch):
+    gt = _coarse_chain(2)
+    coords = _stack(gt, m=45, seed=5, residual=_wavy, spread=(60.0, 60.0))
+    sources = _record_warp_sources(monkeypatch)
+
+    res = core.register_section_stack(coords, [0.0])
+
+    rel = res.interfaces[0].relative
+    posed = _rows(
+        geo.endpoints_xy(geo.transform_endpoints(face_endpoints(coords[1], "bottom"), rel))
+    )
+    assert len(sources) >= 4  # after the rigid fit, in the search, in the decision, for the export
+    for src in sources:
+        assert _rows(src) <= posed
+
+
+def _end(i, x, y):
+    return {
+        "id": i,
+        "end": 0,
+        "pos": np.array([x, y, 0.0]),
+        "dir": np.array([0.0, 0.0, 1.0]),
+        "zgap": 0.0,
+    }
+
+
+# Four ends on a square, and spare ends 10, 11, ... for join sets that never repeat.
+_ENDS = [_end(0, 0.0, 0.0), _end(1, 50.0, 0.0), _end(2, 0.0, 50.0), _end(3, 50.0, 50.0)]
+_ENDS += [_end(10 + k, 25.0, 60.0 + k) for k in range(40)]
+_STRAIGHT = ((0, 0), (1, 1), (2, 2), (3, 3))
+_OTHER = ((0, 0), (1, 1), (2, 2), (3, 10))
+
+
+def _xy(ends):
+    return {int(e["id"]): np.array(e["pos"][:2], dtype=float) for e in ends}
+
+
+def _fake_decisions(monkeypatch, join_sets, shifts=()):
+    """``decide_joins`` returning the given join sets in turn (the last one for ever).
+
+    Decision ``k`` reports each partner ``shifts[k]`` away from where its moving end STARTED
+    (no shift when none is given), so the warp refitted on its joins is that shift and is
+    always safe. Returns the list of frames the decisions ran in: ``{id: xy}`` of the moving
+    ends, one entry per decision made.
+    """
+    at = _xy(_ENDS)
+    frames = []
+
+    def decide(ref_eps, mov_eps, rho):
+        k = len(frames)
+        joins = join_sets[min(k, len(join_sets) - 1)]
+        shift = np.array(shifts[k] if k < len(shifts) else (0.0, 0.0))
+        frames.append(_xy(mov_eps))
+        ref_xy = np.array([at[b] + shift for _, b in joins])
+        mov_xy = np.array([frames[-1][b] for _, b in joins])
+        return [], ref_xy, mov_xy, {}, [(a, b, 0.0) for a, b in joins]
+
+    monkeypatch.setattr(core, "decide_joins", decide)
+    return frames
+
+
+def _moved(ends, shift):
+    return {i: xy + np.array(shift) for i, xy in _xy(ends).items()}
+
+
+def _same_frame(got, want):
+    return got.keys() == want.keys() and all(np.allclose(got[i], want[i], atol=1e-6) for i in want)
+
+
+def test_each_decision_runs_in_the_start_frame_moved_by_the_one_refitted_warp(monkeypatch):
+    # The joins of decision 1 ask for a shift of 5 Å, those of decision 2 for 9 Å. Decision 2
+    # then runs with the ends 5 Å from where they started and decision 3 with them 9 Å from
+    # there: not 14 Å, which a warp on top of a warp would give.
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT, _OTHER], shifts=[(5.0, 0.0), (9.0, 0.0)])
+
+    core._decide_in_frame(_ENDS[:4], _ENDS, _ENDS, 50.0, _WARP_KW)
+
+    assert len(frames) == 3
+    assert _same_frame(frames[0], _moved(_ENDS, (0.0, 0.0)))
+    assert _same_frame(frames[1], _moved(_ENDS, (5.0, 0.0)))
+    assert _same_frame(frames[2], _moved(_ENDS, (9.0, 0.0)))
+
+
+def test_decision_does_not_refit_a_warp_on_fewer_than_four_joins(monkeypatch):
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT[:3], _STRAIGHT])
+    sources = _record_warp_sources(monkeypatch)
+
+    out = core._decide_in_frame(_ENDS[:4], _ENDS, _ENDS, 50.0, _WARP_KW)
+
+    assert len(frames) == 1  # three joins cannot pin a warp: the first decision stands
+    assert sources == []
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (1, "few joins")
+
+
+def test_decision_stops_when_the_refitted_warp_is_refused(monkeypatch):
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT, _OTHER], shifts=[(5.0, 0.0)])
+    refused = GuardedWarp(
+        FieldCertificate(-1.0, 0.0, 0.0, 0.05, 1.0, passed=False), 0.0, False, None
+    )
+    monkeypatch.setattr(core, "fit_guarded_warp", lambda src, dst, **kwargs: refused)
+
+    out = core._decide_in_frame(_ENDS[:4], _ENDS, _ENDS, 50.0, _WARP_KW)
+
+    assert len(frames) == 1  # an unsafe warp is never applied, so no decision follows it
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (1, "warp refused")
+
+
+def _fake_search(monkeypatch, fractions, shifts):
+    """``match_sections`` whose pass ``k`` pairs ``fractions[k]`` of the ends and reports each
+    partner ``shifts[k]`` away from where its moving end started. Returns the frames the
+    passes ran in, as :func:`_fake_decisions` does."""
+    at = _xy(_ENDS)
+    frames = []
+
+    def match(ref_eps, mov_eps, rho, **kwargs):
+        k = len(frames)
+        frames.append(_xy(mov_eps))
+        ref_xy = np.array([at[b] + np.array(shifts[k]) for _, b in _STRAIGHT])
+        mov_xy = np.array([frames[-1][b] for _, b in _STRAIGHT])
+        conf = {"match_fraction": fractions[k]}
+        return [], ref_xy, mov_xy, conf, [(a, b, 0.0) for a, b in _STRAIGHT]
+
+    monkeypatch.setattr(core, "match_sections", match)
+    return frames
+
+
+def test_each_search_pass_runs_in_the_start_frame_moved_by_the_one_refitted_warp(monkeypatch):
+    # Pass 1 asks for 5 Å, pass 2 for 9 Å: pass 3 runs 9 Å from the start, not 14 Å.
+    passes = _fake_search(monkeypatch, [0.5, 0.8, 0.7], [(5.0, 0.0), (9.0, 0.0), (13.0, 0.0)])
+    _fake_decisions(monkeypatch, [_STRAIGHT])
+
+    core._find_joins(_ENDS[:4], _ENDS, 50.0, {}, _WARP_KW)
+
+    assert len(passes) == 3  # the third pass pairs fewer ends, so the search ends there
+    assert _same_frame(passes[0], _moved(_ENDS, (0.0, 0.0)))
+    assert _same_frame(passes[1], _moved(_ENDS, (5.0, 0.0)))
+    assert _same_frame(passes[2], _moved(_ENDS, (9.0, 0.0)))
+
+
+def test_decision_starts_in_the_frame_of_the_best_search_pass(monkeypatch):
+    # Pass 2 paired the most ends, and it ran 5 Å from the start. The last pass ran 9 Å from it.
+    _fake_search(monkeypatch, [0.5, 0.8, 0.7], [(5.0, 0.0), (9.0, 0.0), (13.0, 0.0)])
+    decisions = _fake_decisions(monkeypatch, [_STRAIGHT])
+
+    _, _, _, first_frac, best_frac = core._find_joins(_ENDS[:4], _ENDS, 50.0, {}, _WARP_KW)
+
+    assert _same_frame(decisions[0], _moved(_ENDS, (5.0, 0.0)))
+    assert (first_frac, best_frac) == (0.5, 0.8)
+
+
+def test_decision_stops_as_soon_as_the_joins_repeat(monkeypatch):
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT])
+
+    out = core._decide_in_frame(_ENDS[:4], _ENDS, _ENDS, 50.0, _WARP_KW)
+
+    assert len(frames) == 2  # decide, refit the warp, decide again: nothing changed
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (2, "repeat")
+
+
+def test_decision_stops_when_the_joins_return_to_an_earlier_set(monkeypatch):
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT, _OTHER, _STRAIGHT, _OTHER])
+
+    out = core._decide_in_frame(_ENDS[:4], _ENDS, _ENDS, 50.0, _WARP_KW)
+
+    assert len(frames) == 3  # the third decision is the first one again: a loop, not progress
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (3, "repeat")
+
+
+def test_decision_gives_up_at_the_round_limit(monkeypatch):
+    never_twice = [((0, 0), (1, 1), (2, 2), (3, 10 + k)) for k in range(40)]
+    frames = _fake_decisions(monkeypatch, never_twice)
+    monkeypatch.setattr(core, "_JOIN_MAX_ROUNDS", 7)
+
+    out = core._decide_in_frame(_ENDS[:4], _ENDS, _ENDS, 50.0, _WARP_KW)
+
+    assert len(frames) == 7  # the eighth decision never happens
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (7, "limit")
+
+
+def test_registration_reports_the_decision_rounds_of_each_interface():
+    gt = _coarse_chain(3)
+    res = core.register_warps_to_coarse(_stack(gt, m=16, seed=1), gt)
+
+    # A clean stack: the second decision repeats the first, so the loop ends there.
+    assert [iface.confidence["join_rounds"] for iface in res.interfaces] == [2, 2]
+    assert [iface.confidence["join_stop"] for iface in res.interfaces] == ["repeat", "repeat"]
+
+
+def test_graph_only_path_searches_the_warp_before_it_decides():
+    # A residual of several ρ: the warp from one search pass leaves half the ends out of the
+    # decision's reach, and it joins many of them to a neighbour. Refitting the warp and
+    # searching again finds them, as on the image-coarse path. Section 0 holds microtubules
+    # 0..59, section 1 their continuations 60..119 in the same order.
+    def field(glob):
+        return 48.0 * np.column_stack([np.sin(glob[:, 1] / 80.0), np.cos(glob[:, 0] / 80.0)])
+
+    coords = _stack(_coarse_chain(2), m=60, seed=5, residual=field, spread=(80.0, 80.0))
+
+    # The jog cut after the decision is off: it is a separate filter and not under test.
+    res = core.register_section_stack(coords, [0.0], cut_vertical_jog_rho=0.0)
+
+    joins = {(a, b) for a, b, _ in res.interfaces[0].id_pairs}
+    assert joins == {(i, i + 60) for i in range(60)}
+
+
+def test_graph_only_warp_is_the_warp_of_the_decided_joins():
+    # The warp that is stored for the export and the QC is refitted on the decided joins, from
+    # the posed ends: after it, joined ends meet. A warp left over from the first search pass,
+    # which paired only part of them, leaves most joins more than 1 ρ apart on this stack.
+    def field(glob):
+        return 48.0 * np.column_stack([np.sin(glob[:, 1] / 80.0), np.cos(glob[:, 0] / 80.0)])
+
+    coords = _stack(_coarse_chain(2), m=60, seed=5, residual=field, spread=(80.0, 80.0))
+
+    it = core.register_section_stack(coords, [0.0], cut_vertical_jog_rho=0.0).interfaces[0]
+
+    ref_eps = face_endpoints(coords[0], "top")
+    ref = _xy(ref_eps)
+    mov = _xy(geo.transform_endpoints(face_endpoints(coords[1], "bottom"), it.relative))
+    src = np.array([mov[b] for _, b, _ in it.id_pairs])
+    dst = np.array([ref[a] for a, _, _ in it.id_pairs])
+    apart = np.linalg.norm(src + it.warp.displacement(src) - dst, axis=1)
+    assert len(it.id_pairs) == 60
+    assert it.warp.accepted
+    assert apart.max() < 0.1 * geo.endpoint_rho(ref_eps)

@@ -404,7 +404,9 @@ def run_stitch(
                 f"  {row['interface']:>16}: coarse={row['coarse_deg']:+7.1f}°  "
                 f"rel={row['relative_deg']:+7.2f}°  match={row['match_frac'] * 100:4.0f}%"
                 f"  along={row['along_ratio']:.2f}  depth_slope={row['depth_slope']:.2f}"
-                f"  warp_ok={row['warp_ok']!s:5}  qc_ok={row['qc_ok']!s:5}"
+                f"  rounds={row['join_rounds']}"
+                + (f" ({row['join_stop']})" if row["join_stop"] not in ("", "repeat") else "")
+                + f"  warp_ok={row['warp_ok']!s:5}  qc_ok={row['qc_ok']!s:5}"
                 f"  chained={row['chained']!s:5}"
                 f"  coarse_flag={row['hybrid_flag']!s:5}"
                 + (f"  [{row['reasons']}]" if row["reasons"] else "")

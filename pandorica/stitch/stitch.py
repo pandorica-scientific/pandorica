@@ -106,7 +106,10 @@ def interface_rows(result, dataset: Dataset) -> List[Dict]:
 
     Core columns come from the registration ``base``; the hybrid coarse angle and flag
     are added when available. ``along_ratio`` and ``depth_slope`` are the join decision's
-    fitted values (``nan`` for an interface without a decision).
+    fitted values (``nan`` for an interface without a decision). ``join_rounds`` is the
+    number of decisions made on the interface and ``join_stop`` what ended them: ``repeat``
+    (the joins of an earlier decision came back), ``few joins``, ``warp refused`` or
+    ``limit``. An interface that carries no decided joins has ``0`` and ``""``.
     """
     base = result.base
     rows: List[Dict] = []
@@ -118,6 +121,8 @@ def interface_rows(result, dataset: Dataset) -> List[Dict]:
             "match_frac": iface.qc.match_fraction,
             "along_ratio": float(iface.confidence.get("along_ratio", np.nan)),
             "depth_slope": float(iface.confidence.get("depth_slope", np.nan)),
+            "join_rounds": int(iface.confidence.get("join_rounds", 0)),
+            "join_stop": str(iface.confidence.get("join_stop", "")),
             "incoherence_rho": iface.qc.shift_incoherence_rho,
             "tangent_deg": iface.qc.tangent_discontinuity_deg,
             "warp_ok": bool(iface.warp.accepted),

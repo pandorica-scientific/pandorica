@@ -10,6 +10,67 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.11.0 (2026-12-10)</b></summary>
+
+📊 Curated stack: 1,207 of the 1,226 curated joins on both paths, the same number as in 1.10.0 (one
+curated join lost and one gained on each path); the image path's last wrong-partner join is gone
+(false joins 6 → 5; F1 0.940, graph-only 0.941). Without images, more joins on the three stacks
+without ground truth: MaleMeiosis 984 → 1,053, FemalePN 73 → 129, Monopoles 10,026 → 10,323, and
+99%, 88% and 99% of them are joins that the run with images also makes. These are not scored
+(EXP-010).
+
+* **🧵 Stitcher:**
+  * *🔧 Changed*: **one warp at a time.** The warp search and the join decision refit their warp
+    from the ends as the pose left them, onto the partners of the moment, so a new warp replaces the
+    one before it. Up to 1.10.0 each pass moved the already moved ends again: the paired ends crept
+    together with every pass, and the decision read a tighter offset spread than the data have
+    (with 25 such rounds the curated joins fell from 1,207 to 1,198).
+  * *🔧 Changed*: the join decision repeats **until the joins repeat.** It stops when a decision
+    returns joins that an earlier one returned, on fewer than four joins, on a refused warp, or
+    after 25 decisions (`_JOIN_MAX_ROUNDS`, in place of the fixed two of `_JOIN_ROUNDS`). It took 2
+    to 5 decisions per gap on the four test stacks, and ended on repeating joins on 42 of the 44
+    gaps. The private `_decide_in_frame` takes the unwarped ends as a new argument.
+  * *🔧 Changed*: the **graph-only path** finds its joins as the image path does, with the warp
+    search and the decision from the posed ends; it used to pair once, fit one warp and decide
+    twice. The warp it stores for the export and the QC is now refitted on the decided joins. After
+    that warp, joined tips lie a median 0.01–0.30 ρ apart per gap on three stacks (the warp stored
+    before: 0.01–0.87 ρ), and it passes the warp guard on 19 of the 22 gaps of the four stacks
+    (before: 10). The section poses of this path do not change.
+  * *✨ New*: the number of decisions per gap and what ended them (`repeat`, `few joins`,
+    `warp refused` or `limit`), as `confidence["join_rounds"]` and `confidence["join_stop"]`, as
+    two columns of `interface_rows`, and as `rounds=` in the joints line of the log.
+  * *🔧 Changed*: joins with images on the stacks without ground truth, so the changes are not
+    scored. FemalePN: the same 162. MaleMeiosis: 1,048 → 1,053 (7 new, 2 gone). Monopoles: 10,538 →
+    10,552 (28 new, 14 gone). Every interface is still accepted and chained. The section poses are
+    the same, with one exception: on Monopoles sec01→sec02, the interface whose rotation the rescue
+    takes from the microtubules, the rescue recovers a different stretch (1.016 × 0.937 → 1.029 ×
+    0.925), and the pose error against the hand-recorded pose falls from 829 to 539 Å.
+  * *🔧 Changed*: the microtubule stage takes longer. Without images about twice as long, as it
+    now runs the search loop and more decisions (curated 15 → 30 s, MaleMeiosis 9 → 19 s,
+    Monopoles 4.9 → 9.3 minutes). With images about 23% longer (curated 14 → 17 s, MaleMeiosis
+    10 → 12 s), which is a small part of a run with images. Peak memory was not measured.
+  * *⚠️ Known issues*: no ground truth confirms the change. On the curated stack it finds no more
+    curated joins. "Also made by the run with images" is agreement between two alignments, not a
+    score, and the joins that the run with images does not make rise on FemalePN (6 → 15) and
+    MaleMeiosis (9 → 11) while they fall on Monopoles (97 → 68).
+  * *⚠️ Known issues*: Monopoles sec10→sec11 without images has fewer joins than in 1.10.0 (994 →
+    975; with images 1,063). No safe warp exists on the joins of its second decision, so the loop
+    ends there; the log shows `rounds=2 (warp refused)`.
+  * *⚠️ Known issues*: an older bug in the search matcher's crossing repair (`uncross_pairs`) is
+    not fixed here. After swapping two crossed pairs it can give one moving tip to two search pairs
+    and leave another unpaired: 11 of 8,104 search pairs on the curated stack, 5 of 5,839 on
+    MaleMeiosis, none on FemalePN (runs without images). A one-line fix changed no join on the
+    curated stack, on FemalePN or on MaleMeiosis with images, and 5 joins on MaleMeiosis without
+    images (EXP-010).
+* **📝 Docs:** EXP-010, which also holds what was measured and left out: more decision rounds with
+  stacked warps (worse with every round), a search cost on distance alone (one curated join lost on
+  each path, none gained), and a limit on the growth of the offset spread (good on the curated
+  stack, harmful without images on two others). New page `docs/stitch-workflow.html`: the workflow
+  step by step, with the settings of every step. 14 new tests (336 → 350).
+
+</details>
+
+<details>
     <summary><b>1.10.0 (2026-12-09)</b></summary>
 
 📊 Curated stack, image path: 1,207 of the 1,226 curated joins found (1.9.0: 1,197; 10 gained, none
