@@ -587,7 +587,7 @@ def export_stitched(
             # Stream the warped section straight to a raw temp via f.write — regular
             # file I/O goes through the OS page cache, NOT process RSS, so nothing
             # larger than one GPU chunk is held in memory (a memmap, by contrast,
-            # keeps its pages resident). Assembled into the .am by to_am_streamed.
+            # keeps its pages resident). Assembled into the output file by the writer below.
             tf = join(output_dir, f"_tmp_sec{i:02d}.dat")
             with open(tf, "wb") as fout:
                 # The warp fields of this section on the node grid (canvas px): the low-Z

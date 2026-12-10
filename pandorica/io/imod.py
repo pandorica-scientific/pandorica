@@ -39,7 +39,6 @@ _MINX = struct.Struct(">18f")  # 72 bytes
 
 # Model header flag bits (numbered from 0).
 FLAG_Z_FROM_MINUS_HALF = 1 << 10
-FLAG_OTRANS_ORIGIN = 1 << 14
 FLAG_TILT_OK = 1 << 15
 FLAG_FLIPPED = 1 << 16
 # Object and contour flag bits.
@@ -201,6 +200,8 @@ def write_imod_model(
         contours.append(
             np.column_stack([sel[:, 0] / px + 0.5, sel[:, 1] / px + 0.5, sel[:, 2] / px])
         )
+    # The header flags of a model IMOD's point2model writes (bits 9-13 and 15, see
+    # tests/data/imod/on_full.mod), less bit 11; 3dmod and imodinfo read the result.
     flags = (1 << 9) | FLAG_Z_FROM_MINUS_HALF | (1 << 12) | (1 << 13) | FLAG_TILT_OK
     nx, ny, nz = (int(v) for v in size_xyz)
     out = bytearray(b"IMODV1.2")

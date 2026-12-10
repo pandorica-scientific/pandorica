@@ -282,7 +282,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
     <div class="panel bleed">
       <figure>
         <div class="diagram">
-<svg viewBox="0 18 1440 522" role="img" aria-label="The stitcher's default path in two lanes. Image lane: section volumes, boundary faces, then the image coarse pose, which sets rotation, shift and x/y stretch for every section; the poses go on to the image fill and the export. Microtubule lane: graphs, boundary ends, the same pose applied to the ends, matching, the guarded warp and the QC certificate. After the first pass, an MT rescue and scale gate correct poses where the microtubules do not match. The MT warp feeds the image fill. The export applies poses and warps to the volume and the graph and writes the stitched volume, the run log and the merged graph.">
+<svg viewBox="0 18 1440 522" role="img" aria-label="The stitcher's default path in two lanes. Image lane: section volumes, boundary faces, then the image coarse pose, which sets rotation, shift and x/y stretch for every section; the poses go on to the image fill and the export. Microtubule lane: graphs, boundary ends, the same pose applied to the ends, matching, the guarded warp and the QC certificate. After the first pass, an MT rescue and scale gate correct poses where the microtubules do not match. The MT warp feeds the image fill. The export applies poses and warps to the volume and the graph and writes the stitched volume, the run log and the merged graph, in the input's file formats.">
   <defs>
     <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path class="mk-ink" d="M0,0 L10,5 L0,10 z"/></marker>
     <marker id="ah-co" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path class="mk-co" d="M0,0 L10,5 L0,10 z"/></marker>
@@ -307,8 +307,8 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <!-- Image lane -->
   <rect class="b-io" x="24" y="100" width="130" height="110" rx="6"/>
   <text class="d-title" x="89" y="126" text-anchor="middle">Section volumes</text>
-  <text class="d-sub" x="89" y="150" text-anchor="middle">one .am image</text>
-  <text class="d-sub" x="89" y="166" text-anchor="middle">per section,</text>
+  <text class="d-sub" x="89" y="150" text-anchor="middle">.am, .mrc or .tif</text>
+  <text class="d-sub" x="89" y="166" text-anchor="middle">one per section,</text>
   <text class="d-sub" x="89" y="182" text-anchor="middle">read when needed</text>
   <line class="a" x1="154" y1="155" x2="196" y2="155" marker-end="url(#ah)"/>
 
@@ -349,7 +349,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <rect class="b-io" x="24" y="292" width="130" height="110" rx="6"/>
   <text class="d-title" x="89" y="316" text-anchor="middle">Microtubule</text>
   <text class="d-title" x="89" y="332" text-anchor="middle">graphs</text>
-  <text class="d-sub" x="89" y="356" text-anchor="middle">*_spatialGraph.am</text>
+  <text class="d-sub" x="89" y="356" text-anchor="middle">.am or .mod</text>
   <text class="d-sub" x="89" y="372" text-anchor="middle">rows id, x, y, z</text>
   <text class="d-sub" x="89" y="388" text-anchor="middle">in Å</text>
   <line class="a" x1="154" y1="347" x2="196" y2="347" marker-end="url(#ah)"/>
@@ -439,7 +439,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <line class="a" x1="1250" y1="132" x2="1282" y2="132" marker-end="url(#ah)"/>
   <rect class="b-io" x="1282" y="110" width="148" height="44" rx="6"/>
   <text class="d-title-s" x="1356" y="128" text-anchor="middle">Stitched volume</text>
-  <text class="op-s" x="1356" y="145" text-anchor="middle">stitched_volume.am</text>
+  <text class="op-s" x="1356" y="145" text-anchor="middle">.am or .mrc, as input</text>
   <line class="a" x1="1250" y1="222" x2="1282" y2="222" marker-end="url(#ah)"/>
   <rect class="b-io" x="1282" y="200" width="148" height="44" rx="6"/>
   <text class="d-title-s" x="1356" y="218" text-anchor="middle">Run log</text>
@@ -447,7 +447,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <line class="a" x1="1250" y1="312" x2="1282" y2="312" marker-end="url(#ah)"/>
   <rect class="b-io" x="1282" y="290" width="148" height="44" rx="6"/>
   <text class="d-title-s" x="1356" y="308" text-anchor="middle">Merged graph</text>
-  <text class="op-s" x="1356" y="325" text-anchor="middle">stitched_spatialGraph.am</text>
+  <text class="op-s" x="1356" y="325" text-anchor="middle">.am or .mod, as input</text>
 
   <!-- Run order -->
   <g class="badge"><circle cx="24" cy="100" r="9"/><text x="24" y="103.5" text-anchor="middle">1</text></g>
@@ -478,7 +478,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
     <div class="panel">
       <h3>How data moves through it</h3>
       <ol class="steps">
-        <li><b>Load.</b> The folder holds one image (<code>&lt;name&gt;_secNN.am</code>) and one graph (<code>&lt;name&gt;_secNN_spatialGraph.am</code>) per section, paired by name. The graphs load at once; each volume is read when a step needs it and dropped after. When every section has both, the path drawn above runs; <a href="#modes">section 4</a> covers the other cases.</li>
+        <li><b>Load.</b> The folder holds one image per section (Amira <code>.am</code>, MRC <code>.mrc</code>/<code>.rec</code> or a TIFF stack) and one graph (Amira <code>&lt;name&gt;_spatialGraph.am</code> or IMOD <code>&lt;name&gt;.mod</code>), paired by name; one volume format and one data type per stack. The pixel size comes from the file header or <code>--pixel-size</code>, and each graph is checked against its volume (points inside in x and y, at most a quarter of the thickness beyond a Z face; an IMOD model's pixel size, rotation, offset and flip). The graphs load at once; each volume is read when a step needs it and dropped after. When every section has both, the path drawn above runs; <a href="#modes">section 4</a> covers the other cases.</li>
         <li><b>Read the faces.</b> For the image: the maximum over the 10 outermost slices of each face, read at half resolution in all three axes (5 slices). For the microtubules: each microtubule's tip at the face, the end of its traced path nearer the face, kept when it lies within 100 nm of the face; its direction is the chord over 15–115 nm of path behind the tip. ρ is the median nearest-neighbour distance between the ends on section k's top face; the microtubule thresholds are multiples of it.</li>
         <li><b>Image coarse pose.</b> For each interface, the rotation that most image cells agree on, the shift, and, when it exceeds 2%, an x/y stretch. The relative poses compose into one absolute pose per section, with section 0 fixed. Interfaces the image cannot settle are marked for review in the log.</li>
         <li><b>Search, then decide.</b> The same relative pose moves section k+1's bottom ends onto section k's top ends. Stage 1 searches the warp: the matcher pairs as many ends as its gates allow, and a bootstrap of warp and re-match recovers pairs that one pass misses. Stage 2 decides the joins in the frame stage 1 found: a model fitted on this interface asks of each candidate pair whether it is more likely one microtubule or an unrelated end nearby, and keeps one partner per end only when it is; then it warps on those joins and decides once more.</li>
@@ -495,8 +495,8 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
       <table>
         <thead><tr><th>Stage</th><th>Holds</th><th>Shape</th></tr></thead>
         <tbody>
-          <tr><td>Section volume</td><td>Image intensities, with the pixel size from the file header.</td><td class="v">(Z, Y, X)</td></tr>
-          <tr><td>Section graph</td><td>One row per traced point: microtubule id, x, y, z in Å.</td><td class="v">(N, 4)</td></tr>
+          <tr><td>Section volume</td><td>Image intensities in the file's data type, with the pixel size from the file header or <code>--pixel-size</code>.</td><td class="v">(Z, Y, X)</td></tr>
+          <tr><td>Section graph</td><td>One row per traced point: microtubule id, x, y, z in Å (an IMOD model's pixel coordinates are converted).</td><td class="v">(N, 4)</td></tr>
           <tr><td>Boundary face</td><td>Maximum over the outer slices of one face: half resolution for the coarse pose, quarter resolution for the fill.</td><td class="v">(Y/2, X/2), (Y/4, X/4)</td></tr>
           <tr><td>Boundary end</td><td>Per microtubule end in the face band: id, position (x, y, z) and a unit direction.</td><td class="v">one per MT</td></tr>
           <tr><td>Pose</td><td>A 2 × 2 linear part <i>L</i> and a shift <i>t</i> in Å (<i>x</i>′ = <i>L x</i> + <i>t</i>); angle and scale are kept as a summary. <i>L</i> carries the x/y stretch.</td><td class="v">one per section</td></tr>
@@ -1028,10 +1028,10 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
     <!-- Export -->
     <div class="panel" id="inside-export">
       <h3>The export</h3>
-      <p class="small muted">Code: <code>export_stitched</code> in <code>stitch.py</code>; <code>accel.py</code> (GPU); <code>chain.py</code> (filaments); <code>pandorica/io/amira.py</code> (writing).</p>
+      <p class="small muted">Code: <code>export_stitched</code> in <code>stitch.py</code>; <code>accel.py</code> (GPU); <code>chain.py</code> (filaments); <code>pandorica/io/</code> (writing, in the input's format).</p>
       <figure>
         <div class="diagram inner">
-<svg viewBox="0 0 1010 300" role="img" aria-label="Inside the export. Left, three sections seen from the side with Z up. Each interface's warp is split in half: the section above takes plus half on its bottom face, the section below minus half on its top face. Inside a section the displacement blends linearly from its bottom face to its top face. Right, the wiring: the MT warp and the fill warp of an interface are summed if accepted, evaluated on an 8 pixel grid of the canvas and upsampled bilinearly, blended per slice and sampled, on the GPU in chunks of slices, then each section's slab is written to a temporary file and the slabs are joined into stitched_volume.am.">
+<svg viewBox="0 0 1010 300" role="img" aria-label="Inside the export. Left, three sections seen from the side with Z up. Each interface's warp is split in half: the section above takes plus half on its bottom face, the section below minus half on its top face. Inside a section the displacement blends linearly from its bottom face to its top face. Right, the wiring: the MT warp and the fill warp of an interface are summed if accepted, evaluated on an 8 pixel grid of the canvas and upsampled bilinearly, blended per slice and sampled, on the GPU in chunks of slices, then each section's slab is written to a temporary file and the slabs are joined into the stitched volume, an Amira or MRC file in the input's data type.">
   <text class="sec" x="10" y="14">ONE SECTION'S Z-BLEND, SEEN FROM THE SIDE (Z UP)</text>
   <rect class="slab" x="90" y="30" width="240" height="60"/>
   <rect class="slab" x="90" y="104" width="240" height="80"/>
@@ -1079,7 +1079,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
   <text class="op-t" x="775" y="224" text-anchor="middle">GPU: chunks of slices (CUDA, then Apple MPS); else CPU</text>
   <line class="a-s" x1="775" y1="238" x2="775" y2="252" marker-end="url(#ahs)"/>
   <rect class="op-fx" x="560" y="252" width="430" height="36" rx="4"/>
-  <text class="op-t" x="775" y="274" text-anchor="middle">write each slab to a temporary file; join them into stitched_volume.am</text>
+  <text class="op-t" x="775" y="274" text-anchor="middle">write each slab to a temporary file; join them into the .am or .mrc</text>
 </svg>
         </div>
         <figcaption><b>Z-blend</b> (always on). Each interface's warp is split between its two faces and blended through Z, so warping one joint does not move the next, at the cost of bending every face, section 0's top face included. Arrow lengths are illustrative.</figcaption>
@@ -1088,7 +1088,8 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <li><b>Canvas.</b> The box around every section's corners under its pose.</li>
         <li><b>Warp grid.</b> 8 canvas pixels (<code>warp_coarse_px</code>); 0 evaluates the spline at every pixel.</li>
         <li><b>GPU chunk.</b> With CUDA, as many slices as fit in half the free memory, from 1 to 64; Apple MPS reports no free memory, so it uses 4.</li>
-        <li><b>Memory.</b> Volumes are read slab by slab (the coarse pose and the image-fill read only the face slices); each warped slab is written straight to a temporary file and the files are joined into the <code>.am</code>, so the stitched volume is never in memory.</li>
+        <li><b>Memory.</b> Volumes are read slab by slab (the coarse pose and the image-fill read only the face slices); each warped slab is written straight to a temporary file and the files are joined into the output file, so the stitched volume is never in memory.</li>
+        <li><b>Formats.</b> Amira volumes give <code>stitched_volume.am</code>, MRC and TIFF volumes <code>stitched_volume.mrc</code>, in the input's data type (the GPU clamps to that type's range, not to 0–255). Amira graphs give <code>stitched_spatialGraph.am</code> with the labels below; IMOD models give <code>stitched_model.mod</code>, which opens on the stitched MRC in 3dmod.</li>
         <li><b>The graph.</b> Each section's points get its pose, the same Z-blended warp and a Z offset that stacks the sections by their slice counts. Microtubules paired across chainable interfaces are joined into one filament id (union–find); each joined filament is oriented so it reads continuously, and every decided join is kept (no joint is cut at export); single-point filaments are dropped. The graph carries labels for checking chains in a viewer: <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code>, <code>NJoints</code> and others.</li>
       </ul>
     </div>
@@ -1153,7 +1154,11 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
     <div class="panel stand">
       <div class="stand-row">
         <span class="status ok">Built</span>
-        <p><b>The default path, end to end</b> (pandorica 1.11.0): image coarse pose, microtubule warp search with the bootstrap, join decision, rescue and scale gate, image fill, Z-blended export on CPU, CUDA or MPS, with the merged, chained graph. 26 test files, all synthetic except three structure-only smoke tests on FemalePN.</p>
+        <p><b>The default path, end to end</b> (pandorica 1.11.0): image coarse pose, microtubule warp search with the bootstrap, join decision, rescue and scale gate, image fill, Z-blended export on CPU, CUDA or MPS, with the merged, chained graph. 35 test files, all synthetic except three structure-only smoke tests on FemalePN and the file-format fixtures, which IMOD's own programs make.</p>
+      </div>
+      <div class="stand-row">
+        <span class="status ok">Measured</span>
+        <p><b>File formats</b> (1.11.0): Amira volumes of every image type, MRC, TIFF stacks and IMOD models in; the input's format and data type out. The curated stack converted to MRC with IMOD models made by IMOD's <code>point2model</code>, at 8 and 16 bits, gives the same 1,343 joins and the same poses as the Amira files; the Amira output is byte-for-byte the one of the code before. The stitched volume of a converted stack can differ slightly: IMOD stores points as 32-bit floats, and that alone flips one smoothing choice of the fill at one curated gap (EXP-011). Not checked: Amira's row order for TIFF, contrast polarity, and the image steps on signed or float data with negative values.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
@@ -1210,6 +1215,8 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
           <tr><td><code>warp_tangent_weight</code></td><td class="v">0.4</td><td>Pull of the tangent points; 0 turns them off (library default 0.0).</td></tr>
           <tr><td><code>cut_vertical_jog_rho</code></td><td class="v">2.0</td><td>Jog cut for near-vertical pairs; 0 turns it off.</td></tr>
           <tr><td><code>cpd_coarse</code></td><td class="v">True</td><td>Coherent Point Drift rotation search (rescue; graphs-only path).</td></tr>
+          <tr><td><code>pixel_size</code></td><td class="v">None</td><td>Pixel size in Å for files without one (TIFF, uncalibrated MRC, IMOD models alone); a file that records a value more than 1% away stops the run.</td></tr>
+          <tr><td><code>imod_objects</code></td><td class="v">None</td><td>Objects of each IMOD model to read, from 1 (for example <code>1,3</code>); default every open object.</td></tr>
           <tr><td><code>downscale</code></td><td class="v">1</td><td>Export every n-th voxel in each axis.</td></tr>
           <tr><td><code>use_gpu</code> · <code>gpu_chunk</code></td><td class="v">None · None</td><td>GPU picked automatically (CUDA, then MPS, else CPU); chunk sized from free memory.</td></tr>
           <tr><td><code>warp_coarse_px</code></td><td class="v">8</td><td>Grid spacing (canvas pixels) for evaluating the warp; 0 = every pixel.</td></tr>

@@ -339,8 +339,9 @@ def run_stitch(
     if not use_mt and not has_vol:
         raise ValueError(
             "Nothing to stitch: sections lack both complete microtubule graphs "
-            "AND volumes. Provide *_spatialGraph.am for every section (MT-based "
-            "stitching) or .am volumes (image-only stitching)."
+            "AND volumes. Provide a graph for every section (Amira *_spatialGraph.am or "
+            "IMOD .mod: MT-based stitching) or a volume for every section (.am, .mrc, .rec, "
+            ".tif: image-only stitching)."
         )
     mode = "MT-based" if use_mt else "image-only"
     _say(f"  mode: {mode}\n")

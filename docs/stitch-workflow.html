@@ -336,7 +336,7 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
     <li data-role="chk"><a href="#step-7"><span class="rn">7</span><span class="rt">Check the cut</span><span class="rd">Accept it or flag it, and say why.</span></a></li>
     <li data-role="chk"><a href="#step-8"><span class="rn">8</span><span class="rt">Take a second look at weak cuts</span><span class="rd">The microtubules correct a wrong rotation or stretch.</span></a></li>
     <li data-role="img"><a href="#step-9"><span class="rn">9</span><span class="rt">Fill where there are no microtubules</span><span class="rd">Image patches pin the corners.</span></a></li>
-    <li><a href="#step-10"><span class="rn">10</span><span class="rt">Export</span><span class="rd">Write the volume and the joined graph.</span></a></li>
+    <li><a href="#step-10"><span class="rn">10</span><span class="rt">Export</span><span class="rd">Write the volume and the joined graph, in the input's format.</span></a></li>
   </ol>
   <p class="loop">Steps 4 to 7 run once for every cut between two sections. Step 8 then goes back to the cuts that look wrong and repeats steps 4 to 7 for those cuts only.</p>
 </section>
@@ -350,18 +350,25 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
   <p class="short">Read the input folder, pair each image with its microtubule graph, and decide which path to run.</p>
   <div class="block">
     <h3>What we do</h3>
-    <p>The input is one folder. Each section has an image volume and, usually, a graph of traced microtubules. Both are Amira files, and they are paired by name. Amira files saved as text (ASCII) and as binary are both read, for graphs and for volumes. No other file type is read.</p>
+    <p>The input is one folder. Each section has an image volume and, usually, a graph of traced microtubules, paired by name: the graph's name contains the volume's. A volume can be an Amira file (8-bit, 16-bit or decimal values, saved as binary or as text), an MRC file (<code>.mrc</code>, <code>.rec</code>) or a TIFF stack (<code>.tif</code>, one page per slice). A graph can be an Amira spatial graph or an IMOD model (<code>.mod</code>), in which every open line is one microtubule. One stack uses one volume format and one kind of value.</p>
 <pre>my_stack/
   cell_sec01.am                 image volume of section 1
   cell_sec01_spatialGraph.am    traced microtubules of section 1
   cell_sec02.am
   cell_sec02_spatialGraph.am
+  ...
+
+my_stack/                       the same with MRC and IMOD
+  cell_sec01.mrc
+  cell_sec01.mod
   ...</pre>
   </div>
   <div class="block">
     <h3>How we do it</h3>
     <ul>
-      <li><strong>The graphs are loaded at once.</strong> A graph is a table with one row per traced point: the number of its microtubule and the point's x, y and z in ångström (Å; 10 Å are 1 nm).</li>
+      <li><strong>The graphs are loaded at once.</strong> A graph is a table with one row per traced point: the number of its microtubule and the point's x, y and z in ångström (Å; 10 Å are 1 nm). IMOD models count in pixels and are turned into ångström with the pixel size.</li>
+      <li><strong>The pixel size must be known.</strong> Amira files and most MRC files record it. A TIFF stack does not, so it is given with <code>--pixel-size</code>. A file that records a value more than 1% away from the one given stops the run.</li>
+      <li><strong>Each graph must belong to its volume.</strong> With an MRC or TIFF volume, a point more than one voxel outside in x or y, or more than a quarter of the thickness above or below it, stops the run. Points a little above or below are kept and noted: traced lines often run past a trimmed volume. An IMOD model is also compared with what it records about its image (pixel size, rotation, cut-out offset, flip), and a model drawn on another image stops the run with the IMOD command that converts it.</li>
       <li><strong>The volumes are not loaded here.</strong> Each later step reads only the slices it needs and lets them go again, so the run needs little memory.</li>
       <li><strong>The stack must be stored with z pointing up.</strong> The files, sorted by name, must go up through the sample, and inside every file z must rise the same way. Then the top face of one section meets the bottom face of the next. The run does not check this (see Known limits).</li>
       <li><strong>The files decide the path.</strong> Microtubules are used only if every section has a graph, and the image only if every section has a volume.</li>
@@ -377,9 +384,22 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
       </tbody>
     </table>
     </div>
-    <p>A mistyped or empty folder stops the run before anything is written. Volumes saved as text (Amira ASCII) are read about 200 times slower than binary ones. The run warns about them and suggests saving them as binary.</p>
+    <p>A mistyped or empty folder stops the run before anything is written, and so does a stack that mixes formats or kinds of value. Volumes saved as text (Amira ASCII) are read about 200 times slower than binary ones. The run warns about them and suggests saving them as binary.</p>
   </div>
-  <p class="codeline">In the code: <code>load_dataset</code> in <code>pandorica/stitch/dataset.py</code>, <code>run_stitch</code> in <code>pandorica/stitch/cli.py</code>.</p>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>pixel_size</td><td class="v">from the files</td><td>Pixel size in Å for files that do not record one. A flag.</td></tr>
+        <tr><td>imod_objects</td><td class="v">every open object</td><td>Which objects of the IMOD models are microtubules, for example <code>1,3</code>. A flag.</td></tr>
+        <tr><td>beyond a face</td><td class="v">¼ of the thickness</td><td>How far above or below its volume a traced point may lie before the run stops.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>load_dataset</code> in <code>pandorica/stitch/dataset.py</code>, <code>run_stitch</code> in <code>pandorica/stitch/cli.py</code>; the readers in <code>pandorica/io/</code> (<code>amira.py</code>, <code>mrc.py</code>, <code>tiff.py</code>, <code>imod.py</code>).</p>
 </section>
 
 <!-- ================================================================== -->
@@ -841,6 +861,7 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
       <li><strong>The warps, shared half and half.</strong> Each cut has one combined warp: the microtubule warp plus the fill. Half of it moves the face above the cut. The other half moves the face below it the opposite way, so the two faces meet in the middle. Inside a section the warp fades evenly from one face to the other. Warping one cut therefore does not disturb the next.</li>
       <li><strong>Fast, and still exact.</strong> The warp is smooth, so it is worked out at a grid point every 8 pixels and filled in between. At every grid point the export solves which input point lands on that output pixel, instead of using a shortcut. That keeps the volume on the microtubules: 99% of microtubule points lie within 0.08 px of the volume on all four test stacks, and the worst lies 0.23 px away.</li>
       <li><strong>Little memory.</strong> Sections are read and warped a few slices at a time and written straight to disk. The stitched volume is never held in memory. A graphics card is used when there is one: CUDA first, then Apple MPS, otherwise the processor.</li>
+      <li><strong>The same kind of file and value.</strong> Amira volumes give an Amira volume, MRC and TIFF volumes an MRC volume. The values keep their kind: 8-bit stays 8-bit, 16-bit and decimal values keep their full range.</li>
     </ul>
   </div>
   <div class="block">
@@ -849,7 +870,8 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
       <li><strong>The same pose and warp.</strong> Every traced point gets the pose of its section and the warp of the slice it lies on, plus a z offset that stacks the sections.</li>
       <li><strong>The joins become filaments.</strong> Across every connected cut, the joined pieces get one filament number. A microtubule that crossed four sections is one line again. Its pieces are put in order so that it reads from one end to the other.</li>
       <li><strong>Every decided join is kept.</strong> Nothing is cut at export.</li>
-      <li><strong>Labels for checking.</strong> The graph carries labels such as <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code> and <code>NJoints</code>, so the joins can be inspected in a viewer.</li>
+      <li><strong>Labels for checking.</strong> An Amira graph carries labels such as <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code> and <code>NJoints</code>, so the joins can be inspected in a viewer.</li>
+      <li><strong>The same kind of graph.</strong> IMOD models give an IMOD model that opens on the stitched MRC in 3dmod; any Amira graph gives an Amira graph.</li>
     </ul>
   </div>
   <figure>
@@ -870,7 +892,7 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
     </table>
     </div>
   </div>
-  <p class="codeline">In the code: <code>export_stitched</code> in <code>stitch.py</code>; <code>chain.py</code> for the filaments; <code>accel.py</code> for the graphics card; <code>pandorica/io/amira.py</code> for the files.</p>
+  <p class="codeline">In the code: <code>export_stitched</code> in <code>stitch.py</code>; <code>chain.py</code> for the filaments; <code>accel.py</code> for the graphics card; <code>pandorica/io/</code> for the files.</p>
 </section>
 
 <!-- ================================================================== -->
@@ -881,8 +903,8 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
   <table>
     <thead><tr><th>File</th><th>What it holds</th></tr></thead>
     <tbody>
-      <tr><td><code>stitched_volume.am</code></td><td>The stitched volume.</td></tr>
-      <tr><td><code>stitched_spatialGraph.am</code></td><td>All microtubules in one graph, joined across the connected cuts.</td></tr>
+      <tr><td><code>stitched_volume.am</code> or <code>.mrc</code></td><td>The stitched volume, in the format and kind of value of the input (MRC for MRC and TIFF input).</td></tr>
+      <tr><td><code>stitched_spatialGraph.am</code> or <code>stitched_model.mod</code></td><td>All microtubules in one graph, joined across the connected cuts; an IMOD model when every graph was one.</td></tr>
       <tr><td><code>stitch_record.json</code></td><td>The section names, the pose of every section, the joins of every connected cut and the two fitted values of step 5. <code>pandorica score</code> reads this file.</td></tr>
       <tr><td><code>stitch_log.txt</code></td><td>The settings of the run, every cut in detail and the time each part took. With this file and the version number a run can be repeated exactly.</td></tr>
     </tbody>
@@ -898,7 +920,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
   <table>
     <thead><tr><th>Heading in the log</th><th>Steps</th><th>What the lines under it say</th></tr></thead>
     <tbody>
-      <tr><td><code>Loaded 5 sections</code></td><td class="v">1</td><td>Each section with its number of microtubules and whether it has a volume, then the path.</td></tr>
+      <tr><td><code>Loaded 5 sections</code></td><td class="v">1</td><td>Each section with its number of microtubules, its formats and its pixel size with where it came from; notes from loading; the formats read and written; then the path.</td></tr>
       <tr><td><code>Coarse poses from image</code></td><td class="v">2, 3</td><td>One line per cut: rotation, shift, the stretch if one was kept, and the share of cells that agree.</td></tr>
       <tr><td><code>MT fine residual warp</code></td><td class="v">4 to 7</td><td>One <code>aligning</code> line per cut while it is worked on, and <code>re-aligning</code> for a cut that step 8 sent back.</td></tr>
       <tr><td><code>Joints</code></td><td class="v">7</td><td>The verdict line of every cut, then <code>overall accepted</code>.</td></tr>
@@ -970,7 +992,8 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
     <li><strong>Round sections with nothing distinctive in them.</strong> The image can pick a wrong rotation there. With microtubules, step 8 catches it. Without them, check by eye.</li>
     <li><strong>The slant share is a fitted correction.</strong> It was chosen and measured on the one curated stack, where it ranged from 0.14 to 1.00 between cuts. It is not a property of the sample. One of the eight release checks of 1.10.0 failed on one cut of another stack, by less than its noise.</li>
     <li><strong>Each warp is tested alone.</strong> The export adds the microtubule warp and the fill of a cut. Their sum is not tested.</li>
-    <li><strong>Only Amira files.</strong> Volumes saved as MRC, REC or TIFF and graphs saved as IMOD models or CSV tables are not read. The file search still picks such files up: a volume then stops the run with an error about a missing Amira header, and a CSV graph counts as a section without microtubules.</li>
+    <li><strong>Some file checks are not made.</strong> The row order Amira uses for TIFF stacks is not checked (an Amira graph on a TIFF stack gets a note), nor is contrast (dark or bright microtubules). The image steps were tested on 8- and 16-bit values, not on signed or decimal values with negative numbers. IMOD models are not converted between images; IMOD's <code>imodtrans</code> does that.</li>
+    <li><strong>A stack in another format can stitch slightly differently.</strong> IMOD stores traced points with fewer digits than Amira. On the curated stack that alone changed one choice of the fill at one cut, and so the volume in places. The joins and the poses stayed the same.</li>
     <li><strong>A section stored upside down is not noticed.</strong> The run always compares the top face of one section with the bottom face of the next, and it tries rotations only, never a mirror image. In a test on the curated stack with one section turned over, both of its cuts came out with a rotation near 180° and no joins at all, and were marked for review. No message names the cause, and there is no option to flip a section.</li>
     <li><strong>The image steps count in pixels.</strong> The sizes of step 3 follow the size of the face in pixels, and the fill of step 9 uses fixed sizes: 16 × 16 cells, windows of 128 pixels. On a face twice as wide the fill has half as many cells per micrometre. Everything on the microtubule side is measured in nanometres or in ρ.</li>
     <li><strong>Without images, some stacks still get fewer joins.</strong> Since 1.11.0 the graphs-only path repeats pairing and warp as the default path does, and on two of the three other test stacks it then finds as many joins as with images, or nearly (1,053 and 1,053; 10,323 and 10,552). On the third it finds 129 where the default path finds 162. On one cut of a large stack it finds 975 where the default path finds 1,063: no safe warp could be fitted on the joins of its second decision, so the loop ended there. The log marks such a cut with <code>(warp refused)</code> after its number of decisions.</li>

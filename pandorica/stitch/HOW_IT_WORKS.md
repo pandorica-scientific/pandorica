@@ -90,15 +90,46 @@ its job:
 
 ---
 
+## What goes in and what comes out
+
+You give the tool a folder with one 3D image (a *volume*) per section, and, if you have them,
+the traced microtubules of each section (a *graph*). A graph belongs to the volume whose file
+name it contains: `sec01.mrc` and `sec01.mod`, or `sec01.am` and `sec01_spatialGraph.am`.
+
+- **Volumes** can come from Amira (`.am`, 8-bit, 16-bit or decimal values), from IMOD or other
+  tomography software (MRC files, `.mrc` or `.rec`), or be a TIFF stack (`.tif`, one page per
+  slice).
+- **Graphs** can be Amira spatial graphs or IMOD models (`.mod`). In an IMOD model each open
+  line is one microtubule; closed outlines and scattered points are skipped.
+
+What comes out is in the same kind of file you put in, with the same kind of values: Amira in,
+Amira out; MRC or TIFF in, MRC out; an IMOD model in, an IMOD model out, which opens on the
+stitched MRC in IMOD's viewer.
+
+Two things the tool needs to trust before it starts:
+
+- **The size of a pixel**, in ångström. Amira and most MRC files record it; a TIFF stack does not,
+  so you tell the tool with `--pixel-size`. If a file and you disagree by more than 1%, it stops
+  and asks.
+- **That each graph was traced on its own volume.** A model traced on a cut-out, binned or
+  rotated copy would land in the wrong place. The tool compares what the model records about its
+  image with the volume next to it, and stops with the IMOD command that converts the model if
+  they differ. Traced lines that run a little past the top or bottom of a trimmed volume are fine,
+  and noted in the log.
+
+The log names each section's formats and pixel size, and where that pixel size came from.
+
+---
+
 ## The pipeline at a glance
 
 ```mermaid
 flowchart TB
-    A[Stack of sections<br/>image volumes + optional MT graphs] --> B[1. COARSE — read the whole-slice move<br/>from the IMAGE:<br/>rotation + shift + stretch]
+    A[Stack of sections<br/>image volumes: Amira, MRC or TIFF<br/>+ optional MT graphs: Amira or IMOD] --> B[1. COARSE — read the whole-slice move<br/>from the IMAGE:<br/>rotation + shift + stretch]
     B --> C[2. Apply that same move<br/>to the microtubules too]
     C --> D[3. FINE, at every cut —<br/>find the real microtubule tips,<br/>search the bend, then decide which tips join;<br/>image features fill the gaps]
     D --> E[4. Check every joint<br/>QC certificate]
-    E -->|all pass| F[Stitched volume<br/>+ microtubules joined across the cuts]
+    E -->|all pass| F[Stitched volume<br/>+ microtubules joined across the cuts<br/>in the input's file format]
     E -->|any fail| G[Flag for review<br/>never silently wrong]
 ```
 
@@ -507,3 +538,8 @@ step runs and the fine bend relies on image features alone.
   rather than guessing, when no check is confident enough.
 - **QC certificate** — the per-interface report card that summarises every
   check; used to accept or flag each joint.
+- **Amira, MRC, TIFF** — three file formats for 3D images. Amira (`.am`) is the format of the
+  Amira program; MRC (`.mrc`, `.rec`) is the common format of electron microscopy, written by
+  IMOD and most reconstruction software; a TIFF stack stores one 2D image per page.
+- **IMOD model** — the file (`.mod`) in which IMOD's viewer, 3dmod, stores traced lines and
+  points. Its coordinates are in pixels of the image it was traced on.

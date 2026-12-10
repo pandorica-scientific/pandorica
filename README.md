@@ -43,6 +43,15 @@ from pandorica.stitch.cli import run_stitch
 run_stitch("path/to/sections")       # writes <input_dir>/stitched_output/
 ```
 
+The input folder holds one volume per section, with an optional microtubule graph whose name
+contains the volume's name (`sec01.mrc` and `sec01.mod`, or `sec01.am` and
+`sec01_spatialGraph.am`). Volumes can be Amira (`.am`; 8-bit, 16-bit or float), MRC (`.mrc`,
+`.rec`) or TIFF stacks (`.tif`, `.tiff`); graphs can be Amira spatial graphs or IMOD models
+(`.mod`). The output keeps the input's format and data type: Amira volumes give an Amira volume,
+MRC and TIFF volumes an MRC volume, and each kind of graph gives the same kind back. TIFF files
+carry no pixel size, so pass `--pixel-size` (Å). An IMOD model must be drawn on the volume it is
+paired with.
+
 Score a stitch against a curated ground truth: an Amira Serial Section Aligner
 `SerialSectionStack` file, or a truth JSON (format in
 [`pandorica/stitch/score.py`](pandorica/stitch/score.py)). It reports join recall,

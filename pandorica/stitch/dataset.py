@@ -30,11 +30,15 @@ from pandorica.io.amira import sort_tomogram_files
 # Kept short (≤ a few lines) so it renders cleanly inside the PANDORICA log header.
 _EXPECTED_LAYOUT = (
     "Expected per section — rename so the image and its graph pair:\n"
-    "  <name>_sec01.am | .mrc | .rec | .tif   image  (Amira: defines 'Lattice')\n"
-    "  <name>_sec01_spatialGraph.am | .mod    graph  (Amira spatial graph or IMOD model)\n"
+    "  <name>_sec01.am | .mrc | .rec | .tif | .tiff   image  (Amira: defines 'Lattice')\n"
+    "  <name>_sec01_spatialGraph.am | .mod           graph  (Amira spatial graph or IMOD model)\n"
     "The graph name must contain the image name; add a 'secNN' index."
 )
 _KNOWN_EXTS = (".am", ".mrc", ".rec", ".tif", ".tiff", ".mod")
+_MIXED_FORMATS = (
+    "the stack mixes Amira volumes with MRC or TIFF volumes; convert them to one format (the "
+    "output format follows the input)"
+)
 
 
 def _raise_no_sections(folder: str, load_errors: Optional[List[str]] = None) -> None:
@@ -419,10 +423,7 @@ def load_dataset(
     notes: List[str] = []
     formats = {volume_format(img) for img, _ in pairs if img is not None}
     if "amira" in formats and len(formats) > 1:
-        raise ValueError(
-            "the stack mixes Amira volumes with MRC or TIFF volumes; convert them to one "
-            "format (the output format follows the input)"
-        )
+        raise ValueError(_MIXED_FORMATS)
     if image_paths:
         paired = {c for c in coord_paths if c is not None}
         all_graphs = [
@@ -534,7 +535,7 @@ def stack_volume_type(dataset: Dataset) -> Tuple[Optional[str], Optional[np.dtyp
     if not seen:
         return None, None
     if len({f for _, f, _ in seen}) > 1:
-        raise ValueError("the stack mixes Amira volumes with MRC or TIFF volumes")
+        raise ValueError(_MIXED_FORMATS)
     types = {t for _, _, t in seen}
     if len(types) > 1:
         listing = ", ".join(f"{n} {t}" for n, _, t in seen)

@@ -1,0 +1,160 @@
+# How pandorica is built and released
+
+This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
+release on PyPI, which checks it passes on the way, and where each record of it is kept. It
+describes the process as it ran for 1.8.0 to 1.11.0.
+
+## Who does what
+
+- **The maintainer** (Robert Kiewisz) decides what is built, approves every design, chooses version
+  numbers, makes the commits (an assistant commits only when he says so for that task) and merges
+  pull requests. Merging to `main` publishes a release.
+- **Coding assistants** (Claude Code, Codex) write designs, plans, code, tests and documentation
+  under the maintainer's rules, and run the reviews and measurements described below. Every
+  decision an assistant takes on the maintainer's behalf is written down as a *ruling* and reported.
+- **Outside contributors** follow [CONTRIBUTING.md](../CONTRIBUTING.md): an issue first for larger
+  work, one change per pull request, tests, `black` and `flake8`, and a Developer Certificate of
+  Origin sign-off on every commit.
+
+## The life cycle
+
+```mermaid
+flowchart TB
+    subgraph S1[Design]
+        direction LR
+        Q[Question or idea] --> D[Design<br/>goals, anti-goals,<br/>approaches, checks]
+        D --> RD[Rubber-duck review<br/>a fresh agent<br/>reads it cold]
+        RD --> PL[Plan<br/>tasks and the tests<br/>that prove them]
+    end
+    subgraph S2[Build and check]
+        direction LR
+        B[Build<br/>test first, task by task,<br/>rulings in a ledger] --> M[Measure<br/>on real data;<br/>EXP record]
+        M --> CR[Code review<br/>a fresh reviewer,<br/>whole branch]
+        CR --> F[Fix pass<br/>a failing test<br/>per finding]
+        F --> C1[Commit<br/>the code]
+    end
+    subgraph S3[Document and release]
+        direction LR
+        DOC[Documentation<br/>changelog, READMEs,<br/>pages, diagrams] --> PS[Production scan<br/>and clean-up]
+        PS --> C2[Commit]
+        C2 --> PR[Pull request<br/>CI on three Pythons]
+        PR --> MG[Maintainer<br/>merges]
+        MG --> REL[CI publishes<br/>PyPI + GitHub release]
+    end
+    S1 --> S2 --> S3
+```
+
+The rubber-duck review sends questions that only the maintainer can answer back to him once, before the plan. Each step, and what it leaves behind:
+
+| Step | What happens | Record |
+|---|---|---|
+| Design | The intent and the why, goals, non-goals, anti-goals (what would make the change a failure even if it works), two or three approaches with their costs, the acceptance checks. The maintainer approves it. | `docs/superpowers/specs/` (kept locally, not in git) |
+| Rubber-duck review | A fresh agent, given only the design, asks what a builder could not decide alone. Its questions are answered in the design or brought to the maintainer once. | the revised design |
+| Plan | Tasks small enough to test one by one, the exact names and signatures shared between tasks, the tests that prove each task, and a *Review Focus*: the inputs most likely to break that no task tests yet. | `docs/superpowers/plans/` (local) |
+| Build | Every task starts with a test that fails for the right reason. A conflict or gap in the plan is decided, not waited on, and written down as `Ruling: what — why — cost if wrong`. | a ledger under `.superpowers/sdd/` (local, ignored by git) |
+| Measure | The acceptance checks run on real stacks, outside CI, against the version before the change. | `docs/experiments/EXP-NNN-*.md` and `docs/experiments/index.yaml` |
+| Code review | A reviewer that has not seen the work reads the whole branch against the design and plan, checks the Review Focus deliberately, and lists what it set aside. Findings are graded by their effect on a person using the software. | the review report; rulings in the ledger |
+| Fix pass | Critical and Important findings are fixed once, each with a test that failed first; the whole suite and the linters run after. Minor findings are listed for the maintainer, not fixed. | tests; ledger lines `Final: fixed …` |
+| Documentation | The changelog block, the READMEs, `HOW_IT_WORKS.md`, the workflow page, the stitch map, the diagrams and this document describe what the code now does. | the files themselves |
+| Production scan | The branch is searched for duplicated code, compatibility shims nothing uses any more, names that no longer exist, and leftovers from the work. | a clean-up commit |
+| Pull request | One pull request per release, from `release/X.Y.Z` to `main`. CI must pass. The maintainer merges. | the pull request |
+
+## Branches and versions
+
+```mermaid
+gitGraph
+    commit id: "1.10.0"
+    branch release-1.11.0
+    checkout release-1.11.0
+    commit id: "one warp (EXP-010)"
+    commit id: "file formats (EXP-011)"
+    commit id: "docs and clean-up"
+    checkout main
+    merge release-1.11.0 id: "1.11.0 on PyPI"
+```
+
+- `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
+  it, and did once (1.8.1, a bug fix pushed straight to `main` at his request); otherwise every
+  change arrives through a pull request. A push or merge to `main` publishes.
+- A release is built on a branch `release/X.Y.Z` (drawn above as `release-X.Y.Z`). Finished
+  earlier work on the branch gets its own commit before new work starts.
+- Work that was measured and not shipped stays on its own branch with its experiment record (for
+  example `item3/whole-stack-decision`, EXP-008).
+- The version lives in one place, `pandorica/_version.py`. `python scripts/sync_version.py` copies
+  it into the README's citation and `CITATION.cff`; the release date in `CITATION.cff` is set by
+  hand. The maintainer picks the number; removals have shipped as a minor version (1.8.0).
+- Every version has a block in `CHANGELOG.md`:
+  `<details><summary><b>X.Y.Z (YYYY-MM-DD)</b></summary> … </details>`, with emoji markers (📊
+  measured, ✨ new, 🔧 changed, 🐛 fixed, 🗑️ removed, ⚠️ known issue, 📝 docs). Unreleased work
+  sits in a block named `Unreleased` until the release.
+
+## Continuous integration and release
+
+```mermaid
+flowchart LR
+    E[pull request,<br/>or push to main] --> T[test on Python 3.11, 3.12, 3.14<br/>uv sync --frozen · pytest<br/>flake8 + black on 3.14<br/>sync_version --check]
+    T --> G[check named test<br/>passes only if every Python passed]
+    G -->|pull request| DONE[ready to merge]
+    G -->|push to main| RC[release check<br/>version not on PyPI yet?<br/>changelog block present?]
+    RC -->|new version| BLD[build sdist and wheel<br/>twine check]
+    BLD --> PYPI[publish to PyPI]
+    PYPI --> GHR[GitHub release vX.Y.Z<br/>notes = the changelog block]
+    RC -->|already on PyPI| STOP[nothing to release]
+```
+
+The workflow is `.github/workflows/ci.yml`. CI installs exactly the locked packages
+(`uv.lock`), so a run is reproducible; since 1.7.0 the lock pins fixed releases of every package
+with a GitHub security alert.
+
+## Tests and evidence
+
+- **The suite runs without the large datasets.** Tests that need the private FemalePN stack are
+  marked `data` and skip unless `PANDORICA_TEST_DATA` points to it. Tests that need IMOD's programs
+  or a GPU skip when those are missing, so CI on Linux runs everything else.
+- **Fixtures come from the reference tools.** The IMOD fixtures in `tests/data/imod/` are made by
+  IMOD's own programs (`make_fixtures.sh`), so the half-pixel rule, the origin sign and the model
+  checks are pinned by IMOD, not by pandorica's reading of its documentation.
+- **Existing output is guarded.** A golden test (`tests/test_amira_golden.py`) stitches a small
+  synthetic Amira stack and compares the bytes of the output with recorded digests, so a change
+  meant to leave Amira output alone cannot change it unnoticed.
+- **Accuracy is measured on real data.** `pandorica score` compares a stitch with a curated ground
+  truth (one stack so far: five sections, 1,226 reviewed joins). Every measured change has an
+  experiment record with its data kind (real or simulated), the code it ran on, the numbers, and
+  what was tried and not shipped.
+- **Style** is `black` (line length 100) and `flake8`, checked in CI.
+
+## Data, scratch work and privacy
+
+- Datasets and heavy outputs live on an external drive, never in git. The curated truth and the
+  measurement scripts are referenced from the experiment records by path.
+- Throwaway work goes to `scratch-workspace/` in the repository, which git ignores.
+- Designs, plans and the build ledger stay local; the experiment records, the changelog and the
+  pull request carry what others need.
+
+## How the code fits together
+
+```mermaid
+flowchart LR
+    DIR[(section folder)] --> L[load_dataset<br/>pair volumes and graphs,<br/>pixel size, checks]
+    subgraph IO[pandorica.io]
+        RD[readers<br/>Amira · MRC · TIFF · IMOD]
+        WR[writers<br/>Amira · MRC · IMOD]
+    end
+    RD --> L
+    L --> P[pipeline<br/>image coarse pose → microtubule search<br/>and join decision → guarded warp → QC<br/>→ image fill]
+    P --> X[export_stitched<br/>poses and warps on volume and graph]
+    X --> WR
+    X --> REC[stitch_record.json<br/>stitch_log.txt]
+    REC --> SC[pandorica score<br/>against a curated truth]
+```
+
+The stitcher's own stages are described in [`HOW_IT_WORKS.md`](../pandorica/stitch/HOW_IT_WORKS.md)
+(plain language), [`pandorica/stitch/README.md`](../pandorica/stitch/README.md) (reference), the
+workflow page [`docs/stitch-workflow.html`](stitch-workflow.html) (each step with its settings) and
+the stitch map [`docs/stitch-map.html`](stitch-map.html) (diagrams and what has been measured).
+
+## Licence
+
+pandorica is released under the PolyForm Noncommercial License 1.0.0; commercial licences are
+available ([COMMERCIAL.md](../COMMERCIAL.md)). Contributions are accepted under a Developer
+Certificate of Origin sign-off, which lets the maintainer offer them under both.

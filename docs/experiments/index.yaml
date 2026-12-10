@@ -84,3 +84,11 @@ experiments:
     refs: ["docs/experiments/EXP-010-one-warp-refitted-from-the-joins.md", "CHANGELOG.md [1.11.0]"]
     output: "Shipped in 1.11.0. Curated: 1,207 correct on both paths as in 1.10.0 (one lost, one gained on each); image path wrong partner 1 -> 0, false 6 -> 5; graph-only false 4 -> 4. Stacked warps with more rounds are harmful (25 rounds: 1,207 -> 1,198). Graph-only joins on stacks without truth: MaleMeiosis 984 -> 1,053, FemalePN 73 -> 129, Monopoles 10,026 -> 10,323 (99%, 88%, 99% also made by the 1.10.0 run with images; not scored). With images: FemalePN same 162, MaleMeiosis 1,048 -> 1,053, Monopoles 10,538 -> 10,552. Graph-only stored warp refitted on the joins: joined tips 0.01-0.87 -> 0.01-0.30 rho apart (median per gap). Not shipped: search cost on distance alone (one curated join lost on each path), a limit on the growth of the offset spread (harmful without images)."
     source: local-scratch
+  - id: EXP-011
+    date: "2026-12-11"
+    intent: "MRC, TIFF and IMOD formats: does the curated stack converted to MRC volumes and IMOD models (made by IMOD's point2model), at 8 and 16 bits, stitch as the Amira files do, and is the Amira output unchanged?"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-011-file-formats-on-the-curated-stack.md", "CHANGELOG.md [1.11.0]"]
+    output: "Shipped in 1.11.0. Same 1,343 joins and same poses at 8 and 16 bits; Amira output byte-identical to 8f7b342. 16-bit volume within 129 grey levels of 8-bit x 257 except 8 of 294 million voxels at 130. 8-bit MRC + IMOD voxels differ from Amira in 4.1%: the MRC pixel size read 23.2000008 A (fixed: short decimals) and IMOD's 32-bit points flip one image-fill smoothing choice at one gap (the same happens with Amira points rounded alike); MRC volumes with Amira graphs give identical voxels. Found and fixed: curated graphs run 2-11 slices past their trimmed volumes; Z overshoot up to a quarter of the thickness is now kept with a note."
+    source: local-scratch

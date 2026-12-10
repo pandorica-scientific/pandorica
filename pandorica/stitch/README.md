@@ -43,6 +43,52 @@ run_stitch("path/to/sections")          # writes <dir>/stitched_output/
   the physically-adjacent pair across the gap between section *n* and *n+1* is
   `top(n) ↔ bottom(n+1)`.
 
+## Input and output formats
+
+A folder holds one volume per section and, optionally, one graph whose file-name stem contains
+the volume's (`sec01.mrc` + `sec01.mod`; `sec01.am` + `sec01_spatialGraph.am`). Extensions are
+matched in any letter case; files starting with `.` are skipped. The readers live in
+`pandorica.io` and all return the same lazy `[Z, Y, X]` volume, read slab by slab.
+
+| Input | Read | Pixel size | Frame |
+|---|---|---|---|
+| Amira volume `.am` | byte, sbyte, short, ushort, float; binary (either byte order) or ASCII (`io/amira.py`) | header (BoundingBox) | Å from the BoundingBox corner (unchanged) |
+| MRC `.mrc` `.rec` | modes 0, 1, 2, 6, 12; byte order from the machine stamp; signed bytes; extended header; FEI row order (`io/mrc.py`) | cell / grid; a value below 2.5 Å counts as none | index: voxel *i* at *i* × pixel size, from 0 |
+| TIFF stack `.tif` `.tiff` | one page per slice; u1, i1, u2, i2, f4; rows in IMOD's order (`io/tiff.py`) | none: `--pixel-size` | index |
+| Amira spatial graph `.am` | `read_segmented_points` (unchanged) | Å | Amira: the volume's frame; MRC/TIFF: the index frame |
+| IMOD model `.mod` | open objects, one microtubule per contour (`io/imod.py`); `--imod-objects` picks objects | the paired volume's; alone: the model's, or `--pixel-size` | index = model coordinate − 0.5 in x and y |
+
+Rules (each refusal names the file and, where one exists, the fix):
+
+* **One volume format and one data type per stack.** Amira with MRC or TIFF, or sections of
+  different types, stop before matching (`stack_volume_type`).
+* **Pixel size.** A file's own calibration wins; `--pixel-size` fills in where there is none, and
+  a calibration that differs from it by more than 1% stops the run. Amira files ignore the option.
+  32-bit header values are read as the shortest decimal that stores to them (23.2, not
+  23.2000008).
+* **A model must be drawn on its paired volume.** An IMOD model is refused when its Z convention is
+  the old one (flag bit 10), when it was saved flipped, when its `MINX` record shows another pixel
+  size (>1%), rotation (>0.01°) or subvolume offset (>0.01 voxel), and next to an Amira volume. The
+  message names `imodtrans -i <volume> <model> converted.mod`; models are not converted here.
+* **Points against the volume.** With an MRC or TIFF volume, a graph point more than one voxel
+  outside in X or Y, or more than a quarter of the thickness beyond a Z face, stops the run;
+  points beyond a Z face by less are kept with a note (`io/volume.points_outside`). An Amira graph
+  that fits its MRC only when moved by the header origin stops the run, naming the origin.
+* **Pairing.** Two volumes with one name stem, or an IMOD model and another graph for one
+  volume, stop the run; an IMOD model beside an Amira volume that has an Amira graph is left out
+  with a note.
+
+| Output | When | Written as |
+|---|---|---|
+| `stitched_volume.am` | Amira volumes | the input's lattice type, little-endian; 8-bit output byte-for-byte as before |
+| `stitched_volume.mrc` | MRC or TIFF volumes | MRC2014, little-endian, the input's mode; 8-bit stored signed with IMOD's flag |
+| `stitched_spatialGraph.am` | any Amira graph | as before |
+| `stitched_model.mod` | every graph is an IMOD model | one open object, contours in index + 0.5, `MINX` and pixel size of the stitched volume |
+
+Limits: Amira's row order for TIFF is not checked (an Amira graph on a TIFF stack gets a note);
+contrast polarity is not checked; the image steps were not measured on signed or float data with
+negative values. Measured on the curated stack in EXP-011.
+
 ## Method
 
 Two coarse modes share the same fine-warp + QC machinery: **(a) image-coarse →
@@ -152,8 +198,10 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    into a shared canvas — each interface warp is split half-and-half between the two
    sections it joins and blended linearly through Z — with optional image-fill of
    MT-free regions (`stitch.py`, `transform/applier.py`, `image_warp.py`); GPU is
-   auto-selected and memory-bounded (`accel.py`). Outputs: a stitched `.am`
-   volume, a merged `*_spatialGraph.am`, and a detailed log.
+   auto-selected and memory-bounded (`accel.py`). Outputs, in the input's format and data
+   type (see *Input and output formats*): the stitched volume (`stitched_volume.am` or
+   `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or
+   `stitched_model.mod`), `stitch_record.json` and a detailed log.
 
    Two export kwargs (both surfaced as `run_stitch` and CLI flags) tune cost vs
    fidelity:
@@ -291,6 +339,14 @@ matching/        boundary ends (mt_endpoints), search matcher + join decision (m
                  point-pair rigid / affine fits (mt_transform)
 transform/       pose algebra + global solve, guarded TPS warp, slice applier, diagnostics
 pipeline/        registration core, serial-section orchestrator, QC
+
+pandorica.io (file formats, shared with other tools):
+amira            Amira volumes (every image type), spatial graphs, SerialSectionStack
+mrc              MRC reader and writer (no library)
+tiff             TIFF stack reader (OpenCV)
+imod             IMOD binary model reader and writer, model-on-volume checks
+volume           extension -> reader dispatch; graph points against a volume
+_raw             shared lazy slab reader (RawVolume), placeholder pixel size, 32-bit header values
 ```
 
 ## Related work
@@ -404,8 +460,8 @@ deformation modes, and biological priors all differ.
   partly-empty output canvas. The warp-time half was tried and dropped (EXP-007): warping each
   section only over the canvas window it can reach gave a byte-identical volume but saved no
   time (export −4% to +1% on the GPU, −3% on the CPU; the time goes to reading, field
-  evaluation and writing) and raised peak memory. The uncompressed `.am` that pandorica writes
-  stores every voxel; only a compressed encoding (e.g. AmiraMesh `HxZip`) or another output
+  evaluation and writing) and raised peak memory. The uncompressed `.am` or `.mrc` that pandorica
+  writes stores every voxel; only a compressed encoding (e.g. AmiraMesh `HxZip`) or another output
   format could save disk, and whether Amira and other readers accept that is untested.
 - [ ] **Loop-closure / multi-gap MT constraints** — the global pose solve
   currently decouples per interface (no shared landmarks across gaps); coupling
@@ -419,11 +475,12 @@ deformation modes, and biological priors all differ.
   decided joint by joint and a whole-stack decision can only repeat the per-gap ones. The earlier
   advice to pick this up with a path term is withdrawn.
 - [x] **Stream volume writing** — the warp output streams to raw temps via
-  `f.write` and the `.am` is assembled with `to_am_streamed` (`copyfileobj`), so
+  `f.write` and the output file is assembled with `write_amira_volume_streamed` or
+  `write_mrc_volume_streamed` (chunked copies), so
   the full stitched volume is never held in RAM. Since 1.9.0 the CPU warp also writes
   slice by slice.
 - [x] **Lazy input slabs** — since 1.9.0 each section volume is read slab by slab
-  (`io.amira.LazyAmiraVolume`, `Section.open_volume`): the coarse pose and the image-fill read
+  (`io.amira.LazyAmiraVolume`, and since 1.11.0 the MRC and TIFF readers; `Section.open_volume`): the coarse pose and the image-fill read
   only the face slices, and export reads one slice (CPU) or one chunk (GPU) at a time. Peak memory
   at full resolution: FemalePN 6.95 → 2.39 GB, MaleMeiosis 2.18 → 1.12 GB, with byte-identical
   output (EXP-007).

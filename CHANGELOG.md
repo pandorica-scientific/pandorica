@@ -19,6 +19,55 @@ without ground truth: MaleMeiosis 984 → 1,053, FemalePN 73 → 129, Monopoles 
 99%, 88% and 99% of them are joins that the run with images also makes. These are not scored
 (EXP-010).
 
+📊 New file formats: the curated stack converted to MRC volumes with IMOD models (made by IMOD's
+own `point2model`), at 8 and at 16 bits, gives the same 1,343 joins and the same poses as the Amira
+files. The Amira output is byte-for-byte the same as before the format work (EXP-011).
+
+* **💾 File formats:**
+  * *✨ New*: **MRC volumes** (`.mrc`, `.rec`), read without a library and slab by slab: byte order
+    from the machine stamp, modes 0, 1, 2, 6 and 12 (8-bit, 16-bit signed and unsigned, 32-bit and
+    16-bit float), signed 8-bit, extended headers, FEI's reversed row order, IMOD's origin and tilt
+    angles. Complex, colour and 4-bit files are refused with a message.
+  * *✨ New*: **TIFF stacks** (`.tif`, `.tiff`, one page per slice; 8- and 16-bit, signed or not,
+    32-bit float), read with OpenCV one page at a time, rows in IMOD's order. TIFF has no pixel
+    size: pass `--pixel-size`.
+  * *✨ New*: **Amira volumes of every image type**: byte, sbyte, short, ushort and float (before:
+    byte only), in either byte order. Label fields, compressed lattices and files with more than
+    one lattice are refused with a message.
+  * *✨ New*: **IMOD models** (`.mod`) as microtubule graphs: each contour of an open object is one
+    microtubule; closed and scattered objects are skipped. A model must be drawn on the volume it is
+    paired with: its Z convention, flip, pixel size, rotation, subvolume offset and points are
+    checked, and a model drawn on another image stops with the IMOD command that converts it
+    (`imodtrans -i`).
+  * *✨ New*: **the output keeps the input's format and data type.** Amira volumes give
+    `stitched_volume.am`, MRC and TIFF volumes `stitched_volume.mrc`; Amira graphs give
+    `stitched_spatialGraph.am`, IMOD models `stitched_model.mod` (it opens on the stitched MRC in
+    3dmod). 16-bit, signed and float values keep their range on the CPU and the GPU; the GPU warp
+    used to clip to 0–255.
+  * *🔧 Changed*: **one format and one data type per stack.** Amira volumes mixed with MRC or TIFF
+    volumes, or sections of different data types (Amira-only stacks too), stop the run before
+    matching; an Amira stack of float sections used to be written as 8-bit garbage. Two volumes
+    with one name stem, or an IMOD model and another graph for one volume, stop with the file
+    names. An IMOD model next to an Amira volume is refused (3dmod cannot open Amira files), or left
+    out with a note when that volume has its own Amira graph.
+  * *🔧 Changed*: a graph more than one voxel outside its MRC or TIFF volume in X or Y, or more than
+    a quarter of the thickness beyond a Z face, stops the run; points beyond a Z face by less are
+    kept with a note (the curated graphs run 2–11 slices past their trimmed volumes). An Amira graph
+    that fits its MRC only when moved by the MRC's header origin stops the run, with the origin
+    named.
+  * *⚠️ Known issues*: not checked: Amira's row order for TIFF (an Amira graph on a TIFF stack gets
+    a note), contrast polarity, and the image steps on signed or float data with negative values.
+    IMOD models are not converted between images; that is `imodtrans -i`'s job.
+  * *⚠️ Known issues*: the same stack in another format can give a slightly different stitched
+    volume. IMOD stores points as 32-bit floats (0.002 Å here), and that alone flips one smoothing
+    choice of the image-fill warp at one curated gap; the Amira files with their points rounded the
+    same way flip it too. Joins and poses do not change.
+* **⌨️ CLI:**
+  * *✨ New*: `--pixel-size` (Å) for files without a calibration (TIFF, uncalibrated MRC, IMOD
+    models in pixels without a volume); a file whose own value differs by more than 1% stops the
+    run. `--imod-objects 1,3` reads only those objects of each IMOD model.
+  * *🔧 Changed*: the log lists each section's formats and pixel size with its source, the notes
+    from loading, and a `formats:` line with the formats and data type read and written.
 * **🧵 Stitcher:**
   * *🔧 Changed*: **one warp at a time.** The warp search and the join decision refit their warp
     from the ends as the pose left them, onto the partners of the moment, so a new warp replaces the
@@ -66,7 +115,11 @@ without ground truth: MaleMeiosis 984 → 1,053, FemalePN 73 → 129, Monopoles 
   stacked warps (worse with every round), a search cost on distance alone (one curated join lost on
   each path, none gained), and a limit on the growth of the offset spread (good on the curated
   stack, harmful without images on two others). New page `docs/stitch-workflow.html`: the workflow
-  step by step, with the settings of every step. 14 new tests (336 → 350).
+  step by step, with the settings of every step. EXP-011 (the formats on the curated stack). The
+  READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the formats. New
+  `docs/SDLC.md`: how pandorica is designed, built, checked and released, with diagrams. 206 new
+  tests (336 → 542), 192 for the formats, with fixtures made by IMOD's own programs
+  (`tests/data/imod/make_fixtures.sh`).
 
 </details>
 
