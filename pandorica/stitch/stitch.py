@@ -313,6 +313,8 @@ def _warp_volume_zblend(
     :param out_pts: ``[M, 2]`` output-grid ``(x, y)`` points (M = Hc*Wc).
     :param grid: the canvas node grid the fields live on.
     :param slice_inverse: callable ``k -> [n_y, n_x, 2]`` node field or ``None``.
+    :param dtype: output data type. Linear interpolation stays within the input's range,
+        and scipy rounds integer outputs to the nearest value, so no clipping is needed.
     :param out: optional writable binary file (anything with ``.write``): each warped
         slice's bytes are written in order and only one slice is held in memory; the
         file is returned. ``None`` returns the warped ``[Z, Hc, Wc]`` array. Unlike
@@ -331,8 +333,11 @@ def _warp_volume_zblend(
             src = apply_pose(inv_pose, pts)  # input (x, y)
             coords = np.vstack([src[:, 1], src[:, 0]])  # map_coordinates wants (row, col)
             last = e
+        src_k = volume[k]
+        if src_k.dtype == np.float16:  # scipy has no float16 interpolation
+            src_k = src_k.astype(np.float32)
         sl = (
-            map_coordinates(volume[k], coords, order=1, mode="constant", cval=0.0)
+            map_coordinates(src_k, coords, order=1, mode="constant", cval=0.0)
             .reshape(hc, wc)
             .astype(dtype)
         )
@@ -351,6 +356,20 @@ def _corner_bbox(poses_px: Sequence[Pose], h: int, w: int) -> Tuple[int, int, np
     wc = int(np.ceil(mx[0] - mn[0]))
     hc = int(np.ceil(mx[1] - mn[1]))
     return hc, wc, -mn  # offset (ox, oy) maps bbox-min -> (0, 0)
+
+
+def _imod_frame(dataset, merged, px, h, full_z, hc, wc, wrote_volume):
+    """Pixel size and ``(nx, ny, nz)`` for the stitched IMOD model.
+
+    With a stitched volume, its pixel size and size, so 3dmod shows the model on it.
+    Without one (graph-only), the sections' pixel size and the points' extent.
+    """
+    if h is not None and wrote_volume:
+        return px, (wc, hc, full_z)
+    if h is None:
+        px = next((s.pixel_size_full for s in dataset.sections if s.pixel_size_full), px)
+    hi = np.ceil(merged[:, 1:4].max(axis=0) / px).astype(int) + 1 if len(merged) else [1, 1, 1]
+    return px, tuple(int(v) for v in hi)
 
 
 def export_stitched(
@@ -423,6 +442,9 @@ def export_stitched(
         write_amira_volume_streamed,
         write_spatial_graph,
     )
+    from pandorica.io.imod import write_imod_model
+    from pandorica.io.mrc import write_mrc_volume_streamed
+    from pandorica.stitch.dataset import graph_output_format, stack_volume_type
 
     def _tick(msg: str, frac: float) -> None:
         if progress is not None:
@@ -458,6 +480,18 @@ def export_stitched(
             if not write_volume:
                 break
     poses_px = [pose_to_pixel(p, px) for p in poses]
+
+    # -- output formats: follow the input (Amira -> Amira; MRC/TIFF -> MRC; IMOD -> IMOD) --
+    graph_fmt = graph_output_format(dataset)
+    vol_fmt, vol_dtype = (
+        stack_volume_type(dataset) if (write_volume and h is not None) else (None, None)
+    )
+    if vol_fmt is not None:
+        # Readers give native byte order; files are written little-endian.
+        out_dtype = np.dtype(vol_dtype).newbyteorder("<")
+        log.append(f"volume out: {vol_fmt}, {np.dtype(vol_dtype).name}")
+    log.append(f"graph out:  {graph_fmt}")
+    full_z = hc = wc = 0  # stitched volume size; set when a volume is written
 
     n_iface = (len(warps) if warps is not None else 0) or (
         len(image_warps) if image_warps is not None else 0
@@ -584,10 +618,13 @@ def export_stitched(
                         inverse,
                         device=gpu_device,
                         chunk=effective_chunk,
+                        dtype=out_dtype,
                         out=fout,
                     )
                 else:
-                    _warp_volume_zblend(vol, inv_i, out_pts, grid, inverse, out=fout)
+                    _warp_volume_zblend(
+                        vol, inv_i, out_pts, grid, inverse, dtype=out_dtype, out=fout
+                    )
                 if not inverse.converged:
                     log.append(
                         f"  [{i}] {s.name}: WARNING the warp inverse did not converge "
@@ -607,10 +644,17 @@ def export_stitched(
             log.append(f"  [{i}] {s.name}: warped -> {(z, hc, wc)}{tag}")
 
         _tick("assembling volume", 0.9)
-        vol_path = join(output_dir, "stitched_volume.am")
-        # Concatenate the raw section slabs into the .am (file -> file via
-        # copyfileobj): no full volume in RAM, no resident memmap pages.
-        write_amira_volume_streamed(vol_path, [tf for tf, _ in temp], (full_z, hc, wc), px)
+        # Concatenate the raw section slabs into the output file (file -> file in
+        # chunks): no full volume in RAM, no resident memmap pages.
+        slabs, shape = [tf for tf, _ in temp], (full_z, hc, wc)
+        if vol_fmt == "mrc":
+            vol_path = join(output_dir, "stitched_volume.mrc")
+            write_mrc_volume_streamed(
+                vol_path, slabs, shape, px, dtype=out_dtype, label="stitched volume"
+            )
+        else:
+            vol_path = join(output_dir, "stitched_volume.am")
+            write_amira_volume_streamed(vol_path, slabs, shape, px, dtype=out_dtype)
         written["volume"] = vol_path
         log.append(f"\nstitched volume: {(full_z, hc, wc)} -> {vol_path}")
         for tf, _ in temp:
@@ -775,8 +819,13 @@ def export_stitched(
                     "MaxJointOverallDeg": labels["edge_max_joint_overall_deg"],
                 },
             }
-        graph_path = join(output_dir, "stitched_spatialGraph.am")
-        write_spatial_graph(graph_path, merged_arr, **write_fields)
+        if graph_fmt == "imod":
+            graph_path = join(output_dir, "stitched_model.mod")
+            g_px, g_size = _imod_frame(dataset, merged_arr, px, h, full_z, hc, wc, write_volume)
+            write_imod_model(graph_path, merged_arr, g_px, g_size)
+        else:
+            graph_path = join(output_dir, "stitched_spatialGraph.am")
+            write_spatial_graph(graph_path, merged_arr, **write_fields)
         written["graph"] = graph_path
         n_units = n_filaments if use_chain else int(merged_arr[:, 0].max()) + 1
         label = "filaments" if use_chain else "MTs"

@@ -25,7 +25,7 @@ from os.path import join
 from typing import Optional
 
 from pandorica._version import version as _VERSION
-from pandorica.stitch.dataset import load_dataset
+from pandorica.stitch.dataset import load_dataset, stack_formats_line
 from pandorica.stitch import stitch as stitch
 from pandorica.stitch import image_warp as imgwarp
 from pandorica.stitch import accel as accel
@@ -99,6 +99,19 @@ def _fmt_pose(p):
     )
 
 
+def _parse_objects(text: Optional[str]):
+    """``"1,3"`` -> ``(1, 3)``; ``None`` stays ``None``."""
+    if text is None or not str(text).strip():
+        return None
+    try:
+        objs = tuple(int(t) for t in str(text).replace(" ", "").split(",") if t)
+    except ValueError:
+        raise ValueError(f"--imod-objects takes object numbers like 1,3; got {text!r}") from None
+    if not objs or min(objs) < 1:
+        raise ValueError(f"--imod-objects numbers start at 1; got {text!r}")
+    return objs
+
+
 def _ascii_volume_summary(sections):
     """
     Identify ASCII Amira volumes among ``sections`` and report on them.
@@ -145,14 +158,17 @@ def run_stitch(
     workers: Optional[int] = None,
     allow_scale: bool = False,
     lambda_scale: float = 1.0,
+    pixel_size: Optional[float] = None,
+    imod_objects: Optional[str] = None,
     dev: bool = False,
     log=print,
 ) -> dict:
     """
     Stitch a folder of serial-section tomograms and write the output.
 
-    :param input_dir: folder of section ``.am`` images + ``*_spatialGraph.am``
-        (microtubules). Discovered/paired by ``sort_tomogram_files``.
+    :param input_dir: folder of section volumes (Amira ``.am``, MRC ``.mrc``/``.rec`` or
+        TIFF stacks) and microtubule graphs (Amira ``*_spatialGraph.am`` or IMOD ``.mod``),
+        paired by file name. Output files follow the input formats.
     :param output_dir: output folder (default ``<input_dir>/stitched_output``).
     :param image_fill: also align MT-free regions from image content (needs volumes).
     :param method: image-fill matching metric — ``'ncc'`` (default, cv2 FFT, fast),
@@ -190,6 +206,12 @@ def run_stitch(
         (only active with ``allow_scale=True``). Higher = pulled harder
         toward 1; default ``1.0`` is a mild bias that suppresses greedy's
         multiplicative scale drift while still letting the solve adapt.
+    :param pixel_size: pixel size in Å for files that carry none: TIFF stacks, MRC files
+        without a calibration (IMOD writes 1.0 Å then; anything below 2.5 Å counts as none),
+        and IMOD models in pixels without a volume. A file with its own calibration that
+        differs by more than 1% stops the run; Amira files ignore it.
+    :param imod_objects: IMOD object numbers to read as microtubules, as 3dmod numbers them
+        (for example ``1,3``); default every object of open contours.
     :param dev: stream the full per-interface internals, the dense QC table, the
         per-section pose matrices, and the per-stage timing to the terminal (for
         debugging). Default ``False`` prints a clean, legible summary instead; the
@@ -222,6 +244,8 @@ def run_stitch(
         f"({'auto (sized from free VRAM)' if gpu_chunk is None else 'manual'})",
         f"warp_coarse_px : {warp_coarse_px}",
         f"workers        : {workers}",
+        f"pixel_size     : {pixel_size}",
+        f"imod_objects   : {imod_objects}",
         f"dev            : {dev}",
         "",
     ]
@@ -275,7 +299,7 @@ def run_stitch(
 
     # --- load -------------------------------------------------------------- #
     t = time.perf_counter()
-    ds = load_dataset(input_dir)
+    ds = load_dataset(input_dir, pixel_size=pixel_size, imod_objects=_parse_objects(imod_objects))
     # Only now, once the input has sections: a mistyped path must not be created as
     # <input>/stitched_output and then reported as an empty folder.
     makedirs(out, exist_ok=True)
@@ -286,7 +310,11 @@ def run_stitch(
     t_load = time.perf_counter() - t
     _say(f"--- Loaded {len(ds)} sections ({', '.join(ds.names)}) ---")
     for s in ds.sections:
-        _say(f"  {s.name:>16}: {s.n_mts:5d} MTs   volume={'yes' if s.has_volume() else 'NO'}")
+        _say(f"  {s.name:>16}: {s.n_mts:5d} MTs   {s.describe()}")
+    for note in ds.notes:
+        _say(f"  note: {note}")
+    # Fail before hours of matching: one volume format and one data type per stack.
+    _say(f"  formats: {stack_formats_line(ds)}")
 
     # ASCII Amira volumes parse at ~25 MB/s (vs ~5 GB/s for binary) and the
     # pipeline reads each volume twice (image-fill + export). Warn up front so

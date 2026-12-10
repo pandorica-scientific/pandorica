@@ -131,7 +131,6 @@ def warp_volume_torch(
     device: Optional[str] = None,
     chunk: int = 4,
     dtype=np.uint8,
-    vmax: float = 255.0,
     out: Optional[np.ndarray] = None,
 ):
     """
@@ -177,6 +176,12 @@ def warp_volume_torch(
     stream = hasattr(out, "write")
     if out is None:
         out = np.empty((z, hc, wc), dtype=dtype)
+    # Clamp to the output type's range (float32 sampling can overshoot an integer limit by
+    # a fraction); float outputs are not clamped.
+    out_dt = np.dtype(dtype)
+    bounds = (
+        (float(np.iinfo(out_dt).min), float(np.iinfo(out_dt).max)) if out_dt.kind in "iu" else None
+    )
     for z0 in range(0, z, chunk):
         z1 = min(z0 + chunk, z)
         fields = [slice_inverse(k) for k in range(z0, z1)]
@@ -199,7 +204,9 @@ def warp_volume_torch(
         sampled = F.grid_sample(
             vin, grid_xy, mode="bilinear", padding_mode="zeros", align_corners=True
         )
-        chunk_out = sampled.squeeze(1).clamp(0.0, vmax)
+        chunk_out = sampled.squeeze(1)
+        if bounds is not None:
+            chunk_out = chunk_out.clamp(*bounds)
         chunk_arr = chunk_out.to("cpu").numpy().astype(dtype)
         if stream:
             out.write(np.ascontiguousarray(chunk_arr).tobytes())
