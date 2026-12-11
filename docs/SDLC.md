@@ -71,6 +71,8 @@ gitGraph
     commit id: "docs and clean-up"
     commit id: "additions (EXP-012)"
     commit id: "docs and clean-up 2"
+    commit id: "image-fill check (EXP-013)"
+    commit id: "docs and clean-up 3"
     checkout main
     merge release-1.11.0 id: "1.11.0 on PyPI"
 ```

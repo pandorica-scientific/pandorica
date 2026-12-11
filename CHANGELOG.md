@@ -29,6 +29,12 @@ stitched graph, now binary, reads back point for point equal to the text graph o
 with a peak of 98 MB instead of 422 MB. The crossing-repair fix leaves the curated joins and score
 as they were.
 
+📊 Image fill (EXP-013): a fit pulled by a few false matches is no longer applied. On FemalePN cut
+4-5 the nuclear envelope lines up again (10 and 18 nm between the faces, as without the fill, in
+place of 31 and 36 nm). On the curated stack without graphs two such fills are refused, and both
+cuts come closer to the alignment the microtubules give (median 37 → 16 nm and 74 → 22 nm). No
+other filled cut changes on the four stacks.
+
 * **💾 File formats:**
   * *✨ New*: **MRC volumes** (`.mrc`, `.rec`), read without a library and slab by slab: byte order
     from the machine stamp, modes 0, 1, 2, 6 and 12 (8-bit, 16-bit signed and unsigned, 32-bit and
@@ -140,19 +146,31 @@ as they were.
     and search 64, mask 24), so their output does not change; the 25.72 Å stacks get 4, 9 slices,
     58, 58 and 22. The log prints the settings.
   * *🐛 Fixed*: the image-fill log counted an interface with too few matches as filled. It now
-    counts the interfaces filled and names the others: too few matches, refused by the guard, no
-    faces, or too small for the window.
+    counts the interfaces filled and names the others: too few matches, refused by the guard, with
+    disagreeing matches, no faces, or too small for the window.
   * *🔧 Changed*: faces smaller than one window and its search on both sides (a small field of view
     at fine pixels, for example 2048 pixels of 8 Å) get no image fill, with a note in the log; they
     used to get a wrong warp or stop the run. The block matcher places its cells only where a window
     and its search fit, for the coarse pose too. An uncalibrated volume (pixel size under 2.5 Å) gets
     the image-fill settings of before, with a note.
+  * *🐛 Fixed*: **the image fill applied a fit pulled by a few false matches.** The guard only
+    checks that a warp does not fold or twist; at FemalePN cut 4-5 it accepted a smoothed fit
+    through 5 false matches of 440–640 nm (of 91), which moved the inside of the nucleus by up to
+    300 nm and the nuclear envelope out of line. A fit the guard accepts is now not applied when
+    one of its image matches is a peak on the edge of the search region, or disagrees with its 8
+    nearest matches after the whole-face shift, rotation, scale and shear are taken out (the
+    normalised median test of particle image velocimetry, threshold 3, noise allowance 2 face
+    pixels at 92.8 Å, scaled with the face pixel). The log names it: "with disagreeing matches".
+    Matches whose windows nearly coincide count as one.
   * *🔧 Changed* (Python): `image_residual_warps` returns a `FillResult` (`warps`, `settings`,
-    `outcomes`, `note`) in place of a list of warps.
-  * *⚠️ Known issues*: on the 25.72 Å stacks the guard accepts other cuts than before (FemalePN cuts
-    2-3 and 4-5 in place of 1-2 and 2-3; Monopoles 1 cut of 10 in place of 3). A tenth of the
-    matched patches at FemalePN cut 4-5 move by more than 120 nm; whether that corrects or damages
-    the cut is not known. Which cuts the guard accepts changes with settings 10% apart.
+    `outcomes`, `note`) in place of a list of warps, and takes `disagreement_threshold` (3.0;
+    `None` turns the check off). New: `match.disagreeing_matches`, the outcome `DISAGREE` and
+    `FillSettings.match_tolerance`, which the log's settings line shows.
+  * *⚠️ Known issues*: on the 25.72 Å stacks the guard accepts other cuts than before (FemalePN cut
+    2-3 in place of 1-2 and 2-3; Monopoles 1 cut of 10 in place of 3), and which cuts it accepts
+    changes with settings 10% apart. The check for disagreeing matches is weaker with few matches:
+    with 6 to 9 it can miss a false match now and then, and with 4 or 5, where the whole-face fit
+    is not taken out, it can refuse a good fill on a strongly curved field.
 * **📝 Docs:** EXP-010, which also holds what was measured and left out: more decision rounds with
   stacked warps (worse with every round), a search cost on distance alone (one curated join lost on
   each path, none gained), and a limit on the growth of the offset spread (good on the curated
@@ -160,8 +178,9 @@ as they were.
   step by step, with the settings of every step. EXP-011 (the formats on the curated stack). The
   READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the formats. New
   `docs/SDLC.md`: how pandorica is designed, built, checked and released, with diagrams. EXP-012
-  (the later additions on the four stacks). 270 new tests (336 → 606), 192 for the formats, with
-  fixtures made by IMOD's own programs (`tests/data/imod/make_fixtures.sh`).
+  (the later additions on the four stacks). EXP-013 (false matches in the image fill). 284 new
+  tests (336 → 620), 192 for the formats, with fixtures made by IMOD's own programs
+  (`tests/data/imod/make_fixtures.sh`).
 
 </details>
 

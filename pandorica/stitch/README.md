@@ -203,7 +203,9 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    into a shared canvas — each interface warp is split half-and-half between the two
    sections it joins and blended linearly through Z — with optional image-fill of
    MT-free regions, its window, search and mask scaled to the pixel size so they cover the same
-   physical size on every stack (`stitch.py`, `transform/applier.py`, `image_warp.py`); GPU is
+   physical size on every stack, and not applied when one of its matches disagrees with its
+   neighbours (`match.disagreeing_matches`) (`stitch.py`, `transform/applier.py`,
+   `image_warp.py`); GPU is
    auto-selected and memory-bounded (`accel.py`). Outputs, in the input's format and data
    type (see *Input and output formats*): the stitched volume (`stitched_volume.am` or
    `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or

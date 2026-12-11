@@ -86,7 +86,10 @@ the two faces against each other, measured against a no-fill build of the same c
 cut 1-2 0.1 and 0.2; Monopoles cut 8-9 0.1 and 3.5, every other cut 0.1 or less. Values above
 about 120 nm are at the limit of the check's search, so at least that large.
 
-A tenth of the matched patches at FemalePN cut 4-5 move by at least 120 nm. With no ground truth,
+A tenth of the matched patches at FemalePN cut 4-5 move by at least 120 nm. *Corrected and
+resolved in EXP-013:* with a search wide enough to see the largest moves, a fifth move 120 nm or
+more (median 18 nm, 90th percentile 193 nm, largest 297 nm), the fit went through 5 false
+matches, and the fill damaged the cut; it is now refused. With no ground truth,
 whether that corrects or damages the cut is not known. The spike before the design found that
 settings 10% apart change which cuts the guard accepts, whatever the scaling rule.
 

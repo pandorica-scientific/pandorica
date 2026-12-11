@@ -98,5 +98,13 @@ experiments:
     status: done
     data_kind: real
     refs: ["docs/experiments/EXP-012-later-1.11.0-additions-on-four-stacks.md", "CHANGELOG.md [1.11.0]"]
-    output: "Shipped in 1.11.0. Curated and MaleMeiosis voxels identical to 9fe7665; binary graph reads back equal on every run, 4.4 times smaller (curated 7.0 -> 1.6 MB). Crossing repair: tips given to two pairs 5-56 -> 0; curated joins and F1 unchanged (0.940 / 0.941); 1-5 joins change on stacks without truth. 25.72 A stacks: FemalePN 2/4 filled, Monopoles 1/10 (base 2 and 3, other cuts); FemalePN cut 4-5 moves a tenth of its patches by at least 120 nm (not graded). ASCII section of 1.5 GB: equal to binary, scan 72 s, peak 97.5 MB against 421.6 MB. --force-pixel-size on 20 A headers reproduces the true-header run (joins, voxels, graph). Review fix: faces smaller than one window and its search get no fill (2048 px at 4 A gave an accepted wrong warp, at 8 A a crash)."
+    output: "Shipped in 1.11.0. Curated and MaleMeiosis voxels identical to 9fe7665; binary graph reads back equal on every run, 4.4 times smaller (curated 7.0 -> 1.6 MB). Crossing repair: tips given to two pairs 5-56 -> 0; curated joins and F1 unchanged (0.940 / 0.941); 1-5 joins change on stacks without truth. 25.72 A stacks: FemalePN 2/4 filled, Monopoles 1/10 (base 2 and 3, other cuts); FemalePN cut 4-5 moves a tenth of its patches by at least 120 nm (corrected and resolved in EXP-013). ASCII section of 1.5 GB: equal to binary, scan 72 s, peak 97.5 MB against 421.6 MB. --force-pixel-size on 20 A headers reproduces the true-header run (joins, voxels, graph). Review fix: faces smaller than one window and its search get no fill (2048 px at 4 A gave an accepted wrong warp, at 8 A a crash)."
+    source: local-scratch
+  - id: EXP-013
+    date: "2026-12-11"
+    intent: "Does the image fill at FemalePN cut 4-5 correct the cut or damage it, why does the guard accept it, and how can the fill refuse it without changing the cuts it fills well?"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-013-false-matches-in-the-image-fill.md", "CHANGELOG.md [1.11.0]"]
+    output: "Shipped in 1.11.0. The fill damaged FemalePN cut 4-5: patches move up to 297 nm (median 18, 90th percentile 193 nm), nuclear envelope 10 and 18 nm apart without the fill, 31 and 36 nm with it. Cause: 5 false matches of 91 (440-640 nm, peakiness 4.01-4.15) under a guard that checks only folding and twist. Check: normalised median test on 8 neighbours after a whole-face affine fit, threshold 3, 2 face pixels of noise at 92.8 A, plus search-edge peaks; false matches score 16-22, good filled cuts at most 1.87. Acceptance: curated, MaleMeiosis, Monopoles identical to EXP-012; FemalePN only sections 4-5 change, envelope 10 and 18 nm again; curated without graphs: two damaging fills refused (median 37 -> 16 and 74 -> 22 nm from the microtubule-guided alignment)."
     source: local-scratch

@@ -369,6 +369,13 @@ tool takes a coarser view of the face and larger patches, so each patch covers t
 of the cell. If the whole field of view is smaller than one patch and the distance it may move,
 there is nothing safe to match, and that cut gets no fill (the log says so).
 
+A few image matches are simply wrong: a patch of even texture, such as the inside of a nucleus,
+can seem to match a spot far away. So before a fill is used, every match is compared with the
+matches around it, once the overall shift, turn and stretch of the face are taken out. If one
+of them points somewhere quite different from its neighbours, the cut gets no fill. A few such
+matches were enough to pull a whole fill hundreds of nanometres off and push the nuclear
+envelope out of line.
+
 ---
 
 ## Stage 4 — Check every joint (the QC certificate)
