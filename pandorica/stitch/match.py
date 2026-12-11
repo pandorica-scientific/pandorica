@@ -8,7 +8,8 @@
 Dependency-light block-matching primitives (cv2 + numpy only).
 
 Provides the pluggable, contrast-robust, masked, subpixel matcher used by
-:mod:`.image_warp` for image-fill, parallelised over grid cells.
+:mod:`.image_warp` (image fill) and :mod:`.image_pose`, parallelised over grid cells, and
+:func:`disagreeing_matches`, which flags the matches that are not measurements.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -82,7 +83,7 @@ def _subpix(m: np.ndarray, py: int, px: int):
     return dy, dx
 
 
-# --- parallel cell worker (globals set per-process via the pool initializer) --- #
+# --- cell worker: the shared context is set by _cell_init before the cells are matched --- #
 _CTX: dict = {}
 
 
@@ -207,3 +208,78 @@ def block_match(
         np.array(dst, float).reshape(-1, 2),
         np.array(conf, float),
     )
+
+
+def disagreeing_matches(
+    src: np.ndarray,
+    dst: np.ndarray,
+    *,
+    search: float,
+    tolerance: float,
+    near: float = 0.0,
+    neighbours: int = 8,
+    threshold: float = 3.0,
+) -> np.ndarray:
+    """
+    Flag matches that are not measurements: a peak on the edge of the search region, or a
+    displacement that disagrees with the matches around it.
+
+    The second test is the normalised median test of particle image velocimetry (Westerweel
+    and Scarano, 2005), applied after a whole-face affine fit (shift, rotation, scale, shear)
+    is removed from the displacements, so a smooth field over sparse matches is not flagged.
+    A match's score is its distance from the median displacement of its ``neighbours``
+    nearest matches (median per component, ties in match order), divided by the median
+    distance of those neighbours from that median plus ``tolerance``; it is flagged above
+    ``threshold``. A match within ``near`` of an earlier one (in match order) is a copy of it:
+    their windows nearly coincide, as when grid cells repeat or bunch on a face barely larger
+    than the minimum, so they are one measurement and must not vouch for each other. Each
+    measurement is tested once, at its first match, and every copy gets its flag.
+
+    Few matches limit the test. With fewer than 6 different positions the affine fit is
+    skipped, since it would absorb a false match; a good but strongly curved field can then be
+    flagged. With 6 to 9 the affine fit can still absorb a false match now and then.
+
+    :param src: ``[n, 2]`` source ``(x, y)`` positions (face pixels), as :func:`block_match`
+        returns them.
+    :param dst: ``[n, 2]`` matched positions (face pixels).
+    :param search: the search radius the matches were made with (face pixels); a
+        displacement of at least ``search - 0.5`` on an axis is a peak on the edge.
+    :param tolerance: displacement noise allowed (face pixels).
+    :param near: a match this close (face pixels) to an earlier one is a copy of it.
+    :return: ``[n]`` bool, True = flagged.
+    """
+    src = np.asarray(src, float).reshape(-1, 2)
+    dst = np.asarray(dst, float).reshape(-1, 2)
+    gap = np.linalg.norm(src[:, None] - src[None], axis=2)
+    copy_of = np.full(len(src), -1)
+    first = []
+    for i in range(len(src)):
+        if copy_of[i] < 0:
+            copy_of[(copy_of < 0) & (gap[i] <= near)] = len(first)
+            first.append(i)
+    p, d = src[first], dst[first] - src[first]
+    flags = np.abs(d).max(axis=1) >= search - 0.5
+    n = len(p)
+    if n >= 2:
+        if n >= 6:
+            d = d - _affine_part(p, d)
+        dist = gap[np.ix_(first, first)]
+        np.fill_diagonal(dist, np.inf)
+        nb = np.argsort(dist, axis=1, kind="stable")[:, : min(neighbours, n - 1)]
+        med = np.median(d[nb], axis=1)
+        spread = np.median(np.linalg.norm(d[nb] - med[:, None], axis=2), axis=1)
+        flags |= np.linalg.norm(d - med, axis=1) / (spread + tolerance) > threshold
+    return flags[copy_of]
+
+
+def _affine_part(p: np.ndarray, d: np.ndarray) -> np.ndarray:
+    """The whole-face affine part of displacements ``d`` at ``p``: a least-squares fit, then a
+    refit without the matches whose residual is over 3 times the median residual."""
+    x = np.c_[p, np.ones(len(p))]
+    coef = np.linalg.lstsq(x, d, rcond=None)[0]
+    resid = np.linalg.norm(d - x @ coef, axis=1)
+    med = float(np.median(resid))
+    if med > 0:
+        use = resid <= 3 * med
+        coef = np.linalg.lstsq(x[use], d[use], rcond=None)[0]
+    return x @ coef

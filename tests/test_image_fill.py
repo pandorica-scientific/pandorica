@@ -6,11 +6,14 @@
 
 """Image-fill settings from the pixel size (:mod:`pandorica.stitch.image_warp`)."""
 
+import warnings
+
 import numpy as np
 import pytest
 
 from pandorica.stitch import image_warp as iw
 from pandorica.stitch.dataset import Dataset, Section
+from pandorica.stitch.match import disagreeing_matches
 from pandorica.stitch.transform.solver import IDENTITY
 from pandorica.stitch.transform.warp import fit_guarded_warp
 
@@ -42,7 +45,7 @@ def _no_matches():
         (23.2, (4, 10, 64, 64, 24)),
         (25.72, (4, 9, 58, 58, 22)),
         (4.0, (23, 58, 65, 65, 24)),
-        (1000.0, (1, 1, 8, 8, 2)),  # Review Focus 5
+        (1000.0, (1, 1, 8, 8, 2)),  # very coarse pixels: the lower bounds
         (None, (4, 10, 64, 64, 24)),
     ],
 )
@@ -101,17 +104,22 @@ def test_image_fill_uses_the_scaled_settings(monkeypatch):
 # --------------------------------------------------------------------------- #
 # outcomes: filled, too few matches, refused by the guard
 # --------------------------------------------------------------------------- #
+def _lattice(n_side, spacing, origin=100.0):
+    """``n_side`` x ``n_side`` grid points (face pixels), row by row."""
+    g = origin + spacing * np.arange(n_side, dtype=float)
+    return np.array([(x, y) for y in g for x in g])
+
+
 def _grid_matches(n, size=64):
     """``n`` matches spread over a face, each moved by zero (src == dst), in face pixels."""
     side = int(np.ceil(np.sqrt(n)))
-    g = np.linspace(8, size - 8, side)
-    pts = np.array([(x, y) for x in g for y in g][:n], dtype=float)
+    pts = _lattice(side, (size - 16) / max(side - 1, 1), origin=8.0)[:n]
     return pts, pts.copy(), np.ones(n)
 
 
-def _refused_warp():
+def _identity_warp(accepted):
     w = fit_guarded_warp(np.empty((0, 2)), np.empty((0, 2)))  # not the patched one
-    w.accepted = False
+    w.accepted = accepted
     return w
 
 
@@ -123,7 +131,7 @@ def test_image_fill_outcomes(monkeypatch, n_matches, guard_ok, outcome, accepted
     monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(2))
     monkeypatch.setattr(iw, "block_match", lambda *a, **k: _grid_matches(n_matches))
     if not guard_ok:
-        monkeypatch.setattr(iw, "fit_guarded_warp", lambda *a, **k: _refused_warp())
+        monkeypatch.setattr(iw, "fit_guarded_warp", lambda *a, **k: _identity_warp(False))
     ds = Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.2)])
     res = iw.image_residual_warps(ds, [dict(IDENTITY)] * 2)
     assert res.outcomes == [outcome] and res.warps[0].accepted is accepted
@@ -138,16 +146,23 @@ def test_image_fill_missing_face_is_no_fill(monkeypatch):
     assert res.outcomes == [iw.NO_FACES] and res.warps[0].accepted is False
 
 
-def test_fill_summary_counts_each_outcome():
-    res = iw.FillResult(
-        warps=[],
-        settings=iw.fill_settings(23.2),
-        outcomes=[iw.FILLED, iw.TOO_FEW, iw.TOO_FEW, iw.REFUSED],
-    )
-    assert res.summary() == "1/4 interfaces filled (2 too few matches, 1 refused by the guard)"
-    assert iw.FillResult([], iw.fill_settings(None), [iw.FILLED]).summary() == (
-        "1/1 interfaces filled"
-    )
+@pytest.mark.parametrize(
+    "outcomes, text",
+    [
+        (
+            [iw.FILLED, iw.TOO_FEW, iw.TOO_FEW, iw.REFUSED],
+            "1/4 interfaces filled (2 too few matches, 1 refused by the guard)",
+        ),
+        ([iw.FILLED], "1/1 interfaces filled"),
+        ([iw.FACE_TOO_SMALL] * 2, "0/2 interfaces filled (2 too small for the window)"),
+        (
+            [iw.FILLED, iw.REFUSED, iw.REFUSED, iw.DISAGREE],
+            "1/4 interfaces filled (2 refused by the guard, 1 with disagreeing matches)",
+        ),
+    ],
+)
+def test_fill_summary_counts_each_outcome(outcomes, text):
+    assert iw.FillResult([], iw.fill_settings(23.2), outcomes).summary() == text
 
 
 # --------------------------------------------------------------------------- #
@@ -174,11 +189,6 @@ def test_image_fill_face_smaller_than_the_window_is_no_fill(monkeypatch, px, siz
     assert res.outcomes == [iw.FACE_TOO_SMALL] and res.warps[0].accepted is False
     need = 2 * (res.settings.half + res.settings.search)
     assert f"{size} x {size} pixels" in res.note and f"{need} pixels" in res.note
-
-
-def test_fill_summary_counts_faces_too_small():
-    res = iw.FillResult([], iw.fill_settings(4.0), [iw.FACE_TOO_SMALL] * 2)
-    assert res.summary() == "0/2 interfaces filled (2 too small for the window)"
 
 
 # --------------------------------------------------------------------------- #
@@ -211,3 +221,140 @@ def test_fill_notes_for_the_log():
     res = iw.FillResult([], st, [iw.FACE_TOO_SMALL], note="faces of 89 x 89 pixels")
     assert res.notes() == ["sections differ in pixel size", "faces of 89 x 89 pixels"]
     assert iw.FillResult([], iw.fill_settings(23.2), [iw.FILLED]).notes() == []
+
+
+# --------------------------------------------------------------------------- #
+# disagreeing matches: a match that disagrees with its neighbours, or a peak on the edge of
+# the search region, is flagged (normalised median test after a whole-face affine fit)
+# --------------------------------------------------------------------------- #
+def test_disagreeing_matches_flags_a_lone_false_match():
+    src = _lattice(7, 60)
+    d = np.array([1.0, -0.5]) + np.random.default_rng(0).normal(0, 0.3, src.shape)
+    centre = 24
+    d[centre] = (40, -30)
+    flags = disagreeing_matches(src, src + d, search=64, tolerance=2.0)
+    assert np.flatnonzero(flags).tolist() == [centre]
+
+
+@pytest.mark.parametrize("field", ["rotation", "scale"])
+def test_disagreeing_matches_ignore_rotation_and_scale_of_sparse_matches(field):
+    rng = np.random.default_rng(1)
+    src = np.vstack([np.array([100.0, 100.0]) + rng.uniform(-20, 20, (8, 2)), [[700.0, 700.0]]])
+    th = np.radians(3.0)
+    m = (
+        np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+        if field == "rotation"
+        else 1.05 * np.eye(2)
+    )
+    c = np.array([400.0, 400.0])
+    dst = c + (src - c) @ m.T
+    assert not disagreeing_matches(src, dst, search=64, tolerance=2.0).any()
+
+
+def test_disagreeing_matches_flags_a_peak_on_the_search_edge():
+    src = _lattice(5, 20)
+    d = np.zeros_like(src)
+    d[3] = (3.0, 0.0)  # on the edge of a search of 3 pixels
+    d[7] = (2.4, 0.0)  # inside it
+    flags = disagreeing_matches(src, src + d, search=3, tolerance=10.0)
+    assert np.flatnonzero(flags).tolist() == [3]
+
+
+def test_disagreeing_matches_tests_repeated_positions_once():
+    src = _lattice(6, 30)
+    dst = src.copy()
+    dst[14] += (40, 30)
+    # a face barely larger than the minimum repeats grid cells: the same match 6 times
+    src = np.vstack([src, np.repeat(src[14:15], 5, axis=0)])
+    dst = np.vstack([dst, np.repeat(dst[14:15], 5, axis=0)])
+    flags = disagreeing_matches(src, dst, search=64, tolerance=2.0)
+    assert np.flatnonzero(flags).tolist() == [14, 36, 37, 38, 39, 40]
+
+
+def test_disagreeing_matches_near_copies_are_not_neighbours():
+    # a face a few pixels larger than the minimum puts the 16 grid rows within 6 pixels of
+    # each other: each column's matches are near-copies of one measurement
+    xs = 100 + 50 * np.arange(6.0)
+    ys = 100 + 0.4 * np.arange(16)
+    src = np.array([(x, y) for x in xs for y in ys])
+    dst = src.copy()
+    false = src[:, 0] == xs[2]
+    dst[false] += (40, 30)
+    flags = disagreeing_matches(src, dst, search=58, tolerance=1.8, near=58 / 8)
+    assert np.array_equal(flags, false)
+
+
+def test_disagreeing_matches_few_matches():
+    rng = np.random.default_rng(0)
+    src = rng.uniform(100, 900, (5, 2))
+    d = rng.normal(0, 0.3, (5, 2))
+    d[0] = (55, -40)
+    assert np.flatnonzero(disagreeing_matches(src, src + d, search=64, tolerance=2.0)).tolist() == [
+        0
+    ]
+    four = src[:4]
+    assert not disagreeing_matches(four, four + 2.0, search=64, tolerance=2.0).any()
+
+
+def test_disagreeing_matches_collinear_uniform_shift():
+    src = np.c_[np.linspace(100, 1000, 10), np.full(10, 50.0)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        flags = disagreeing_matches(src, src + (3.0, 1.0), search=64, tolerance=2.0)
+    assert not flags.any()
+
+
+def test_fill_settings_match_tolerance():
+    assert iw.fill_settings(23.2).match_tolerance == 2.0
+    assert iw.fill_settings(25.72).match_tolerance == pytest.approx(2 * 92.8 / 102.88)
+    assert iw.fill_settings(None).match_tolerance == 2.0
+    assert "match tolerance 1.8 pixels" in iw.fill_settings(25.72).describe()
+
+
+# --------------------------------------------------------------------------- #
+# the fill refuses an accepted warp whose matches disagree
+# --------------------------------------------------------------------------- #
+def _matches_with_a_false_one():
+    src, dst, conf = _grid_matches(36, size=512)
+    dst[14] += (40, 30)
+    return src, dst, conf
+
+
+def _watch_the_test(monkeypatch):
+    calls = []
+
+    def watched(src, dst, **k):
+        calls.append(k)
+        return disagreeing_matches(src, dst, **k)
+
+    monkeypatch.setattr(iw, "disagreeing_matches", watched)
+    return calls
+
+
+def _fill_one_interface(monkeypatch, guard_ok=True, **kw):
+    monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(2))
+    monkeypatch.setattr(iw, "block_match", lambda *a, **k: _matches_with_a_false_one())
+    warp = _identity_warp(guard_ok)
+    monkeypatch.setattr(iw, "fit_guarded_warp", lambda *a, **k: warp)
+    ds = Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.2)])
+    return iw.image_residual_warps(ds, [dict(IDENTITY)] * 2, **kw)
+
+
+def test_image_fill_disagreeing_matches_is_no_fill(monkeypatch):
+    calls = _watch_the_test(monkeypatch)
+    res = _fill_one_interface(monkeypatch)
+    assert res.outcomes == [iw.DISAGREE] and res.warps[0].accepted is False
+    st = res.settings
+    want = {"search": st.search, "tolerance": st.match_tolerance, "near": st.half / 8}
+    assert calls == [{**want, "threshold": 3.0}]
+
+
+def test_image_fill_guard_refusal_is_not_tested(monkeypatch):
+    calls = _watch_the_test(monkeypatch)
+    res = _fill_one_interface(monkeypatch, guard_ok=False)
+    assert res.outcomes == [iw.REFUSED] and calls == []
+
+
+def test_image_fill_disagreement_test_can_be_turned_off(monkeypatch):
+    res = _fill_one_interface(monkeypatch, disagreement_threshold=None)
+    assert res.outcomes == [iw.FILLED] and res.warps[0].accepted is True

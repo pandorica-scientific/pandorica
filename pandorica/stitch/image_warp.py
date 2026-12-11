@@ -26,13 +26,16 @@ on volume-sized arrays.
 **Settings follow the pixel size** (:func:`fill_settings`): the defaults were tuned on
 the curated stack, whose fill faces have 92.8 Å pixels (23.2 Å volumes projected at
 downscale 4). Another stack gets the whole downscale that brings its face pixels closest
-to 92.8 Å, and the window, search radius, microtubule mask and projection depth are scaled
-by what remains, so they cover the same physical size on every stack; the number of cells
-stays 16 per side.
+to 92.8 Å, and the window, search radius, microtubule mask, projection depth and match
+tolerance are scaled by what remains, so they cover the same physical size on every stack;
+the number of cells stays 16 per side.
 
 **Caveat:** the two faces are different physical cut surfaces, so image matches
 are reliable only for large continuing features; featureless / ambiguous patches
-are dropped by the confidence and variance filters rather than forced.
+are dropped by the confidence and variance filters rather than forced. A few false matches
+that pass those filters can still pull a smooth fit far from the rest, so a fit is not
+applied when one of its matches disagrees with its neighbours
+(:func:`.match.disagreeing_matches`).
 """
 
 from dataclasses import dataclass, replace
@@ -61,9 +64,10 @@ from pandorica.stitch import geometry as geo
 from pandorica.stitch.matching.mt_endpoints import face_endpoints
 from pandorica.stitch.stitch import FramedWarp
 from pandorica.stitch.dataset import Dataset
-from pandorica.stitch.match import block_match
+from pandorica.stitch.match import block_match, disagreeing_matches
 
 __all__ = [
+    "DISAGREE",
     "FACE_TOO_SMALL",
     "FILLED",
     "NO_FACES",
@@ -85,6 +89,7 @@ _REF_SEARCH = 64
 _REF_MASK = 24
 _REF_DOWNSCALE = 4
 _REF_SLICES = 10
+_REF_TOLERANCE = 2.0  # face pixels of displacement noise the test for disagreeing matches allows
 # Lower bounds that keep the block matcher usable on very coarse pixels.
 _MIN_HALF = 8
 _MIN_SEARCH = 8
@@ -97,7 +102,9 @@ class FillSettings:
 
     ``pixel_size`` is the stack's full-resolution pixel size (Å; ``None`` without a volume);
     ``half``, ``search`` and ``mask_radius_px`` are in face pixels; ``note`` is a message for
-    the log (for example sections whose pixel sizes differ).
+    the log (for example sections whose pixel sizes differ); ``match_tolerance`` is the
+    displacement noise (face pixels) the test for disagreeing matches allows
+    (:func:`.match.disagreeing_matches`).
     """
 
     pixel_size: Optional[float]
@@ -108,6 +115,7 @@ class FillSettings:
     mask_radius_px: int
     grid: int
     note: Optional[str] = None
+    match_tolerance: float = _REF_TOLERANCE
 
     def describe(self) -> str:
         """One line for the log."""
@@ -120,7 +128,8 @@ class FillSettings:
             )
         return (
             f"{face}, window half-width {self.half}, search {self.search}, microtubule mask "
-            f"{self.mask_radius_px} pixels, {self.grid} x {self.grid} cells"
+            f"{self.mask_radius_px} pixels, {self.grid} x {self.grid} cells, match tolerance "
+            f"{self.match_tolerance:.1f} pixels"
         )
 
 
@@ -128,6 +137,7 @@ class FillSettings:
 FILLED = "filled"
 TOO_FEW = "too few matches"
 REFUSED = "refused by the guard"
+DISAGREE = "with disagreeing matches"
 NO_FACES = "no faces"
 FACE_TOO_SMALL = "too small for the window"
 
@@ -136,8 +146,8 @@ FACE_TOO_SMALL = "too small for the window"
 class FillResult:
     """What :func:`image_residual_warps` did: one warp per interface, the settings used, and
     one outcome per interface (:data:`FILLED`, :data:`TOO_FEW`, :data:`REFUSED`,
-    :data:`NO_FACES` or :data:`FACE_TOO_SMALL`). Only a filled interface has an accepted
-    warp. ``note`` is a message for the log (faces too small for the window)."""
+    :data:`DISAGREE`, :data:`NO_FACES` or :data:`FACE_TOO_SMALL`). Only a filled interface has
+    an accepted warp. ``note`` is a message for the log (faces too small for the window)."""
 
     warps: List[GuardedWarp]
     settings: FillSettings
@@ -150,7 +160,7 @@ class FillResult:
         head = f"{self.outcomes.count(FILLED)}/{n} interfaces filled"
         rest = [
             f"{self.outcomes.count(o)} {o}"
-            for o in (TOO_FEW, REFUSED, NO_FACES, FACE_TOO_SMALL)
+            for o in (TOO_FEW, REFUSED, DISAGREE, NO_FACES, FACE_TOO_SMALL)
             if self.outcomes.count(o)
         ]
         return head + (f" ({', '.join(rest)})" if rest else "")
@@ -177,10 +187,10 @@ def fill_settings(
     The projection downscale is the whole number that brings the face pixels closest to
     92.8 Å (``max(1, round(92.8 / pixel_size))``); the window half-width and search radius
     (64 face pixels at 92.8 Å), the microtubule mask radius (24) and the projection depth
-    (232 Å) are scaled to the face pixels that result, so they cover the same physical size
-    on every stack. ``grid`` cells per side are kept. A value passed explicitly is used as
-    given; the scaling uses the face pixels of the downscale actually used. Without a pixel
-    size (no volume) the tuned values are returned.
+    (232 Å) and the match tolerance (2 face pixels) are scaled to the face pixels that result,
+    so they cover the same physical size on every stack. ``grid`` cells per side are kept. A
+    value passed explicitly is used as given; the scaling uses the face pixels of the
+    downscale actually used. Without a pixel size (no volume) the tuned values are returned.
     """
     if pixel_size is None:
         d = proj_downscale or _REF_DOWNSCALE
@@ -208,6 +218,7 @@ def fill_settings(
         ),
         grid=grid,
         note=note,
+        match_tolerance=_REF_TOLERANCE * s,
     )
 
 
@@ -335,6 +346,7 @@ def image_residual_warps(
     min_peakiness: float = 4.0,
     mask_radius_px: Optional[int] = None,
     omega_max: float = 0.3,
+    disagreement_threshold: Optional[float] = 3.0,
     workers: int = 1,
     progress=None,
 ) -> FillResult:
@@ -351,7 +363,10 @@ def image_residual_warps(
     vanishes at the MTs), are fit to a guarded TPS. Too few matches (fewer than 4), or a
     face smaller than one window plus its search on both sides (``2 * (half + search)``
     face pixels: a small field of view at fine pixels) → an identity warp that is not
-    accepted.
+    accepted. A warp the guard accepts is still not applied when one of its image matches is
+    a peak on the edge of the search region or disagrees with the matches around it
+    (:func:`.match.disagreeing_matches`): a few false matches can pull a smooth fit far from
+    the rest.
 
     :param method: ``'ncc'`` (default, cv2 FFT, fast), ``'grad'`` (NCC on edge
         maps), ``'mi'`` (mutual information; ~2× slower, helps only for
@@ -362,10 +377,12 @@ def image_residual_warps(
         data: the corners/vesicles that visibly jump); a small window finds almost no
         matches there, so the fill is ~identity and the jumps persist. 64 face pixels of
         92.8 Å (scaled to other face pixels) covers the bulk of that residual; the
-        diffeomorphism guard rejects the rare over-reaching fit (so a too-large search
-        degrades to identity, never a bad warp).
-    :param workers: processes for cell matching (memory-safe — faces are small).
+        diffeomorphism guard rejects a fit that folds or twists, and the test for
+        disagreeing matches one pulled by a few false matches.
+    :param workers: threads for cell matching (memory-safe — faces are small).
     :param omega_max: vorticity bound for the guarded fit (same softness knob).
+    :param disagreement_threshold: score above which a match disagrees with its neighbours;
+        ``None`` turns the test off.
     :return: a :class:`FillResult`: one ``GuardedWarp`` per interface (accepted only where
         the interface was filled), the settings used, and what happened at each interface.
     """
@@ -427,8 +444,25 @@ def image_residual_warps(
             no_fill(TOO_FEW)
             continue
         warp = fit_guarded_warp(fit_src, fit_dst, omega_max=omega_max)
+        if not warp.accepted:
+            warps.append(warp)
+            outcomes.append(REFUSED)
+            continue
+        if (
+            disagreement_threshold is not None
+            and disagreeing_matches(
+                src,
+                dst,
+                search=st.search,
+                tolerance=st.match_tolerance,
+                near=st.half / 8,
+                threshold=disagreement_threshold,
+            ).any()
+        ):
+            no_fill(DISAGREE)
+            continue
         warps.append(warp)
-        outcomes.append(FILLED if warp.accepted else REFUSED)
+        outcomes.append(FILLED)
     note = None
     if small:
         h, w, pxf = small[0]
