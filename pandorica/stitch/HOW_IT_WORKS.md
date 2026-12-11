@@ -110,7 +110,8 @@ Two things the tool needs to trust before it starts:
 
 - **The size of a pixel**, in ångström. Amira and most MRC files record it; a TIFF stack does not,
   so you tell the tool with `--pixel-size`. If a file and you disagree by more than 1%, it stops
-  and asks.
+  and asks. If you know a file's value is wrong, `--force-pixel-size` replaces it in every file
+  (the traced lines of an Amira graph are already in ångström and are left as they are).
 - **That each graph was traced on its own volume.** A model traced on a cut-out, binned or
   rotated copy would land in the wrong place. The tool compares what the model records about its
   image with the volume next to it, and stops with the IMOD command that converts the model if
@@ -362,6 +363,11 @@ into the *same* bend, so the corners are pinned too:
 
 The two sets of matches — fibre stubs and image features — feed one guarded
 bend per interface, so the whole slice lines up, middle and corners alike.
+
+The image patches are measured in ångström, not in pixels: on a stack with finer pixels the
+tool takes a coarser view of the face and larger patches, so each patch covers the same piece
+of the cell. If the whole field of view is smaller than one patch and the distance it may move,
+there is nothing safe to match, and that cut gets no fill (the log says so).
 
 ---
 

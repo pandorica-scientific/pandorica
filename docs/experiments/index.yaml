@@ -92,3 +92,11 @@ experiments:
     refs: ["docs/experiments/EXP-011-file-formats-on-the-curated-stack.md", "CHANGELOG.md [1.11.0]"]
     output: "Shipped in 1.11.0. Same 1,343 joins and same poses at 8 and 16 bits; Amira output byte-identical to 8f7b342. 16-bit volume within 129 grey levels of 8-bit x 257 except 8 of 294 million voxels at 130. 8-bit MRC + IMOD voxels differ from Amira in 4.1%: the MRC pixel size read 23.2000008 A (fixed: short decimals) and IMOD's 32-bit points flip one image-fill smoothing choice at one gap (the same happens with Amira points rounded alike); MRC volumes with Amira graphs give identical voxels. Found and fixed: curated graphs run 2-11 slices past their trimmed volumes; Z overshoot up to a quarter of the thickness is now kept with a note."
     source: local-scratch
+  - id: EXP-012
+    date: "2026-12-11"
+    intent: "The later 1.11.0 additions (binary graph, ASCII slabs, image-fill settings that follow the pixel size, --force-pixel-size, crossing-repair fix) on four stacks: do they change only what they should?"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-012-later-1.11.0-additions-on-four-stacks.md", "CHANGELOG.md [1.11.0]"]
+    output: "Shipped in 1.11.0. Curated and MaleMeiosis voxels identical to 9fe7665; binary graph reads back equal on every run, 4.4 times smaller (curated 7.0 -> 1.6 MB). Crossing repair: tips given to two pairs 5-56 -> 0; curated joins and F1 unchanged (0.940 / 0.941); 1-5 joins change on stacks without truth. 25.72 A stacks: FemalePN 2/4 filled, Monopoles 1/10 (base 2 and 3, other cuts); FemalePN cut 4-5 moves a tenth of its patches by at least 120 nm (not graded). ASCII section of 1.5 GB: equal to binary, scan 72 s, peak 97.5 MB against 421.6 MB. --force-pixel-size on 20 A headers reproduces the true-header run (joins, voxels, graph). Review fix: faces smaller than one window and its search get no fill (2048 px at 4 A gave an accepted wrong warp, at 8 A a crash)."
+    source: local-scratch

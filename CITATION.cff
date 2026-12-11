@@ -8,7 +8,7 @@ authors:
     given-names: Robert
     affiliation: Pandorica Scientific
 version: 1.11.0
-date-released: "2026-12-10"
+date-released: "2026-12-11"
 license: LicenseRef-PolyForm-Noncommercial-1.0.0
 license-url: "https://polyformproject.org/licenses/noncommercial/1.0.0"
 repository-code: "https://github.com/pandorica-scientific/pandorica"

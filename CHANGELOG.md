@@ -10,7 +10,7 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
-    <summary><b>1.11.0 (2026-12-10)</b></summary>
+    <summary><b>1.11.0 (2026-12-11)</b></summary>
 
 📊 Curated stack: 1,207 of the 1,226 curated joins on both paths, the same number as in 1.10.0 (one
 curated join lost and one gained on each path); the image path's last wrong-partner join is gone
@@ -21,7 +21,13 @@ without ground truth: MaleMeiosis 984 → 1,053, FemalePN 73 → 129, Monopoles 
 
 📊 New file formats: the curated stack converted to MRC volumes with IMOD models (made by IMOD's
 own `point2model`), at 8 and at 16 bits, gives the same 1,343 joins and the same poses as the Amira
-files. The Amira output is byte-for-byte the same as before the format work (EXP-011).
+files. The stitched Amira volume is byte-for-byte the same as before the format work (EXP-011).
+
+📊 Later additions (EXP-012): the curated and MaleMeiosis stitched volumes do not change. The
+stitched graph, now binary, reads back point for point equal to the text graph of before and is
+4.4 times smaller (curated 7.0 → 1.6 MB, Monopoles 45.0 → 10.2 MB). A 1.5 GB ASCII section is read
+with a peak of 98 MB instead of 422 MB. The crossing-repair fix leaves the curated joins and score
+as they were.
 
 * **💾 File formats:**
   * *✨ New*: **MRC volumes** (`.mrc`, `.rec`), read without a library and slab by slab: byte order
@@ -34,6 +40,13 @@ files. The Amira output is byte-for-byte the same as before the format work (EXP
   * *✨ New*: **Amira volumes of every image type**: byte, sbyte, short, ushort and float (before:
     byte only), in either byte order. Label fields, compressed lattices and files with more than
     one lattice are refused with a message.
+  * *✨ New*: **ASCII Amira volumes are read slab by slab.** The first read scans the file once and
+    records where each slice starts; every read after it parses only its own slices. Before, the
+    whole volume was parsed and held in memory. Scanning still takes as long as one whole read
+    (72 s for a 1.5 GB section); re-saving as binary stays much faster. Text in the data that is not
+    a number stops the run with the file named.
+  * *✨ New*: **Avizo and big-endian binary graphs** are read (`# Avizo BINARY-LITTLE-ENDIAN`,
+    and the plain `BINARY` banner, which means big-endian, of AmiraMesh and Avizo).
   * *✨ New*: **IMOD models** (`.mod`) as microtubule graphs: each contour of an open object is one
     microtubule; closed and scattered objects are skipped. A model must be drawn on the volume it is
     paired with: its Z convention, flip, pixel size, rotation, subvolume offset and points are
@@ -44,6 +57,9 @@ files. The Amira output is byte-for-byte the same as before the format work (EXP
     `stitched_spatialGraph.am`, IMOD models `stitched_model.mod` (IMOD's `imodmop` places it on the
     stitched MRC where the input model sat on its section). 16-bit, signed and float values keep
     their range on the CPU and the GPU; the GPU warp used to clip to 0–255.
+  * *🔧 Changed*: **the stitched Amira graph is binary** (little-endian, in Amira's own layout),
+    about 4.4 times smaller than the text graph of before, with the same points and fields. Tools
+    that read the graph as text cannot read it any more; Amira and pandorica read both.
   * *🔧 Changed*: **one format and one data type per stack.** Amira volumes mixed with MRC or TIFF
     volumes, or sections of different data types (Amira-only stacks too), stop the run before
     matching; an Amira stack of float sections used to be written as 8-bit garbage. Two volumes
@@ -66,6 +82,13 @@ files. The Amira output is byte-for-byte the same as before the format work (EXP
   * *✨ New*: `--pixel-size` (Å) for files without a calibration (TIFF, uncalibrated MRC, IMOD
     models in pixels without a volume); a file whose own value differs by more than 1% stops the
     run. `--imod-objects 1,3` reads only those objects of each IMOD model.
+  * *✨ New*: `--force-pixel-size` (Å) for files whose own value is wrong: it replaces every file's
+    value (MRC and TIFF headers, the Amira BoundingBox with its origin kept, and the IMOD model
+    conversion), with a note per file whose own value differs by more than 1%. Amira graphs are in
+    Å and are never rescaled. It cannot be given together with `--pixel-size`.
+  * *🔧 Changed*: `stitch_record.json` keeps the loading options (`load_options`: `--pixel-size`,
+    `--force-pixel-size`, `--imod-objects`), and `pandorica score --data` reloads the stack with
+    them and names them.
   * *🔧 Changed*: the log lists each section's formats and pixel size with its source, the notes
     from loading, and a `formats:` line with the formats and data type read and written.
 * **🧵 Stitcher:**
@@ -105,21 +128,40 @@ files. The Amira output is byte-for-byte the same as before the format work (EXP
   * *⚠️ Known issues*: Monopoles sec10→sec11 without images has fewer joins than in 1.10.0 (994 →
     975; with images 1,063). No safe warp exists on the joins of its second decision, so the loop
     ends there; the log shows `rounds=2 (warp refused)`.
-  * *⚠️ Known issues*: an older bug in the search matcher's crossing repair (`uncross_pairs`) is
-    not fixed here. After swapping two crossed pairs it can give one moving tip to two search pairs
-    and leave another unpaired: 11 of 8,104 search pairs on the curated stack, 5 of 5,839 on
-    MaleMeiosis, none on FemalePN (runs without images). A one-line fix changed no join on the
-    curated stack, on FemalePN or on MaleMeiosis with images, and 5 joins on MaleMeiosis without
-    images (EXP-010).
+  * *🐛 Fixed*: the search matcher's crossing repair (`uncross_pairs`) could give one moving tip
+    to two search pairs after swapping two crossed pairs, and leave another unpaired. It did so
+    for 5 of 3,829 search pairs on the curated stack with images and 11 of 8,104 without, and up to
+    56 on Monopoles; now none. The curated joins and score do not change. On the stacks without
+    ground truth 1 to 5 joins change per run, not scored (EXP-012).
+  * *🔧 Changed*: **the image-fill settings follow the pixel size.** The face resolution step is
+    the whole number that brings the face pixels closest to 92.8 Å, and the window, search radius,
+    microtubule mask and projection depth are scaled to cover the same physical size on every stack;
+    the 16 x 16 cells stay. The 23.2 Å stacks keep the values of before (step 4, 10 slices, window
+    and search 64, mask 24), so their output does not change; the 25.72 Å stacks get 4, 9 slices,
+    58, 58 and 22. The log prints the settings.
+  * *🐛 Fixed*: the image-fill log counted an interface with too few matches as filled. It now
+    counts the interfaces filled and names the others: too few matches, refused by the guard, no
+    faces, or too small for the window.
+  * *🔧 Changed*: faces smaller than one window and its search on both sides (a small field of view
+    at fine pixels, for example 2048 pixels of 8 Å) get no image fill, with a note in the log; they
+    used to get a wrong warp or stop the run. The block matcher places its cells only where a window
+    and its search fit, for the coarse pose too. An uncalibrated volume (pixel size under 2.5 Å) gets
+    the image-fill settings of before, with a note.
+  * *🔧 Changed* (Python): `image_residual_warps` returns a `FillResult` (`warps`, `settings`,
+    `outcomes`, `note`) in place of a list of warps.
+  * *⚠️ Known issues*: on the 25.72 Å stacks the guard accepts other cuts than before (FemalePN cuts
+    2-3 and 4-5 in place of 1-2 and 2-3; Monopoles 1 cut of 10 in place of 3). A tenth of the
+    matched patches at FemalePN cut 4-5 move by more than 120 nm; whether that corrects or damages
+    the cut is not known. Which cuts the guard accepts changes with settings 10% apart.
 * **📝 Docs:** EXP-010, which also holds what was measured and left out: more decision rounds with
   stacked warps (worse with every round), a search cost on distance alone (one curated join lost on
   each path, none gained), and a limit on the growth of the offset spread (good on the curated
   stack, harmful without images on two others). New page `docs/stitch-workflow.html`: the workflow
   step by step, with the settings of every step. EXP-011 (the formats on the curated stack). The
   READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the formats. New
-  `docs/SDLC.md`: how pandorica is designed, built, checked and released, with diagrams. 206 new
-  tests (336 → 542), 192 for the formats, with fixtures made by IMOD's own programs
-  (`tests/data/imod/make_fixtures.sh`).
+  `docs/SDLC.md`: how pandorica is designed, built, checked and released, with diagrams. EXP-012
+  (the later additions on the four stacks). 270 new tests (336 → 606), 192 for the formats, with
+  fixtures made by IMOD's own programs (`tests/data/imod/make_fixtures.sh`).
 
 </details>
 

@@ -52,10 +52,10 @@ matched in any letter case; files starting with `.` are skipped. The readers liv
 
 | Input | Read | Pixel size | Frame |
 |---|---|---|---|
-| Amira volume `.am` | byte, sbyte, short, ushort, float; binary (either byte order) or ASCII (`io/amira.py`) | header (BoundingBox) | Å from the BoundingBox corner (unchanged) |
+| Amira volume `.am` | byte, sbyte, short, ushort, float; binary (either byte order) or ASCII, ASCII slab by slab after one scan of the file (`io/amira.py`) | header (BoundingBox) | Å from the BoundingBox corner (unchanged) |
 | MRC `.mrc` `.rec` | modes 0, 1, 2, 6, 12; byte order from the machine stamp; signed bytes; extended header; FEI row order (`io/mrc.py`) | cell / grid; a value below 2.5 Å counts as none | index: voxel *i* at *i* × pixel size, from 0 |
 | TIFF stack `.tif` `.tiff` | one page per slice; u1, i1, u2, i2, f4; rows in IMOD's order (`io/tiff.py`) | none: `--pixel-size` | index |
-| Amira spatial graph `.am` | `read_segmented_points` (unchanged) | Å | Amira: the volume's frame; MRC/TIFF: the index frame |
+| Amira spatial graph `.am` | `read_segmented_points`: ASCII or binary, AmiraMesh or Avizo, either byte order | Å | Amira: the volume's frame; MRC/TIFF: the index frame |
 | IMOD model `.mod` | open objects, one microtubule per contour (`io/imod.py`); `--imod-objects` picks objects | the paired volume's; alone: the model's, or `--pixel-size` | index = model coordinate − 0.5 in x and y |
 
 Rules (each refusal names the file and, where one exists, the fix):
@@ -64,6 +64,10 @@ Rules (each refusal names the file and, where one exists, the fix):
   different types, stop before matching (`stack_volume_type`).
 * **Pixel size.** A file's own calibration wins; `--pixel-size` fills in where there is none, and
   a calibration that differs from it by more than 1% stops the run. Amira files ignore the option.
+  `--force-pixel-size` replaces every file's own value instead (MRC and TIFF headers, the Amira
+  BoundingBox with its origin kept, the IMOD conversion), with a note per file whose value differs
+  by more than 1%; Amira graphs are in Å and are never rescaled. The two options exclude each
+  other. Both are kept in `stitch_record.json` (`load_options`) for `pandorica score --data`.
   32-bit header values are read as the shortest decimal that stores to them (23.2, not
   23.2000008).
 * **A model must be drawn on its paired volume.** An IMOD model is refused when its Z convention is
@@ -82,12 +86,13 @@ Rules (each refusal names the file and, where one exists, the fix):
 |---|---|---|
 | `stitched_volume.am` | Amira volumes | the input's lattice type, little-endian; 8-bit output byte-for-byte as before |
 | `stitched_volume.mrc` | MRC or TIFF volumes | MRC2014, little-endian, the input's mode; 8-bit stored signed with IMOD's flag |
-| `stitched_spatialGraph.am` | any Amira graph | as before |
+| `stitched_spatialGraph.am` | any Amira graph | binary, little-endian, in Amira's layout; the same points and fields as the text graph of before |
 | `stitched_model.mod` | every graph is an IMOD model | one open object, contours in index + 0.5, `MINX` and pixel size of the stitched volume |
 
 Limits: Amira's row order for TIFF is not checked (an Amira graph on a TIFF stack gets a note);
 contrast polarity is not checked; the image steps were not measured on signed or float data with
-negative values. Measured on the curated stack in EXP-011.
+negative values. Measured on the curated stack in EXP-011; the binary graph, the ASCII slabs and
+`--force-pixel-size` in EXP-012.
 
 ## Method
 
@@ -197,7 +202,8 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
 8. **Volume export.** Solved poses and the guarded warps are applied slice-wise
    into a shared canvas — each interface warp is split half-and-half between the two
    sections it joins and blended linearly through Z — with optional image-fill of
-   MT-free regions (`stitch.py`, `transform/applier.py`, `image_warp.py`); GPU is
+   MT-free regions, its window, search and mask scaled to the pixel size so they cover the same
+   physical size on every stack (`stitch.py`, `transform/applier.py`, `image_warp.py`); GPU is
    auto-selected and memory-bounded (`accel.py`). Outputs, in the input's format and data
    type (see *Input and output formats*): the stitched volume (`stitched_volume.am` or
    `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or
@@ -480,7 +486,8 @@ deformation modes, and biological priors all differ.
   the full stitched volume is never held in RAM. Since 1.9.0 the CPU warp also writes
   slice by slice.
 - [x] **Lazy input slabs** — since 1.9.0 each section volume is read slab by slab
-  (`io.amira.LazyAmiraVolume`, and since 1.11.0 the MRC and TIFF readers; `Section.open_volume`): the coarse pose and the image-fill read
+  (`io.amira.LazyAmiraVolume`, and since 1.11.0 the MRC and TIFF readers and ASCII Amira volumes,
+  after one scan of the file; `Section.open_volume`): the coarse pose and the image-fill read
   only the face slices, and export reads one slice (CPU) or one chunk (GPU) at a time. Peak memory
   at full resolution: FemalePN 6.95 → 2.39 GB, MaleMeiosis 2.18 → 1.12 GB, with byte-identical
   output (EXP-007).

@@ -336,7 +336,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <text class="d-title" x="994" y="126" text-anchor="middle">Image fill</text>
   <text class="d-sub" x="994" y="150" text-anchor="middle">regions without MTs</text>
   <text class="d-sub" x="994" y="166" text-anchor="middle">block match at</text>
-  <text class="d-sub" x="994" y="182" text-anchor="middle">quarter resolution</text>
+  <text class="d-sub" x="994" y="182" text-anchor="middle">face pixels ~93 Å</text>
   <text class="d-sub" x="994" y="198" text-anchor="middle">MT ends pinned</text>
   </a>
   <line class="a" x1="1064" y1="155" x2="1106" y2="155" marker-end="url(#ah)"/>
@@ -497,7 +497,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         <tbody>
           <tr><td>Section volume</td><td>Image intensities in the file's data type, with the pixel size from the file header or <code>--pixel-size</code>.</td><td class="v">(Z, Y, X)</td></tr>
           <tr><td>Section graph</td><td>One row per traced point: microtubule id, x, y, z in Å (an IMOD model's pixel coordinates are converted).</td><td class="v">(N, 4)</td></tr>
-          <tr><td>Boundary face</td><td>Maximum over the outer slices of one face: half resolution for the coarse pose, quarter resolution for the fill.</td><td class="v">(Y/2, X/2), (Y/4, X/4)</td></tr>
+          <tr><td>Boundary face</td><td>Maximum over the outer slices of one face: half resolution for the coarse pose; for the fill, the step that brings a face pixel closest to 92.8 Å (a quarter on the four test stacks).</td><td class="v">(Y/2, X/2), (Y/4, X/4)</td></tr>
           <tr><td>Boundary end</td><td>Per microtubule end in the face band: id, position (x, y, z) and a unit direction.</td><td class="v">one per MT</td></tr>
           <tr><td>Pose</td><td>A 2 × 2 linear part <i>L</i> and a shift <i>t</i> in Å (<i>x</i>′ = <i>L x</i> + <i>t</i>); angle and scale are kept as a summary. <i>L</i> carries the x/y stretch.</td><td class="v">one per section</td></tr>
           <tr><td>Pairs</td><td>Matched ends of one interface: reference MT id, moving MT id, cost.</td><td class="v">(P, 3)</td></tr>
@@ -1017,10 +1017,10 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
       <h3>The image fill</h3>
       <p class="small muted">Code: <code>image_residual_warps</code> in <code>image_warp.py</code>; block matching in <code>match.py</code>.</p>
       <ul class="facts">
-        <li><b>Faces at quarter resolution</b> (the maximum over the 10 outer slices, read every 4th voxel). Section k+1's bottom face is resampled into section k's frame with the pose and, if accepted, the MT warp.</li>
+        <li><b>Faces at a coarser resolution</b>: the step that brings a face pixel closest to 92.8 Å (every 4th voxel at 23.2 and 25.72 Å), the maximum over the outer 232 Å (10 slices at 23.2 Å). The window, search and mask below are given at 23.2 Å and scaled to the face pixel on other stacks, so they cover the same physical size. Section k+1's bottom face is resampled into section k's frame with the pose and, if accepted, the MT warp.</li>
         <li><b>Mask.</b> The ends of both faces, each grown by 24 px, mark where the microtubules already hold the alignment.</li>
         <li><b>Block match outside the mask</b> on a 16 × 16 grid of cells: window half-size 64 px, search radius 64 px, a correlation peak at least 4 standard deviations above the median of its map, located to sub-pixel precision. Metric: <code>ncc</code> by default; <code>grad</code> uses edges, <code>mi</code> mutual information (about 2 times slower, for contrast mismatches).</li>
-        <li><b>Fit.</b> The matches plus every microtubule end held at zero displacement, deduplicated, go to the same guarded warp (curl bound 0.3). Fewer than 4 matches: no fill on that interface.</li>
+        <li><b>Fit.</b> The matches plus every microtubule end held at zero displacement, deduplicated, go to the same guarded warp (curl bound 0.3). Fewer than 4 matches, or a face smaller than one window and its search on both sides: no fill on that interface. The log counts the interfaces filled and names why the others were not.</li>
         <li><b>Run in parallel</b> over cells in <code>workers</code> processes (the CPU count minus 2 by default); only the small faces are shared, so memory stays low.</li>
       </ul>
     </div>
@@ -1089,7 +1089,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <li><b>Warp grid.</b> 8 canvas pixels (<code>warp_coarse_px</code>); 0 evaluates the spline at every pixel.</li>
         <li><b>GPU chunk.</b> With CUDA, as many slices as fit in half the free memory, from 1 to 64; Apple MPS reports no free memory, so it uses 4.</li>
         <li><b>Memory.</b> Volumes are read slab by slab (the coarse pose and the image-fill read only the face slices); each warped slab is written straight to a temporary file and the files are joined into the output file, so the stitched volume is never in memory.</li>
-        <li><b>Formats.</b> Amira volumes give <code>stitched_volume.am</code>, MRC and TIFF volumes <code>stitched_volume.mrc</code>, in the input's data type (the GPU clamps to that type's range, not to 0–255). Amira graphs give <code>stitched_spatialGraph.am</code> with the labels below; IMOD models give <code>stitched_model.mod</code>, which IMOD's programs place on the stitched MRC.</li>
+        <li><b>Formats.</b> Amira volumes give <code>stitched_volume.am</code>, MRC and TIFF volumes <code>stitched_volume.mrc</code>, in the input's data type (the GPU clamps to that type's range, not to 0–255). Amira graphs give <code>stitched_spatialGraph.am</code>, binary, with the labels below; IMOD models give <code>stitched_model.mod</code>, which IMOD's programs place on the stitched MRC.</li>
         <li><b>The graph.</b> Each section's points get its pose, the same Z-blended warp and a Z offset that stacks the sections by their slice counts. Microtubules paired across chainable interfaces are joined into one filament id (union–find); each joined filament is oriented so it reads continuously, and every decided join is kept (no joint is cut at export); single-point filaments are dropped. The graph carries labels for checking chains in a viewer: <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code>, <code>NJoints</code> and others.</li>
       </ul>
     </div>
@@ -1138,7 +1138,7 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
       <ul class="facts">
         <li>Every argument of <code>run_stitch</code> is a flag: underscores become dashes, and yes-or-no settings come as pairs such as <code>--image-fill/--no-image-fill</code>. From Python: <code>run_stitch("path/to/sections")</code> in <code>pandorica.stitch.cli</code>.</li>
         <li>The terminal shows one line per interface and per joint; <code>--dev</code> streams every detail. <code>stitch_log.txt</code> always holds everything, starting with the settings used, so a run can be repeated exactly.</li>
-        <li>ASCII Amira volumes parse about 200 times slower than binary ones, and the run reads each volume more than once; the run warns and suggests re-saving them as binary.</li>
+        <li>ASCII Amira volumes parse about 200 times slower than binary ones. They are scanned once, as slowly as a whole read, and afterwards each step parses only the slices it needs; the run warns and suggests re-saving them as binary.</li>
       </ul>
       <p class="small muted">Recorded times, both on 11-section stacks: running the 12 seeds of the Coherent Point Drift search in parallel cut it from 33.2 to 7.3 s per interface; on a Mac with MPS the warp phase took 332.0 s (from 463.6 s) once first-pass results were reused (<code>CHANGELOG.md</code>). No end-to-end time of a current default run is recorded.</p>
     </div>
@@ -1154,11 +1154,15 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
     <div class="panel stand">
       <div class="stand-row">
         <span class="status ok">Built</span>
-        <p><b>The default path, end to end</b> (pandorica 1.11.0): image coarse pose, microtubule warp search with the bootstrap, join decision, rescue and scale gate, image fill, Z-blended export on CPU, CUDA or MPS, with the merged, chained graph. 35 test files, all synthetic except three structure-only smoke tests on FemalePN and the file-format fixtures, which IMOD's own programs make.</p>
+        <p><b>The default path, end to end</b> (pandorica 1.11.0): image coarse pose, microtubule warp search with the bootstrap, join decision, rescue and scale gate, image fill, Z-blended export on CPU, CUDA or MPS, with the merged, chained graph. 36 test files, all synthetic except three structure-only smoke tests on FemalePN and the file-format fixtures, which IMOD's own programs make.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
-        <p><b>File formats</b> (1.11.0): Amira volumes of every image type, MRC, TIFF stacks and IMOD models in; the input's format and data type out. The curated stack converted to MRC with IMOD models made by IMOD's <code>point2model</code>, at 8 and 16 bits, gives the same 1,343 joins and the same poses as the Amira files; the Amira output is byte-for-byte the one of the code before. The stitched volume of a converted stack can differ slightly: IMOD stores points as 32-bit floats, and that alone flips one smoothing choice of the fill at one curated gap (EXP-011). Not checked: Amira's row order for TIFF, contrast polarity, and the image steps on signed or float data with negative values.</p>
+        <p><b>File formats</b> (1.11.0): Amira volumes of every image type, MRC, TIFF stacks and IMOD models in; the input's format and data type out. The curated stack converted to MRC with IMOD models made by IMOD's <code>point2model</code>, at 8 and 16 bits, gives the same 1,343 joins and the same poses as the Amira files; the stitched Amira volume is byte-for-byte the one of the code before. The stitched volume of a converted stack can differ slightly: IMOD stores points as 32-bit floats, and that alone flips one smoothing choice of the fill at one curated gap (EXP-011). Not checked: Amira's row order for TIFF, contrast polarity, and the image steps on signed or float data with negative values.</p>
+      </div>
+      <div class="stand-row">
+        <span class="status ok">Measured</span>
+        <p><b>Later 1.11.0 additions</b> (EXP-012): the stitched graph is binary, reads back point for point equal to the text graph and is 4.4 times smaller; ASCII Amira volumes are read slab by slab (a 1.5 GB section with a peak of 98 MB instead of 422 MB); the image-fill settings follow the pixel size, which leaves the 23.2 Å stacks' output unchanged; <code>--force-pixel-size</code> reproduces the run with true headers on a copy whose headers are wrong; the crossing repair no longer gives one tip to two pairs, and the curated joins do not change.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
@@ -1227,7 +1231,7 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
           <tr><td><code>face_zone_A</code></td><td class="v">1000 Å</td><td>Deepest a tip may lie below the face and still count as a boundary end (<code>matching/mt_endpoints.py</code>).</td></tr>
           <tr><td><code>DIR_SKIP_A</code> · <code>DIR_LEN_A</code></td><td class="v">150 · 1000 Å</td><td>Direction window along the path: skip this much behind the tip, then take the chord over this length.</td></tr>
           <tr><td><code>n_slices</code> · <code>load_downscale</code></td><td class="v">10 · 2</td><td>Face slab and resolution step for the coarse pose (<code>image_pose.py</code>).</td></tr>
-          <tr><td><code>n_slices</code> · <code>proj_downscale</code></td><td class="v">10 · 4</td><td>The same for the fill (<code>image_warp.py</code>).</td></tr>
+          <tr><td><code>n_slices</code> · <code>proj_downscale</code></td><td class="v">10 · 4</td><td>The same for the fill (<code>image_warp.py</code>), at 23.2 Å; both follow the pixel size (<code>fill_settings</code>).</td></tr>
           <tr class="group"><th colspan="3">Image coarse pose (image_pose.py)</th></tr>
           <tr><td><code>match_grid</code></td><td class="v">12</td><td>Cells per side of the block match.</td></tr>
           <tr><td><code>_SWEEP_STEP</code></td><td class="v">15.0°</td><td>Angle step of the ranking sweep; the refinement uses a fifth of it.</td></tr>
@@ -1265,8 +1269,8 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
           <tr><td><code>_RESCUE_ANISO_GATE</code> · <code>_RESCUE_ANISO_MIN_PAIRS</code></td><td class="v">0.05 · 12</td><td>Stretch recovery inside the rescue.</td></tr>
           <tr><td><code>_SCALE_GATE_MIN_SV_DEV</code> · <code>_SCALE_GATE_MARGIN</code></td><td class="v">0.05 · 0.10</td><td>Stretch that gets scored; margin by which rotation alone must win.</td></tr>
           <tr class="group"><th colspan="3">Image fill (image_warp.py)</th></tr>
-          <tr><td><code>grid</code> · <code>half</code> · <code>search</code></td><td class="v">16 · 64 · 64</td><td>Cells per side; window half-size and search radius in pixels.</td></tr>
-          <tr><td><code>min_peakiness</code> · <code>mask_radius_px</code></td><td class="v">4.0 · 24</td><td>Least peak sharpness; growth of the microtubule mask in pixels.</td></tr>
+          <tr><td><code>grid</code> · <code>half</code> · <code>search</code></td><td class="v">16 · 64 · 64</td><td>Cells per side; window half-size and search radius in face pixels at 23.2 Å, scaled with the face pixel elsewhere (25.72 Å: 58 · 58).</td></tr>
+          <tr><td><code>min_peakiness</code> · <code>mask_radius_px</code></td><td class="v">4.0 · 24</td><td>Least peak sharpness; growth of the microtubule mask in face pixels (scaled the same way; 25.72 Å: 22).</td></tr>
           <tr class="group"><th colspan="3">Export and graphs-only path</th></tr>
           <tr><td><code>continuity_tol</code></td><td class="v">30.0</td><td>Graphs-only path: trend tolerance for flagged rotations.</td></tr>
         </tbody>

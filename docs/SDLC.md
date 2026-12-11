@@ -69,6 +69,8 @@ gitGraph
     commit id: "one warp (EXP-010)"
     commit id: "file formats (EXP-011)"
     commit id: "docs and clean-up"
+    commit id: "additions (EXP-012)"
+    commit id: "docs and clean-up 2"
     checkout main
     merge release-1.11.0 id: "1.11.0 on PyPI"
 ```
