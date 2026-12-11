@@ -275,7 +275,10 @@ def uncross_pairs(matches, ref, mov, rho, neighbour_rho=2.0, dir_veto_margin=0.2
                     # see a coherent number. Mirror ``_cost_matrix``.
                     out[i][2] = _swap_cost(ref[ri], mov[mj], rho)
                     out[j][2] = _swap_cost(ref[rj], mov[mi], rho)
-                    p_m = mov[out[i][1]]["pos"][:2]
+                    # Pair i now holds mj: read its moving tip again, or a later swap of
+                    # pair i in this pass would hand out the tip it has already given away.
+                    mi = out[i][1]
+                    p_m = mov[mi]["pos"][:2]
                     changed = True
     return [tuple(m) for m in out]
 

@@ -62,6 +62,27 @@ def test_uncrosser_leaves_good_pairing_alone():
     assert {(r, c) for r, c, _ in out} == {(0, 0), (1, 1)}
 
 
+def test_uncrosser_never_reuses_a_moving_tip():
+    # Pair 0 swaps with pair 1, then again with pair 2 in the same pass. Before the fix the
+    # second swap handed pair 2 the moving tip pair 0 had already given away, so one moving
+    # tip ended in two pairs and another was lost.
+    up = (0.0, 0.0, 1.0)
+    ref = [
+        _ep(0, (2.0, 3.0, 0.0), up),
+        _ep(1, (-3.0, -2.0, 0.0), up),
+        _ep(2, (-2.0, -2.0, 0.0), up),
+    ]
+    mov = [
+        _ep(10, (-1.0, -3.0, 0.0), up),
+        _ep(11, (3.0, -2.0, 0.0), up),
+        _ep(12, (3.0, 2.0, 0.0), up),
+    ]
+    start = [(0, 0, 0.0), (1, 1, 0.0), (2, 2, 0.0)]
+    out = mt.uncross_pairs(start, ref, mov, rho=1.0, neighbour_rho=10.0)
+    assert sorted(m for _, m, _ in out) == [0, 1, 2]
+    assert sorted(r for r, _, _ in out) == [0, 1, 2]
+
+
 # --------------------------------------------------------------------------- #
 # Per-pair smoothness filter
 # --------------------------------------------------------------------------- #

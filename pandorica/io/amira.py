@@ -31,7 +31,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from os import listdir
+from os import listdir, stat
 from os import path as _osp
 from os.path import isfile, join, split, splitext
 from typing import Dict, Iterable, List, Optional, Tuple, Union
@@ -55,7 +55,8 @@ _DATA_MARKER_BIN = b"# Data section follows\n"
 # Field declaration: ``LOCATION { type[K]? Name } @N``, where LOCATION is a declared row set
 # (``VERTEX``, ``EDGE``, ``POINT`` in a spatial graph; ``MATCHINGS`` etc. in a serial-section
 # stack). Every AmiraMesh element type is known, so a binary reader can step over a field it
-# does not use; values are little-endian on the wire.
+# does not use. The types below are little-endian; a binary file's banner gives its byte order
+# (``BINARY-LITTLE-ENDIAN``, or plain ``BINARY`` for big-endian) and the reader adapts them.
 _WIRE_DTYPES = {
     "byte": np.dtype("u1"),
     "short": np.dtype("<i2"),
@@ -363,8 +364,12 @@ def _read_ascii_blocks(p: str) -> _Blocks:
 # ---------------------------------------------------------------------------
 
 
-def _read_binary_blocks(p: str) -> _Blocks:
-    """``(header_lines, counts, specs, blocks)`` of a little-endian binary AmiraMesh file."""
+def _read_binary_blocks(p: str, order: str = "<") -> _Blocks:
+    """``(header_lines, counts, specs, blocks)`` of a binary AmiraMesh or Avizo file.
+
+    ``order`` is the file's byte order (``"<"`` little-endian, ``">"`` big-endian); the blocks
+    come back in this machine's byte order.
+    """
     with open(p, "rb") as f:
         raw = f.read()
     pos = raw.find(_DATA_MARKER_BIN)
@@ -396,6 +401,7 @@ def _read_binary_blocks(p: str) -> _Blocks:
         if spec is None:
             break
         section, ncols, dtype, _name = spec
+        dtype = dtype.newbyteorder(order)
         rows = counts.get(section, 0)
         nbytes = rows * ncols * dtype.itemsize
         if p_idx + nbytes > n_body:
@@ -404,6 +410,8 @@ def _read_binary_blocks(p: str) -> _Blocks:
                 f"(expected {nbytes} bytes, body has {n_body - p_idx})"
             )
         arr = np.frombuffer(body[p_idx : p_idx + nbytes], dtype=dtype)
+        if not dtype.isnative:
+            arr = arr.astype(dtype.newbyteorder("="))
         blocks[n] = arr.reshape(rows, ncols)
         p_idx += nbytes
 
@@ -411,15 +419,12 @@ def _read_binary_blocks(p: str) -> _Blocks:
 
 
 def _read_blocks(p: str) -> _Blocks:
-    """Read any AmiraMesh data file, ASCII or binary, into its declared blocks."""
-    head = _peek_header(p)
-    if "AmiraMesh BINARY-LITTLE-ENDIAN" in head:
-        return _read_binary_blocks(p)
-    if "ASCII" in head.split("\n", 1)[0]:
+    """Read any AmiraMesh or Avizo data file into its declared blocks: ASCII, or binary in
+    either byte order (the encoding comes from the first line, as for volumes)."""
+    is_ascii, order = _banner_encoding(_peek_header(p, n=256).split("\n", 1)[0], p)
+    if is_ascii:
         return _read_ascii_blocks(p)
-    raise AmiraFormatError(
-        f"{_osp.basename(p)}: not a recognised AmiraMesh header (first bytes: {head[:64]!r})"
-    )
+    return _read_binary_blocks(p, order)
 
 
 def _assemble_spatial_graph(
@@ -627,7 +632,7 @@ _LATTICE_DECL_RE = re.compile(r"^\s*Lattice\s*\{\s*(\w+)\s+(\w+)\s*\}\s*(?:=\s*)
 _LATTICE_TYPES = {"byte": "u1", "sbyte": "i1", "short": "i2", "ushort": "u2", "float": "f4"}
 
 
-def _volume_encoding(first_line: str, p: str) -> Tuple[bool, str]:
+def _banner_encoding(first_line: str, p: str) -> Tuple[bool, str]:
     """``(is_ascii, byte_order)`` from an AmiraMesh or Avizo banner (the file's first line).
 
     ``BINARY-LITTLE-ENDIAN`` is little-endian; plain ``BINARY`` is big-endian in Amira.
@@ -655,7 +660,7 @@ def _parse_volume_header(text: str, p: str):
     cut = text.find("\n@1\n")
     header = text if cut < 0 else text[:cut]
     lines = header.splitlines()
-    is_ascii, order = _volume_encoding(lines[0] if lines else "", p)
+    is_ascii, order = _banner_encoding(lines[0] if lines else "", p)
     nx = ny = nz = None
     bbox = None
     decls = []
@@ -758,7 +763,7 @@ def read_amira_volume(
     if is_ascii:
         with open(p, "rb") as f:
             f.seek(offset)
-            img = np.fromfile(f, dtype=dtype, sep=" ", count=voxels)
+            img = _parse_ascii(f, dtype, voxels, p)
     else:
         img = np.fromfile(p, dtype=dtype, offset=offset, count=voxels)
 
@@ -788,12 +793,16 @@ class LazyAmiraVolume(RawVolume):
     types keep their type, in this machine's byte order. ``np.asarray(vol)`` reads the
     whole (decimated) volume.
 
-    ASCII lattices cannot be read part-way; they are read whole on first access and kept.
+    An ASCII lattice is read slab by slab too. Numbers in text have different lengths, so on
+    the first read the data section is parsed once, one slice at a time, to record where
+    each slice starts (kept for the file while it is unchanged, so other views of it are
+    not parsed again); a read then parses only the slices asked for.
 
     :param path: the ``.am`` image file.
     :param downscale: integer decimation step for all three axes (``>= 1``).
     :raises AmiraFormatError: a malformed header, or a binary file shorter than its header
-        says (checked on opening, not halfway through a read).
+        says (checked on opening, not halfway through a read). An ASCII file with fewer
+        values than its header says is refused on its first read.
     """
 
     format = "amira"
@@ -801,7 +810,6 @@ class LazyAmiraVolume(RawVolume):
     def __init__(self, path: str, downscale: int = 1):
         nx, ny, nz, dtype, px, physical_size, origin, is_ascii, offset = _volume_layout(path)
         self._ascii = is_ascii
-        self._whole: Optional[np.ndarray] = None
         super().__init__(
             path,
             offset,
@@ -823,11 +831,86 @@ class LazyAmiraVolume(RawVolume):
         """Decimated slices ``ks`` as one ``[len(ks), Y', X']`` array."""
         if not self._ascii:
             return super()._read(ks)
-        if self._whole is None:
-            img = read_amira_volume(self.path)[0]
-            d = self.downscale
-            self._whole = np.ascontiguousarray(img[::d, ::d, ::d])
-        return self._whole[np.asarray(ks, dtype=np.intp)]
+        offsets = _ascii_slice_offsets(self.path, self._offset, self._dims, self._file_dtype)
+        nz, ny, nx = self._dims
+        d = self.downscale
+        plane = ny * nx
+        with open(self.path, "rb") as f:
+            if d == 1 and ks.step == 1 and len(ks) > 0:
+                # One contiguous run of slices: a single parse.
+                f.seek(int(offsets[ks.start]))
+                out = _parse_ascii(f, self._file_dtype, len(ks) * plane, self.path, ks.start)
+                if out.size != len(ks) * plane:
+                    self._short(ks.stop - 1)
+                out = out.reshape(len(ks), ny, nx)
+            else:
+                out = np.empty((len(ks), self.shape[1], self.shape[2]), self._file_dtype)
+                for i, k in enumerate(ks):
+                    f.seek(int(offsets[k * d]))
+                    raw = _parse_ascii(f, self._file_dtype, plane, self.path, k * d)
+                    if raw.size != plane:
+                        self._short(k)
+                    out[i] = raw.reshape(ny, nx)[::d, ::d]
+        return self._native(out)
+
+
+# Slice offsets of ASCII lattices, per file while it is unchanged and per layout read from its
+# header: (path, size, mtime, data offset, dimensions, type) -> offsets.
+_ASCII_OFFSETS: Dict[tuple, np.ndarray] = {}
+
+
+def _parse_ascii(f, dtype, count: int, path: str, k: Optional[int] = None) -> np.ndarray:
+    """Up to ``count`` values of an ASCII lattice from ``f``'s position (fewer at the end of
+    the file); ``k`` is the first slice read, for the message.
+
+    :raises AmiraFormatError: text that is not a number before ``count`` values were read.
+    """
+    try:
+        return np.fromfile(f, dtype=dtype, sep=" ", count=count)
+    except ValueError as e:  # NumPy: "could not be read to its end due to unmatched data"
+        where = "" if k is None else f" (from slice {k})"
+        raise AmiraFormatError(
+            f"{_osp.basename(path)}: the lattice holds text that is not a number{where}"
+        ) from e
+
+
+def _ascii_slice_offsets(path: str, offset: int, dims: Tuple[int, int, int], dtype) -> np.ndarray:
+    """Byte offsets of the slices of an ASCII lattice (see :func:`_scan_ascii_offsets`),
+    scanned once per file and layout, and kept while the file's size and modification time
+    stay the same."""
+    st = stat(path)
+    layout = (int(offset), tuple(int(n) for n in dims), np.dtype(dtype).str)
+    key = (_osp.realpath(path), st.st_size, st.st_mtime_ns, *layout)
+    if key not in _ASCII_OFFSETS:
+        _ASCII_OFFSETS[key] = _scan_ascii_offsets(path, offset, dims, dtype)
+    return _ASCII_OFFSETS[key]
+
+
+def _scan_ascii_offsets(path: str, offset: int, dims: Tuple[int, int, int], dtype) -> np.ndarray:
+    """``nz + 1`` byte offsets of an ASCII lattice: where each full-resolution slice's first
+    value starts, then the end of the last value.
+
+    Parses the data section from ``offset`` one slice at a time (one slice of values in
+    memory) and records the file position after each; NumPy's text parser leaves it at the
+    next value. Anything after the last value (another data block) is not read.
+
+    :raises AmiraFormatError: fewer values than ``nz * ny * nx``, or text that is not a number.
+    """
+    nz, ny, nx = (int(n) for n in dims)
+    plane = ny * nx
+    offsets = np.empty(nz + 1, dtype=np.int64)
+    with open(path, "rb") as f:
+        f.seek(offset)
+        offsets[0] = f.tell()
+        for k in range(nz):
+            got = _parse_ascii(f, dtype, plane, path, k).size
+            if got != plane:
+                raise AmiraFormatError(
+                    f"{_osp.basename(path)}: lattice has {k * plane + got} voxels, "
+                    f"expected {nz * plane}"
+                )
+            offsets[k + 1] = f.tell()
+    return offsets
 
 
 def _find_ascii_lattice_offset(p: str) -> int:
@@ -1234,17 +1317,15 @@ def _emit_binary_data_section(
     """
 
     def block(n: int, arr: np.ndarray, kind: str, ncols: int) -> None:
-        f.write(f"\n@{n}\n".encode(_ENC))
+        f.write((f"@{n}\n" if n == 1 else f"\n@{n}\n").encode(_ENC))
         if kind == "float":
             buf = np.ascontiguousarray(arr.reshape(-1, ncols)).astype("<f4")
         else:
             buf = np.ascontiguousarray(arr.reshape(-1, ncols)).astype("<i4")
         f.write(buf.tobytes())
 
-    # The four core blocks first. The leading "\n" before "@1" in block()
-    # mirrors the separator the parser tolerates between blocks; the bytes
-    # immediately after "# Data section follows\n" are "\n@1\n..." which
-    # matches what `_read_binary_sg` walks.
+    # Amira's own layout: "# Data section follows\n@1\n<data>\n@2\n<data>...\n" (a
+    # newline before each later marker and after the last block).
     block(1, sg.vertices, "float", 3)
     block(2, sg.edge_connectivity, "int", 2)
     block(3, sg.num_edge_points, "int", 1)
@@ -1253,6 +1334,7 @@ def _emit_binary_data_section(
         flat = np.asarray(arr)
         ncols = flat.shape[1] if flat.ndim > 1 else 1
         block(n, flat, base, ncols)
+    f.write(b"\n")
 
 
 # ---------------------------------------------------------------------------

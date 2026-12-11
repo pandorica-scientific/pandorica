@@ -169,6 +169,14 @@ def test_downscale_2_mrc_imod(tmp_path):  # Review Focus 4
     np.testing.assert_allclose(idx, MT[:, 1:] / (2 * PX), atol=1e-3)
 
 
+def test_force_pixel_size_carried_to_downscaled_mrc(tmp_path):  # plan Review Focus 4
+    folder = tmp_path / "in"
+    folder.mkdir()
+    _mrc_stack(folder, "u1", n=2, model=False)
+    w = _export(folder, tmp_path / "out", downscale=2, load={"force_pixel_size": 12.0})
+    assert LazyMrcVolume(w["volume"]).pixel_size == pytest.approx(24.0)
+
+
 def test_warp_float16_cpu():
     grid = st._CanvasGrid((4, 5), 8)
     yy, xx = np.mgrid[0:4, 0:5]

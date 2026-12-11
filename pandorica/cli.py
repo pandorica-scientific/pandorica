@@ -328,10 +328,14 @@ def _score_command(output: str, truth: str, data: str | None, as_json: bool) -> 
     try:
         gt = sc.load_truth(truth)
         dataset = None
+        # The options the stitch loaded the stack with (records from 1.11.0 on).
+        opts = {k: v for k, v in (record.get("load_options") or {}).items() if v is not None}
+        if "imod_objects" in opts:
+            opts["imod_objects"] = tuple(opts["imod_objects"])
         if data is not None:
             from pandorica.stitch.dataset import load_dataset
 
-            dataset = load_dataset(data)
+            dataset = load_dataset(data, **opts)
             coarse_gt = os.path.join(data, "coarse_gt.json")
             if not gt.poses and os.path.isfile(coarse_gt):
                 with open(coarse_gt) as f:
@@ -341,10 +345,18 @@ def _score_command(output: str, truth: str, data: str | None, as_json: bool) -> 
         _error_panel(Console(), f"{type(e).__name__}: {e}", title="cannot score")
         raise SystemExit(1)
     if as_json:
+        if data is not None:
+            result["load_options"] = record.get("load_options")
         click.echo(json.dumps(result, indent=1))
         return
 
     console = Console(highlight=False)
+    if data is not None and opts:
+        named = {"pixel_size": "--pixel-size", "force_pixel_size": "--force-pixel-size"}
+        bits = [f"{named[k]} {v:g} Å" for k, v in opts.items() if k in named]
+        if "imod_objects" in opts:
+            bits.append("--imod-objects " + ",".join(str(o) for o in opts["imod_objects"]))
+        console.print(f"data reloaded with {', '.join(bits)}")
     console.print(
         f"[bold]joins[/bold]  {result['predicted']} predicted · {result['truth']} in the truth · "
         f"{result['correct']} correct · {result['wrong_partner']} wrong partner · "

@@ -156,7 +156,7 @@ def test_export_no_volume_stacks_graph_in_z(tmp_path):
     # Z-extent — otherwise every section lands at Z=0 and the graph collapses onto
     # one plane (the flat-slab bug). Each section's MTs span [0, thick] locally;
     # stacked over n sections the output must span ~n*thick, not ~thick.
-    import re
+    from pandorica.io.amira import read_segmented_points
 
     n, thick = 3, 100.0
     coords = np.array([[0, 5.0, 5.0, 0.0], [0, 7.0, 9.0, thick]])
@@ -177,14 +177,7 @@ def test_export_no_volume_stacks_graph_in_z(tmp_path):
     poses = [dict(IDENTITY) for _ in range(n)]
     written = st.export_stitched(ds, poses, str(tmp_path / "out"), write_volume=False)
 
-    txt = open(written["graph"], errors="replace").read()
-    pts = np.array(
-        [
-            [float(a) for a in ln.split()]
-            for ln in txt.splitlines()
-            if len(ln.split()) == 3 and re.match(r"^-?\d", ln.strip())
-        ]
-    )
+    pts = read_segmented_points(written["graph"])[:, 1:]  # the graph is binary
     # the stacking axis (the one section thickness landed on) spans ~n sections;
     # the tiny XY axes span only a few units, so the max-span column is Z.
     zspan = max(float(np.ptp(pts[:, j])) for j in range(3))

@@ -417,8 +417,8 @@ def export_stitched(
         through the exact inverse of the microtubules' displacement, so the two stay
         on the same pixel.
     :param image_warps: optional per-interface **image-fill** warps (length
-        ``n-1``, from :func:`.image_warp.image_residual_warps`) aligning the
-        MT-free regions from image content. Summed with the MT warp per interface
+        ``n-1``: the ``warps`` of :func:`.image_warp.image_residual_warps`) aligning
+        the MT-free regions from image content. Summed with the MT warp per interface
         (same section-k frame) and carried through identically. May be given with
         or without ``warps`` (latter = image-only).
     :param interface_id_pairs: optional per-interface MT correspondences
@@ -437,6 +437,8 @@ def export_stitched(
         chained.
     :return: dict of written paths (``volume``, ``graph``, ``record``, ``log`` as
         available). ``record`` is ``stitch_record.json`` (see :func:`write_stitch_record`).
+        An Amira graph is written in binary (little-endian; float fields as 32-bit floats),
+        as the Amira volume is.
     """
     from pandorica.io.amira import (
         write_amira_volume_streamed,
@@ -825,7 +827,7 @@ def export_stitched(
             write_imod_model(graph_path, merged_arr, g_px, g_size)
         else:
             graph_path = join(output_dir, "stitched_spatialGraph.am")
-            write_spatial_graph(graph_path, merged_arr, **write_fields)
+            write_spatial_graph(graph_path, merged_arr, binary=True, **write_fields)
         written["graph"] = graph_path
         n_units = n_filaments if use_chain else int(merged_arr[:, 0].max()) + 1
         label = "filaments" if use_chain else "MTs"
@@ -861,7 +863,10 @@ def write_stitch_record(
     Write ``stitch_record.json``: what the export did, in input terms, for scoring.
 
     ``{"pandorica_version", "sections": [name, ...], "poses": [pose, ...] (Å),
+    "load_options": {"pixel_size", "force_pixel_size", "imod_objects"},
     "interfaces": [{"label", "chained", "joins": [[edge_a, end_a, edge_b, end_b], ...]}]}``.
+    ``load_options`` are the options the stack was loaded with (``null`` when not given), so
+    ``pandorica score --data`` reloads it the same way.
     A join links section ``k``'s edge ``edge_a`` (top face) to section ``k + 1``'s
     ``edge_b`` (bottom face); the edge is the Amira edge index in that section's spatial
     graph, and ``end`` is ``0`` for the edge's first point, ``1`` for its last. Only
@@ -906,6 +911,7 @@ def write_stitch_record(
         "pandorica_version": version,
         "sections": [s.name for s in dataset.sections],
         "poses": [{key: float(v) for key, v in p.items()} for p in poses],
+        "load_options": dict(dataset.load_options),
         "interfaces": interfaces,
     }
     with open(path, "w") as f:

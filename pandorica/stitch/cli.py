@@ -159,6 +159,7 @@ def run_stitch(
     allow_scale: bool = False,
     lambda_scale: float = 1.0,
     pixel_size: Optional[float] = None,
+    force_pixel_size: Optional[float] = None,
     imod_objects: Optional[str] = None,
     dev: bool = False,
     log=print,
@@ -210,6 +211,10 @@ def run_stitch(
         without a calibration (IMOD writes 1.0 Å then; anything below 2.5 Å counts as none),
         and IMOD models in pixels without a volume. A file with its own calibration that
         differs by more than 1% stops the run; Amira files ignore it.
+    :param force_pixel_size: pixel size in Å that replaces every file's own value: MRC and
+        TIFF headers, Amira volume bounding boxes (the origin is kept), and the conversion of
+        IMOD models. Amira graphs are taken to be in true Å and are never rescaled. Not with
+        --pixel-size.
     :param imod_objects: IMOD object numbers to read as microtubules, as 3dmod numbers them
         (for example ``1,3``); default every object of open contours.
     :param dev: stream the full per-interface internals, the dense QC table, the
@@ -245,6 +250,7 @@ def run_stitch(
         f"warp_coarse_px : {warp_coarse_px}",
         f"workers        : {workers}",
         f"pixel_size     : {pixel_size}",
+        f"force_pixel_sz : {force_pixel_size}",
         f"imod_objects   : {imod_objects}",
         f"dev            : {dev}",
         "",
@@ -299,7 +305,12 @@ def run_stitch(
 
     # --- load -------------------------------------------------------------- #
     t = time.perf_counter()
-    ds = load_dataset(input_dir, pixel_size=pixel_size, imod_objects=_parse_objects(imod_objects))
+    ds = load_dataset(
+        input_dir,
+        pixel_size=pixel_size,
+        force_pixel_size=force_pixel_size,
+        imod_objects=_parse_objects(imod_objects),
+    )
     # Only now, once the input has sections: a mistyped path must not be created as
     # <input>/stitched_output and then reported as an empty folder.
     makedirs(out, exist_ok=True)
@@ -316,20 +327,19 @@ def run_stitch(
     # Fail before hours of matching: one volume format and one data type per stack.
     _say(f"  formats: {stack_formats_line(ds)}")
 
-    # ASCII Amira volumes parse at ~25 MB/s (vs ~5 GB/s for binary) and the
-    # pipeline reads each volume twice (image-fill + export). Warn up front so
-    # the long wait doesn't look like a hang. Estimate is rough — kept as a
-    # range so it doesn't look more precise than it is.
+    # ASCII Amira volumes parse at ~25 MB/s (vs ~5 GB/s for binary). Each is parsed once in
+    # full, on its first read, to index its slices; later reads parse only the slices they
+    # need. Warn up front so the long wait doesn't look like a hang. Estimate is rough — kept
+    # as a range so it doesn't look more precise than it is.
     n_ascii, ascii_bytes = _ascii_volume_summary(ds.sections)
     if n_ascii:
         gb = ascii_bytes / (1024**3)
-        # ~25 MB/s parse rate, each volume read ~2× by the pipeline.
-        est_s = (ascii_bytes / (25 * 1024**2)) * 2
-        est_min = est_s / 60
+        est_min = ascii_bytes / (25 * 1024**2) / 60  # one full parse at ~25 MB/s
         _say(f"  NOTE: {n_ascii}/{len(ds)} volume(s) are ASCII Amira (~{gb:.1f} GB total).")
         _say(
-            f"        ASCII parsing is ~200x slower than binary; expect roughly "
-            f"{est_min * 0.7:.0f}-{est_min * 1.3:.0f} min of extra parse time."
+            "        ASCII parsing is ~200x slower than binary; each ASCII volume is parsed once "
+            f"in full (roughly {est_min * 0.7:.0f}-{est_min * 1.3:.0f} min in all), then read "
+            "slice by slice."
         )
         _say(
             "        Re-export volumes as 'AmiraMesh BINARY-LITTLE-ENDIAN' "
@@ -531,7 +541,7 @@ def run_stitch(
         _say("--- Image-fill skipped (no volumes) ---\n")
     if image_fill and has_vol:
         t = time.perf_counter()
-        image_warps = imgwarp.image_residual_warps(
+        fill = imgwarp.image_residual_warps(
             ds,
             poses,
             mt_warps=mt_warps,
@@ -540,12 +550,13 @@ def run_stitch(
             omega_max=warp_omega,
             progress=lambda m, fr: None,
         )
+        image_warps = fill.warps
         t_fill = time.perf_counter() - t
-        n_fill = sum(1 for w in image_warps if w.accepted)
-        _say(
-            f"--- Image-fill: {n_fill}/{len(image_warps)} interfaces filled "
-            f"(metric={method}) ---\n"
-        )
+        _say(f"--- Image-fill: {fill.summary()} (metric={method}) ---")
+        _say(f"  settings: {fill.settings.describe()}")
+        for note in fill.notes():
+            _say(f"  note: {note}")
+        _say("")
 
     # --- export ------------------------------------------------------------ #
     t = time.perf_counter()

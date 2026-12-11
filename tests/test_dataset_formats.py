@@ -292,7 +292,7 @@ def test_cli_exposes_new_options():
     from pandorica.cli import main
 
     out = CliRunner().invoke(main, ["stitch", "--help"]).output
-    assert "--pixel-size" in out and "--imod-objects" in out
+    assert "--pixel-size" in out and "--imod-objects" in out and "--force-pixel-size" in out
 
 
 def test_amira_graph_z_overshoot_noted(tmp_path):
@@ -401,3 +401,77 @@ def test_section_describes_formats_and_pixel_source(tmp_path):  # review Importa
     assert stack_formats_line(ds) == (
         "in: amira volumes (uint8), amira graphs; out: amira volume (uint8), amira graph"
     )
+
+
+# --------------------------------------------------------------------------- #
+# --force-pixel-size
+# --------------------------------------------------------------------------- #
+def test_force_pixel_size_replaces_mrc_header_and_converts_imod(tmp_path):
+    _mrc(tmp_path / "sec01.mrc", px=10.0)
+    _mod(tmp_path / "sec01.mod", px=10.0)
+    ds = load_dataset(str(tmp_path), force_pixel_size=12.0)
+    s = ds.sections[0]
+    assert s.pixel_size_full == 12.0 and s.pixel_size_source == "--force-pixel-size"
+    np.testing.assert_allclose(s.coords[:, 1:], MT[:, 1:] * 1.2, atol=1e-3)
+    assert "sec01.mrc: header 10 Å replaced by --force-pixel-size 12 Å" in ds.notes
+    assert s.describe() == "mrc volume, imod graph, 12 Å pixels (--force-pixel-size)"
+
+
+def test_force_pixel_size_lets_a_true_A_graph_fit_a_miscalibrated_mrc(tmp_path):
+    _mrc(tmp_path / "sec01.mrc", px=5.0)  # header too small: the graph overruns the volume
+    _graph(tmp_path / "sec01_spatialGraph.am")  # in true Å for 10 Å pixels
+    with pytest.raises(ValueError, match="outside"):
+        load_dataset(str(tmp_path))
+    ds = load_dataset(str(tmp_path), force_pixel_size=10.0)
+    s = ds.sections[0]
+    np.testing.assert_array_equal(s.coords, read_segmented_points(s.coord_path))
+    assert s.pixel_size_full == 10.0
+
+
+def test_force_pixel_size_on_amira_keeps_graph_and_origin(tmp_path):
+    _am(tmp_path / "sec01.am", px=10.0)
+    _graph(tmp_path / "sec01_spatialGraph.am")
+    plain = load_dataset(str(tmp_path))
+    ds = load_dataset(str(tmp_path), force_pixel_size=12.0)
+    np.testing.assert_array_equal(ds.sections[0].coords, plain.sections[0].coords)
+    plain.sections[0].open_volume()
+    ds.sections[0].open_volume()
+    assert ds.sections[0].pixel_size == 12.0
+    np.testing.assert_array_equal(ds.sections[0].origin, plain.sections[0].origin)
+    assert "sec01.am: header 10 Å replaced by --force-pixel-size 12 Å" in ds.notes
+    assert ds.sections[0].describe() == (
+        "amira volume, amira graph, 12 Å pixels (--force-pixel-size)"
+    )
+
+
+def test_force_pixel_size_graph_only_amira_unchanged(tmp_path):
+    _graph(tmp_path / "sec01_spatialGraph.am")
+    ds = load_dataset(str(tmp_path), force_pixel_size=12.0)
+    s = ds.sections[0]
+    np.testing.assert_array_equal(s.coords, read_segmented_points(s.coord_path))
+    assert s.describe() == "no volume, amira graph, 12 Å pixels (--force-pixel-size)"
+
+
+def test_force_pixel_size_tiff_and_model_without_volume(tmp_path):
+    _tif(tmp_path / "sec01.tif")
+    ds = load_dataset(str(tmp_path), force_pixel_size=9.0)
+    assert ds.sections[0].pixel_size_full == 9.0 and ds.notes == []
+    m = tmp_path / "m"
+    m.mkdir()
+    _mod(m / "sec01.mod", px=10.0)
+    ds = load_dataset(str(m), force_pixel_size=12.0)
+    np.testing.assert_allclose(ds.sections[0].coords[:, 1:], MT[:, 1:] * 1.2, atol=1e-3)
+    assert "sec01.mod: model 10 Å replaced by --force-pixel-size 12 Å" in ds.notes
+
+
+@pytest.mark.parametrize(
+    "kw, match",
+    [
+        (dict(pixel_size=10.0, force_pixel_size=10.0), "use one of them"),
+        (dict(force_pixel_size=0.0), "must be positive"),
+    ],
+)
+def test_force_pixel_size_refusals(tmp_path, kw, match):
+    _mrc(tmp_path / "sec01.mrc")
+    with pytest.raises(ValueError, match=match):
+        load_dataset(str(tmp_path), **kw)

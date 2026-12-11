@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from os import listdir
 from os.path import basename, isdir, isfile, join, splitext
-from typing import List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -35,6 +35,7 @@ _EXPECTED_LAYOUT = (
     "The graph name must contain the image name; add a 'secNN' index."
 )
 _KNOWN_EXTS = (".am", ".mrc", ".rec", ".tif", ".tiff", ".mod")
+_NO_LOAD_OPTIONS = {"pixel_size": None, "force_pixel_size": None, "imod_objects": None}
 _MIXED_FORMATS = (
     "the stack mixes Amira volumes with MRC or TIFF volumes; convert them to one format (the "
     "output format follows the input)"
@@ -141,9 +142,11 @@ class Section:
     volume_format: Optional[str] = None
     graph_format: Optional[str] = None
     # Full-resolution pixel size (Å) resolved on loading for MRC, TIFF and IMOD sections
-    # (from --pixel-size or a header); None keeps the volume header's, as for Amira.
+    # (from --pixel-size or a header), and for every section under --force-pixel-size; None
+    # keeps the volume header's, as for Amira.
     pixel_size_full: Optional[float] = None
-    # Where pixel_size_full came from: "header", "--pixel-size" or "model"; set on loading.
+    # Where pixel_size_full came from: "header", "--pixel-size", "model" or
+    # "--force-pixel-size"; set on loading.
     pixel_size_source: Optional[str] = None
     _volume: Optional[np.ndarray] = field(default=None, repr=False)
 
@@ -228,6 +231,9 @@ class Dataset:
     sections: List[Section]
     # Messages for the log from loading (reader warnings, ignored options, unpaired files).
     notes: List[str] = field(default_factory=list)
+    # The loading options (load_dataset's pixel_size, force_pixel_size, imod_objects), kept in
+    # stitch_record.json so `pandorica score` reloads the stack the same way.
+    load_options: Dict[str, Any] = field(default_factory=lambda: dict(_NO_LOAD_OPTIONS))
 
     def __len__(self) -> int:
         return len(self.sections)
@@ -248,8 +254,22 @@ def _graph_format(path: str) -> str:
     return "imod" if ext == ".mod" else "amira"
 
 
-def _open_header(img: str, pixel_size: Optional[float], notes: List[str]):
-    """Open an MRC or TIFF volume's header; return it and its resolved pixel size (Å)."""
+def _note_replaced(
+    notes: List[str], name: str, what: str, own: Optional[float], force: float
+) -> None:
+    """Note a file's own pixel size that --force-pixel-size replaces (when it differs)."""
+    if own is not None and abs(own - force) > 0.01 * own:
+        notes.append(f"{name}: {what} {own:g} Å replaced by --force-pixel-size {force:g} Å")
+
+
+def _open_header(
+    img: str,
+    pixel_size: Optional[float],
+    notes: List[str],
+    force_pixel_size: Optional[float] = None,
+):
+    """Open an MRC or TIFF volume's header; return it and its resolved pixel size (Å):
+    ``force_pixel_size`` when given, else the header's or ``pixel_size``."""
     import warnings
 
     from pandorica.io.volume import open_volume_file
@@ -260,6 +280,9 @@ def _open_header(img: str, pixel_size: Optional[float], notes: List[str]):
     notes.extend(str(w.message) for w in caught)
     own = vol.pixel_size
     name = basename(img)
+    if force_pixel_size is not None:
+        _note_replaced(notes, name, "header", own, force_pixel_size)
+        return vol, float(force_pixel_size)
     if pixel_size is not None:
         if own is not None and abs(own - pixel_size) > 0.01 * own:
             raise ValueError(
@@ -334,9 +357,11 @@ def _imod_points(
     pixel_size: Optional[float],
     imod_objects,
     notes: List[str],
+    force_pixel_size: Optional[float] = None,
 ) -> Tuple[np.ndarray, float, Optional[str]]:
     """An IMOD model's microtubules in Å, checked against its volume; the pixel size and
-    where it came from (``None`` with a volume: the volume's)."""
+    where it came from (``None`` with a volume: the volume's). The checks compare the files'
+    own values; ``force_pixel_size`` changes only the conversion to Å."""
     from pandorica.io.imod import (
         check_model_frame,
         check_model_on_volume,
@@ -353,7 +378,10 @@ def _imod_points(
     else:
         check_model_frame(model, coord)
         own = model_pixel_size_A(model)
-        if pixel_size is not None:
+        if force_pixel_size is not None:
+            _note_replaced(notes, name, "model", own, force_pixel_size)
+            px, source = float(force_pixel_size), "--force-pixel-size"
+        elif pixel_size is not None:
             if own is not None and abs(own - pixel_size) > 0.01 * own:
                 raise ValueError(
                     f"{name}: --pixel-size {pixel_size:g} Å differs from the model's own "
@@ -378,6 +406,7 @@ def load_dataset(
     folder: str,
     *,
     pixel_size: Optional[float] = None,
+    force_pixel_size: Optional[float] = None,
     imod_objects: Optional[Sequence[int]] = None,
 ) -> Dataset:
     """
@@ -395,6 +424,10 @@ def load_dataset(
     :param pixel_size: pixel size in Å for files without a calibration (TIFF stacks,
         uncalibrated MRC files, IMOD models in pixels without a volume). A file with its own
         calibration that differs by more than 1% stops the load; Amira files ignore it.
+    :param force_pixel_size: pixel size in Å that replaces every file's own value: MRC and
+        TIFF headers, Amira volume bounding boxes (their origin is kept) and the conversion
+        of IMOD models (their checks against the volume use the files' own values). Amira
+        graphs are in Å and are never rescaled. Not with ``pixel_size``.
     :param imod_objects: object numbers (from 1) to read from IMOD models; default every
         open object.
     :return: a :class:`Dataset` in stack order; :attr:`Dataset.notes` holds messages for
@@ -408,6 +441,10 @@ def load_dataset(
         _raise_no_sections(folder)  # says the folder does not exist
     if pixel_size is not None and not pixel_size > 0:
         raise ValueError(f"--pixel-size must be positive, got {pixel_size!r}")
+    if force_pixel_size is not None and not force_pixel_size > 0:
+        raise ValueError(f"--force-pixel-size must be positive, got {force_pixel_size!r}")
+    if pixel_size is not None and force_pixel_size is not None:
+        raise ValueError("--pixel-size and --force-pixel-size: use one of them")
     image_paths, coord_paths = sort_tomogram_files(folder)
     if not image_paths and not coord_paths:
         _raise_no_sections(folder)
@@ -458,8 +495,13 @@ def load_dataset(
         gfmt = _graph_format(coord) if coord is not None else None
         vol = px_full = px_source = None
         if vfmt in ("mrc", "tiff"):
-            vol, px_full = _open_header(img, pixel_size, notes)
+            vol, px_full = _open_header(img, pixel_size, notes, force_pixel_size)
             px_source = "--pixel-size" if pixel_size is not None else "header"
+        elif vfmt == "amira" and force_pixel_size is not None:
+            from pandorica.io.volume import open_volume_file
+
+            own = open_volume_file(img).pixel_size  # the header only
+            _note_replaced(notes, basename(img), "header", own, force_pixel_size)
         coords = np.empty((0, 4))
         if gfmt == "amira":
             try:
@@ -485,9 +527,11 @@ def load_dataset(
                     "on another image); pair the model with the MRC it was drawn on"
                 )
             coords, px_full, src = _imod_points(
-                coord, img, vol, px_full, pixel_size, imod_objects, notes
+                coord, img, vol, px_full, pixel_size, imod_objects, notes, force_pixel_size
             )
             px_source = src or px_source
+        if force_pixel_size is not None:
+            px_full, px_source = float(force_pixel_size), "--force-pixel-size"
         sections.append(
             Section(
                 name=names[i],
@@ -507,7 +551,12 @@ def load_dataset(
     if not any(s.image_path is not None or len(s.coords) for s in sections):
         _raise_no_sections(folder, load_errors)
 
-    return Dataset(folder=folder, sections=sections, notes=notes)
+    load_options = {
+        "pixel_size": pixel_size,
+        "force_pixel_size": force_pixel_size,
+        "imod_objects": None if imod_objects is None else [int(o) for o in imod_objects],
+    }
+    return Dataset(folder=folder, sections=sections, notes=notes, load_options=load_options)
 
 
 def stack_volume_type(dataset: Dataset) -> Tuple[Optional[str], Optional[np.dtype]]:

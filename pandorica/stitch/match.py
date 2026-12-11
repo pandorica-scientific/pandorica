@@ -151,6 +151,9 @@ def block_match(
     is given a big window may overlap MTs — similarity uses only its MT-free pixels
     (cell kept if ≥ ``min_free`` free with texture ≥ ``min_std``).
 
+    Cells are placed where a window and its whole search region lie inside the face; a face
+    smaller than ``2 * (half + search)`` on a side has no cell and gives no matches.
+
     ``workers > 1`` matches grid cells across **threads** — ``cv2.matchTemplate``
     and the numpy reductions release the GIL, so the ``ncc``/``grad`` metrics
     parallelise with no process-spawn or pickling cost and share the face arrays
@@ -166,9 +169,13 @@ def block_match(
     mov_p = mov_p - float(mov_p.mean())
     mov_raw = np.asarray(moving, np.float32)
     h, w = fixed.shape
-    cys = np.linspace(half + search, h - half - search, grid).astype(int)
-    cxs = np.linspace(half + search, w - half - search, grid).astype(int)
-    cells = [(int(cy), int(cx)) for cy in cys for cx in cxs]
+    reach = half + search  # a cell's window plus its search region, each side of the centre
+    if min(h, w) < 2 * reach:
+        cells = []  # no cell fits: a window would read past the face's edge
+    else:
+        cys = np.linspace(reach, h - reach, grid).astype(int)
+        cxs = np.linspace(reach, w - reach, grid).astype(int)
+        cells = [(int(cy), int(cx)) for cy in cys for cx in cxs]
     args = (
         fix_p,
         mov_p,
