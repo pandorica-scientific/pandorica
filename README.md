@@ -51,7 +51,9 @@ contains the volume's name (`sec01.mrc` and `sec01.mod`, or `sec01.am` and
 MRC and TIFF volumes an MRC volume, and each kind of graph gives the same kind back (the Amira
 graph in binary). TIFF files carry no pixel size, so pass `--pixel-size` (Å); for files whose
 recorded pixel size is wrong, `--force-pixel-size` (Å) replaces it. An IMOD model must be drawn
-on the volume it is paired with.
+on the volume it is paired with. An 8-bit MRC output stores signed bytes, as the MRC standard and
+IMOD do; in Fiji open it with Plugins > Bio-Formats > Bio-Formats Importer, because Fiji's
+File > Open reads 8-bit MRC as unsigned and wraps the darker half of the values to the top.
 
 Score a stitch against a curated ground truth: an Amira Serial Section Aligner
 `SerialSectionStack` file, or a truth JSON (format in

@@ -62,7 +62,9 @@ other filled cut changes on the four stacks.
     `stitched_volume.am`, MRC and TIFF volumes `stitched_volume.mrc`; Amira graphs give
     `stitched_spatialGraph.am`, IMOD models `stitched_model.mod` (IMOD's `imodmop` places it on the
     stitched MRC where the input model sat on its section). 16-bit, signed and float values keep
-    their range on the CPU and the GPU; the GPU warp used to clip to 0–255.
+    their range on the CPU and the GPU; the GPU warp used to clip to 0–255. An 8-bit MRC is stored
+    as signed bytes, as the MRC standard and IMOD do: open it in Fiji with the Bio-Formats
+    Importer, as Fiji's File > Open reads 8-bit MRC as unsigned and wraps the darker values.
   * *🔧 Changed*: **the stitched Amira graph is binary** (little-endian, in Amira's own layout),
     about 4.4 times smaller than the text graph of before, with the same points and fields. Tools
     that read the graph as text cannot read it any more; Amira and pandorica read both.

@@ -89,6 +89,13 @@ Rules (each refusal names the file and, where one exists, the fix):
 | `stitched_spatialGraph.am` | any Amira graph | binary, little-endian, in Amira's layout; the same points and fields as the text graph of before |
 | `stitched_model.mod` | every graph is an IMOD model | one open object, contours in index + 0.5, `MINX` and pixel size of the stitched volume |
 
+An 8-bit `stitched_volume.mrc` follows the MRC standard and IMOD (since 4.9): signed bytes, the
+value minus 128, with IMOD's signed-byte flag and `NVERSION` 20140. IMOD, `mrcfile` (napari),
+TARDIS and Fiji's Bio-Formats Importer read it correctly. Fiji's File > Open does not: its MRC
+reader takes every 8-bit file as unsigned, so the darker values wrap to the top of the range.
+Open 8-bit MRC in Fiji with Plugins > Bio-Formats > Bio-Formats Importer. 16-bit and float MRC
+open correctly either way.
+
 Limits: Amira's row order for TIFF is not checked (an Amira graph on a TIFF stack gets a note);
 contrast polarity is not checked; the image steps were not measured on signed or float data with
 negative values. Measured on the curated stack in EXP-011; the binary graph, the ASCII slabs and
