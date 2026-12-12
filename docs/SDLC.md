@@ -2,7 +2,7 @@
 
 This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
 release on PyPI, which checks it passes on the way, and where each record of it is kept. It
-describes the process as it ran for 1.8.0 to 1.11.0.
+describes the process as it ran for 1.8.0 to 1.12.0.
 
 ## Who does what
 
@@ -13,7 +13,7 @@ describes the process as it ran for 1.8.0 to 1.11.0.
   under the maintainer's rules, and run the reviews and measurements described below. Every
   decision an assistant takes on the maintainer's behalf is written down as a *ruling* and reported.
 - **Outside contributors** follow [CONTRIBUTING.md](../CONTRIBUTING.md): an issue first for larger
-  work, one change per pull request, tests, `black` and `flake8`, and a Developer Certificate of
+  work, one change per pull request, tests, `black`, `flake8` and `ruff`, and a Developer Certificate of
   Origin sign-off on every commit.
 
 ## The life cycle
@@ -73,15 +73,19 @@ gitGraph
     commit id: "docs and clean-up 2"
     commit id: "image-fill check (EXP-013)"
     commit id: "docs and clean-up 3"
+    commit id: "speed and structure (EXP-014)"
+    commit id: "docs and clean-up 4"
     checkout main
-    merge release-1.11.0 id: "1.11.0 on PyPI"
+    merge release-1.11.0 id: "1.12.0 on PyPI"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
   it, and did once (1.8.1, a bug fix pushed straight to `main` at his request); otherwise every
   change arrives through a pull request. A push or merge to `main` publishes.
 - A release is built on a branch `release/X.Y.Z` (drawn above as `release-X.Y.Z`). Finished
-  earlier work on the branch gets its own commit before new work starts.
+  earlier work on the branch gets its own commit before new work starts. A branch can end in a
+  later version than its name: `release/1.11.0` grew a speed-up and was released as 1.12.0, and
+  1.11.0 was never published; its changelog block became part of 1.12.0's.
 - Work that was measured and not shipped stays on its own branch with its experiment record (for
   example `item3/whole-stack-decision`, EXP-008).
 - The version lives in one place, `pandorica/_version.py`. `python scripts/sync_version.py` copies
@@ -96,7 +100,7 @@ gitGraph
 
 ```mermaid
 flowchart LR
-    E[pull request,<br/>or push to main] --> T[test on Python 3.11, 3.12, 3.14<br/>uv sync --frozen · pytest<br/>flake8 + black on 3.14<br/>sync_version --check]
+    E[pull request,<br/>or push to main] --> T[test on Python 3.11, 3.12, 3.14<br/>uv sync --frozen · pytest<br/>flake8 + black + ruff on 3.14<br/>sync_version --check]
     T --> G[check named test<br/>passes only if every Python passed]
     G -->|pull request| DONE[ready to merge]
     G -->|push to main| RC[release check<br/>version not on PyPI yet?<br/>changelog block present?]
@@ -125,7 +129,15 @@ with a GitHub security alert.
   truth (one stack so far: five sections, 1,226 reviewed joins). Every measured change has an
   experiment record with its data kind (real or simulated), the code it ran on, the numbers, and
   what was tried and not shipped.
-- **Style** is `black` (line length 100) and `flake8`, checked in CI.
+- **Style** is `black` (line length 100), `flake8` and `ruff` (rules in `pyproject.toml`), checked
+  in CI.
+- **Speed-ups keep the result.** A change made only for speed is checked bit for bit: the old
+  code is kept as a reference inside a test (`tests/test_matcher_arrays.py`), and the four real
+  stacks are stitched with the old and the new code and their outputs compared byte for byte
+  (EXP-014). The worker count is checked the same way, with one worker and with many. Bytes are
+  compared on macOS, where numpy uses Apple's Accelerate; with OpenBLAS (CI on Linux) the tests
+  compare the decisions exactly and the numbers to a tolerance (`tests/rounding.py`), because
+  OpenBLAS rounds some products differently by processor and by thread count.
 
 ## Data, scratch work and privacy
 
@@ -145,7 +157,7 @@ flowchart LR
         WR[writers<br/>Amira · MRC · IMOD]
     end
     RD --> L
-    L --> P[pipeline<br/>image coarse pose → microtubule search<br/>and join decision → guarded warp → QC<br/>→ image fill]
+    L --> P[pipeline<br/>image coarse pose → microtubule search<br/>and join decision → guarded warp → QC<br/>→ image fill<br/>one cut per worker process]
     P --> X[export_stitched<br/>poses and warps on volume and graph]
     X --> WR
     X --> REC[stitch_record.json<br/>stitch_log.txt]

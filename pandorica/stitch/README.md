@@ -22,7 +22,9 @@ Mac (MPS), or a CUDA box.
 
 ```python
 from pandorica.stitch.cli import run_stitch
-run_stitch("path/to/sections")          # writes <dir>/stitched_output/
+
+if __name__ == "__main__":  # in a script: each worker process re-runs its top level
+    run_stitch("path/to/sections")  # writes <input_dir>/stitched_output/
 ```
 
 ---
@@ -230,6 +232,18 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    kwargs for reproduction)` block of `stitch_log.txt` records the values
    actually used, so a re-run with the same flags is exact.
 
+**Cuts side by side.** A cut needs only the ends of its two faces, its relative pose and the
+settings. The microtubule search and join decision with the rescue and the scale gate, the
+graph-only registration and the image fill therefore run one cut per process
+(`pipeline/parallel.py`), `workers` processes in all (`--workers`; the CPU count minus 2 by
+default), each with one thread for linear algebra and OpenCV. One worker runs everything in the
+main process. The image coarse pose matches its cells in `workers` threads. On macOS the results
+do not depend on the number of workers, to the last bit (EXP-014). With OpenBLAS (Linux,
+Windows) the main process's linear algebra uses every core and a worker's one thread, which can
+change the last bits of a fit; `OPENBLAS_NUM_THREADS=1` makes them equal. A Python script must call
+`run_stitch` under `if __name__ == "__main__":`, because each worker process starts by running
+the script's top level; without it the run stops with an error that says so.
+
 ## Coarse→fine specifics (the image-coarse default)
 
 When volumes are present the global pose is the **image coarse** and the MTs add only
@@ -305,7 +319,7 @@ A few further behaviours are specific to the image-coarse path:
   that has no reliable in-plane direction to judge it by).
 
 **Measured accuracy.** On a curated five-section stack (an Amira Serial Section
-Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path in 1.11.0 reaches
+Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path in 1.12.0 reaches
 recall 0.985, precision 0.900 and F1 0.940: 1,207 curated joins found, the same number as in
 1.10.0 (one lost, one gained) and 10 more than in 1.9.0 (1.10.0: 0.985 / 0.899 / 0.940;
 1.7.0 to 1.9.0: 0.976 / 0.900 / 0.937; 1.6.1: 0.970 / 0.894 / 0.930; 1.6.0:
@@ -317,7 +331,7 @@ Both numbers were measured with `pandorica score`.
 Learned along/across slack ratios on that stack: 1.3–2.3; fitted depth slopes: 1.00 on the
 first gap, 0.14–0.24 on the other three (EXP-009, EXP-010).
 
-On three stacks without a ground truth the changes of 1.11.0 (one warp at a time, and both
+On three stacks without a ground truth the changes of 1.12.0 (one warp at a time, and both
 stages on the graph-only path) matter most when there are no images: MaleMeiosis 984 → 1,053 joins, FemalePN 73 → 129, Monopoles 10,026 → 10,323. Of
 these, 99%, 88% and 99% are joins that the run with images also makes. That is agreement between
 two alignments, not a score (EXP-010).
@@ -350,10 +364,11 @@ geometry         endpoint, face-slab and pose helpers (ρ, centroid pose, pose -
 match            image block-matching metrics (multiprocessing-safe)
 accel            GPU/CPU device selection, memory-capped warp
 coarse/          rotation search (CPD, sweep, hybrid)
-matching/        boundary ends (mt_endpoints), search matcher + join decision (matcher),
+matching/        boundary ends (mt_endpoints, FaceEnds), search matcher + join decision (matcher),
                  point-pair rigid / affine fits (mt_transform)
-transform/       pose algebra + global solve, guarded TPS warp, slice applier, diagnostics
-pipeline/        registration core, serial-section orchestrator, QC
+transform/       pose algebra (Pose) + global solve, guarded TPS warp, slice applier, diagnostics
+pipeline/        registration core, serial-section orchestrator, QC, process pool over the cuts
+                 (parallel)
 
 pandorica.io (file formats, shared with other tools):
 amira            Amira volumes (every image type), spatial graphs, SerialSectionStack
@@ -495,7 +510,7 @@ deformation modes, and biological priors all differ.
   the full stitched volume is never held in RAM. Since 1.9.0 the CPU warp also writes
   slice by slice.
 - [x] **Lazy input slabs** — since 1.9.0 each section volume is read slab by slab
-  (`io.amira.LazyAmiraVolume`, and since 1.11.0 the MRC and TIFF readers and ASCII Amira volumes,
+  (`io.amira.LazyAmiraVolume`, and since 1.12.0 the MRC and TIFF readers and ASCII Amira volumes,
   after one scan of the file; `Section.open_volume`): the coarse pose and the image-fill read
   only the face slices, and export reads one slice (CPU) or one chunk (GPU) at a time. Peak memory
   at full resolution: FemalePN 6.95 → 2.39 GB, MaleMeiosis 2.18 → 1.12 GB, with byte-identical

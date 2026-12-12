@@ -10,7 +10,15 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
-    <summary><b>1.11.0 (2026-12-11)</b></summary>
+    <summary><b>1.12.0 (2026-12-11)</b></summary>
+
+1.11.0 was not released: its changes are part of 1.12.0.
+
+📊 Speed (EXP-014): on Monopoles (11 sections, about 1,500 microtubules a section) the microtubule
+warp takes 64 s in place of 602 and the image fill 65 s in place of 249, and the full-resolution
+run 16.8 minutes in place of 28.8; the export is now three quarters of it. On macOS the output of
+the four test stacks is byte-identical to the code before: at full resolution with 8 workers, and
+at a quarter of it with 8 workers and with one.
 
 📊 Curated stack: 1,207 of the 1,226 curated joins on both paths, the same number as in 1.10.0 (one
 curated join lost and one gained on each path); the image path's last wrong-partner join is gone
@@ -87,6 +95,9 @@ other filled cut changes on the four stacks.
     choice of the image-fill warp at one curated gap; the Amira files with their points rounded the
     same way flip it too. Joins and poses do not change.
 * **⌨️ CLI:**
+  * *🔧 Changed*: `--workers` (default: the number of processors less two) also sets how many cuts
+    are aligned and filled at once, one process each. With more than one worker the terminal reports
+    each cut as it finishes, so in any order; `stitch_log.txt` does not change.
   * *✨ New*: `--pixel-size` (Å) for files without a calibration (TIFF, uncalibrated MRC, IMOD
     models in pixels without a volume); a file whose own value differs by more than 1% stops the
     run. `--imod-objects 1,3` reads only those objects of each IMOD model.
@@ -100,6 +111,40 @@ other filled cut changes on the four stacks.
   * *🔧 Changed*: the log lists each section's formats and pixel size with its source, the notes
     from loading, and a `formats:` line with the formats and data type read and written.
 * **🧵 Stitcher:**
+  * *🔧 Changed*: **the cuts run side by side.** The microtubule warp with its rescue and scale
+    check, the graph-only registration and the image fill each run one cut per process, with one
+    thread per process. One worker runs everything in the main process as before. On macOS the
+    results are the same, to the last bit, for every number of workers and as when the cuts ran
+    one after another. A Python script must call `run_stitch` under `if __name__ == "__main__":`, because
+    each worker process starts by running the script's top level; without it the run stops with an
+    error that says so. A stitch run inside a daemon process (a `multiprocessing.Pool` worker)
+    runs its cuts in that process, and on Windows at most 61 workers start.
+  * *🔧 Changed*: **faster matching, same numbers.** Duplicate ends, the search matcher's cost
+    matrix, its crossing repair and its smoothness filter work on arrays with a k-d tree; the join
+    decision fits its model on the candidate pairs (a few per end) in place of every pair of ends,
+    one Monopoles cut 13.8 → 2.1 s. Every sum is taken in the same order as before.
+  * *⚠️ Known issues*: with OpenBLAS, numpy's library on Linux and Windows, the last bits are not
+    guaranteed. 1.12.0 writes out a few products that 1.11.0 took from the library, which fuses
+    multiply and add on newer processors, so a moved end can differ from 1.11.0's by one unit in
+    the last place (1.11.0 itself differed between processors). A cut aligned in the main process,
+    with every core for linear algebra, can round differently from one aligned in a worker, with
+    one: set `OPENBLAS_NUM_THREADS=1` for results that do not depend on `--workers`. Measured in
+    Linux containers: the decisions were the same.
+  * *🔧 Changed* (Python): `face_endpoints` returns a `FaceEnds` (arrays `ids`, `end`, `pos`,
+    `dir`, `zgap`; `xy`, `moved(pose)`, `take`) in place of a list of dicts. Poses are frozen `Pose`
+    objects (`angle`, `tx`, `ty`, `scale`, `l00`–`l11`; `apply`, `compose`, `inverse`, `to_pixel`,
+    `to_dict`, `from_dict`) in place of dicts; `make_pose`, `compose_poses` and the other pose
+    functions stay and return a `Pose`, and the record stores the same dicts as before. Settings
+    travel as `MatchSettings` and `WarpSettings`, bundled per cut in `CutSettings`; `match_sections`
+    and `decide_joins` return a `MatchResult` (a named tuple, so unpacking still works); the
+    image-fill outcomes are the string enum `FillOutcome`.
+  * *🔧 Changed* (Python): `stitch_sections` takes `workers` and `pool`;
+    `register_section_stack` and `register_warps_to_coarse` take `pool`; their `progress` callbacks
+    fire as a cut finishes, in any order with several workers. `image_residual_warps(workers=)`
+    counts processes; an interface filled in the main process uses as many threads.
+    `score.pose_errors` takes `Pose` objects.
+  * *🗑️ Removed* (Python): `geometry.endpoints_xy` and `geometry.transform_endpoints`; use
+    `FaceEnds.xy` and `FaceEnds.moved`.
   * *🔧 Changed*: **one warp at a time.** The warp search and the join decision refit their warp
     from the ends as the pose left them, onto the partners of the moment, so a new warp replaces the
     one before it. Up to 1.10.0 each pass moved the already moved ends again: the paired ends crept
@@ -125,9 +170,9 @@ other filled cut changes on the four stacks.
     the same, with one exception: on Monopoles sec01→sec02, the interface whose rotation the rescue
     takes from the microtubules, the rescue recovers a different stretch (1.016 × 0.937 → 1.029 ×
     0.925), and the pose error against the hand-recorded pose falls from 829 to 539 Å.
-  * *🔧 Changed*: the microtubule stage takes longer. Without images about twice as long, as it
-    now runs the search loop and more decisions (curated 15 → 30 s, MaleMeiosis 9 → 19 s,
-    Monopoles 4.9 → 9.3 minutes). With images about 23% longer (curated 14 → 17 s, MaleMeiosis
+  * *🔧 Changed*: the one-warp loop makes the microtubule stage take longer (measured before the
+    speed-up of this version). Without images about twice as long, as it now runs the search loop
+    and more decisions (curated 15 → 30 s, MaleMeiosis 9 → 19 s, Monopoles 4.9 → 9.3 minutes). With images about 23% longer (curated 14 → 17 s, MaleMeiosis
     10 → 12 s), which is a small part of a run with images. Peak memory was not measured.
   * *⚠️ Known issues*: no ground truth confirms the change. On the curated stack it finds no more
     curated joins. "Also made by the run with images" is agreement between two alignments, not a
@@ -173,6 +218,10 @@ other filled cut changes on the four stacks.
     changes with settings 10% apart. The check for disagreeing matches is weaker with few matches:
     with 6 to 9 it can miss a false match now and then, and with 4 or 5, where the whole-face fit
     is not taken out, it can refuse a good fill on a strongly curved field.
+* **📦 General:**
+  * *🔧 Changed*: ruff checks the code in CI next to flake8 and black (newer syntax, explicit
+    `zip(strict=...)`, needless copies); type hints use `list[int]` and `int | None`. The tests run
+    on Python 3.11 too, where `int | None` on a `stitch` option is now read as an optional `int`.
 * **📝 Docs:** EXP-010, which also holds what was measured and left out: more decision rounds with
   stacked warps (worse with every round), a search cost on distance alone (one curated join lost on
   each path, none gained), and a limit on the growth of the offset spread (good on the curated
@@ -180,9 +229,13 @@ other filled cut changes on the four stacks.
   step by step, with the settings of every step. EXP-011 (the formats on the curated stack). The
   READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the formats. New
   `docs/SDLC.md`: how pandorica is designed, built, checked and released, with diagrams. EXP-012
-  (the later additions on the four stacks). EXP-013 (false matches in the image fill). 284 new
-  tests (336 → 620), 192 for the formats, with fixtures made by IMOD's own programs
-  (`tests/data/imod/make_fixtures.sh`).
+  (the later additions on the four stacks). EXP-013 (false matches in the image fill). EXP-014 (the
+  speed-up on the four stacks at full resolution, with the output compared byte for byte). The
+  READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the cuts run side by
+  side and the `workers` setting. 369 new tests (336 → 705), 192 for the formats, with fixtures
+  made by IMOD's own programs (`tests/data/imod/make_fixtures.sh`), and tests that check the
+  speed-up against the code it replaced: bit for bit on macOS, the decisions exactly and the
+  numbers to a tolerance with OpenBLAS (`tests/rounding.py`).
 
 </details>
 

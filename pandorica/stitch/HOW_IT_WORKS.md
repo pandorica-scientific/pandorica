@@ -413,7 +413,7 @@ any bending could hide a wrong rotation.)
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.11.0 finds **98%** of the curated joins (1,207,
+43 disputed cases), version 1.12.0 finds **98%** of the curated joins (1,207,
 ten more than version 1.9.0), and more than **99%** of its joins are curated
 ones, leaving out 129 joins to pieces the curator deleted. Wrong-partner joins
 fell from 82 (version 1.5.0) to none. One curated
@@ -483,6 +483,26 @@ memory is free and picks a chunk that uses about half of it — so a 24 GB card
 gets a bigger chunk than an 8 GB card, automatically. (Apple's MPS cannot
 report free memory, so it uses a small, safe chunk.) Pass an integer to
 override.
+
+---
+
+## Running the cuts side by side — `workers`
+
+Each cut between two sections is worked out on its own: its microtubule ends, the
+coarse move between its two sections and the settings are all it needs. So the
+stitcher hands the cuts out to several worker processes at once — the microtubule
+bend, the join decision, the second look at weak cuts and the image fill — and
+collects the answers in cut order. By default it uses the number of processor cores
+minus two (`--workers` sets it; `--workers 1` does everything in one process). The
+answer does not depend on the number of workers (on a Mac to the last bit; on Linux and
+Windows the last digits of a few numbers can differ). On the largest test stack (11 sections,
+about 1,500 microtubules a face) this and faster matching took the microtubule bend and the image
+fill from about 14 minutes to just over 2, with the same output to the last bit on a Mac.
+
+If you call the stitcher from your own Python script, put the call under
+`if __name__ == "__main__":`. Each worker process starts by running the top of your
+script; without that line every worker would start a stitch of its own, and the run
+stops with an error that tells you so.
 
 ---
 

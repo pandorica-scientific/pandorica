@@ -1,7 +1,7 @@
-# EXP-010 — One warp, refitted from the current joins; decide until the joins repeat (shipped in 1.11.0)
+# EXP-010 — One warp, refitted from the current joins; decide until the joins repeat (shipped in 1.12.0)
 
 - **Date:** 2026-12-10
-- **Status:** done. Shipped in pandorica 1.11.0: the one-warp rule with its stop rule, and on the
+- **Status:** done. Shipped in pandorica 1.12.0 (built as 1.11.0, which was not released): the one-warp rule with its stop rule, and on the
   graph-only path the search loop and a final warp refitted on the joins. Measured and left out: a
   search cost on distance alone, and a limit on how fast the offset spread may grow with depth.
 - **Data kind:** real

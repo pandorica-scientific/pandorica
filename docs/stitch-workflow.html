@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pandorica Stitch Workflow</title>
-<meta name="claude:search" content="A step-by-step explainer of how the Pandorica 1.11.0 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows ten numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
+<meta name="claude:search" content="A step-by-step explainer of how the Pandorica 1.12.0 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows ten numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Schibsted+Grotesk:wght@600;700;800&display=swap">
@@ -243,10 +243,10 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
 <div class="page">
 
 <header class="top">
-  <p class="version">Pandorica 1.11.0, the stitcher</p>
+  <p class="version">Pandorica 1.12.0, the stitcher</p>
   <h1>The stitching workflow, step by step</h1>
   <p class="lede">Pandorica takes a stack of serial-section tomograms and returns one volume and one microtubule network. This page follows one run of <code>pandorica stitch</code> from the input folder to the output files. For every step it says what we do, how we do it and which numbers we use.</p>
-  <p class="small muted">Describes version 1.11.0 of 10 December 2026 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
+  <p class="small muted">Describes version 1.12.0 of 11 December 2026 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
 </header>
 
 <div class="layout">
@@ -338,7 +338,7 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
     <li data-role="img"><a href="#step-9"><span class="rn">9</span><span class="rt">Fill where there are no microtubules</span><span class="rd">Image patches pin the corners.</span></a></li>
     <li><a href="#step-10"><span class="rn">10</span><span class="rt">Export</span><span class="rd">Write the volume and the joined graph, in the input's format.</span></a></li>
   </ol>
-  <p class="loop">Steps 4 to 7 run once for every cut between two sections. Step 8 then goes back to the cuts that look wrong and repeats steps 4 to 7 for those cuts only.</p>
+  <p class="loop">Steps 4 to 7 run once for every cut between two sections. Step 8 then goes back to the cuts that look wrong and repeats steps 4 to 7 for those cuts only. The cuts are independent, so steps 4 to 9 work on several cuts at once, one per worker process; on macOS the result is the same, to the last bit, with one worker or many.</p>
 </section>
 
 <!-- ================================================================== -->
@@ -534,7 +534,7 @@ my_stack/                       the same with MRC and IMOD
       <li><strong>Clean up.</strong> Two neighbouring pairs that cross like an X are swapped back. A pair that could not be one continuing fibre is dropped: its directions differ by more than 45°, or the line between its tips leaves the fibre's direction by more than 60°. A pair that lies more than 2 ρ off the common move of all the others is dropped as well.</li>
     </ol>
     <p>Then the pass is repeated. A guarded warp (step 6) is fitted on the pairs, the upper tips are moved by it, and the pairing runs again with the same rules. True partners that the shrink had pushed two or three ρ apart now come within reach. A wrong neighbour does not move along with a smooth warp, so it still fails.</p>
-    <p><strong>One warp at a time, new in 1.11.0.</strong> Every pass fits its warp from where the upper tips lay after step 3, before any warp, onto their partners of that pass. The new warp replaces the one before it. It is never put on top of it. So a tip that is newly paired, or no longer paired, changes the whole warp. Until 1.10.0 each pass put its warp on top of the last one, and the paired tips crept a little closer together with every pass.</p>
+    <p><strong>One warp at a time, new in 1.12.0.</strong> Every pass fits its warp from where the upper tips lay after step 3, before any warp, onto their partners of that pass. The new warp replaces the one before it. It is never put on top of it. So a tip that is newly paired, or no longer paired, changes the whole warp. Until 1.10.0 each pass put its warp on top of the last one, and the paired tips crept a little closer together with every pass.</p>
     <p>The loop stops when the share of paired tips grows by less than 0.01, when no safe warp can be fitted, when fewer than 4 pairs are left, or after 6 passes. The frame of the best pass is kept for step 5. The share of paired tips of the very first pass is kept too: step 8 reads it to spot a wrong rotation before any warp could hide it.</p>
   </div>
   <figure>
@@ -585,7 +585,7 @@ my_stack/                       the same with MRC and IMOD
       <li><strong>Collect the candidates.</strong> Every pair of one tip from each side that lies within 250 nm in the plane and whose directions differ by at most 60°. The pairs of step 4 are not reused. A tip that step 4 paired wrongly competes again here with every other tip nearby, and can get another partner or none.</li>
       <li><strong>Fit a small model on this cut.</strong> For each candidate we compare two explanations: the tips belong to one microtubule, or they are unrelated. How much each piece of evidence counts is not fixed beforehand. It is learned from this cut's own candidates in 15 rounds: score every candidate with the current values, update the values from the candidates in proportion to how likely each is a join, and repeat. The method is called expectation-maximisation.</li>
       <li><strong>Join only when one microtubule wins.</strong> Among the candidates where it does, each tip gets one partner at most, chosen so that the total evidence is highest. Every other tip stays unjoined.</li>
-      <li><strong>Repeat until the joins stop changing, new in 1.11.0.</strong> A guarded warp is fitted on these joins, again from the positions before any warp, the tips are moved by it, and the whole decision is made once more. A tip that was joined, left alone or given another partner changes the warp, and the changed warp can change the next decision. The loop stops when a decision gives joins that an earlier decision already gave: either nothing changed, or the joins started to go round in a circle. It also stops when fewer than 4 joins are left, when no safe warp can be fitted, or after 25 decisions. On the four test stacks it took 2 to 5. Until 1.10.0 the decision was always made exactly twice.</li>
+      <li><strong>Repeat until the joins stop changing, new in 1.12.0.</strong> A guarded warp is fitted on these joins, again from the positions before any warp, the tips are moved by it, and the whole decision is made once more. A tip that was joined, left alone or given another partner changes the warp, and the changed warp can change the next decision. The loop stops when a decision gives joins that an earlier decision already gave: either nothing changed, or the joins started to go round in a circle. It also stops when fewer than 4 joins are left, when no safe warp can be fitted, or after 25 decisions. On the four test stacks it took 2 to 5. Until 1.10.0 the decision was always made exactly twice.</li>
     </ul>
   </div>
   <div class="cols">
@@ -890,7 +890,7 @@ my_stack/                       the same with MRC and IMOD
         <tr><td>warp_coarse_px</td><td class="v">8 px</td><td>Spacing of the grid on which the warp is worked out; 0 means every pixel. A flag.</td></tr>
         <tr><td>downscale</td><td class="v">1</td><td>Export every n-th voxel along each axis; above 1 for a quick trial. A flag.</td></tr>
         <tr><td>use_gpu, gpu_chunk</td><td class="v">automatic</td><td>The device, and how many slices are warped at once (1 to 64, from the free memory; 4 on Apple MPS). Flags.</td></tr>
-        <tr><td>workers</td><td class="v">processors − 2</td><td>Processes for the image matching of steps 3 and 9. A flag.</td></tr>
+        <tr><td>workers</td><td class="v">processors − 2</td><td>Threads for the image matching of step 3; processes that align the cuts (steps 4 to 8) and fill them (step 9) side by side. On macOS the result does not depend on it. A flag.</td></tr>
       </tbody>
     </table>
     </div>
@@ -941,7 +941,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
   <p>A stitch can be scored against a ground truth: the same stack, stitched and corrected by a person.</p>
 <pre>pandorica score path/to/sections/stitched_output SerialSectionStack.am --data path/to/sections</pre>
   <p>The command sorts every join the stitcher made into one of five kinds: correct, ignored (it touches a piece the curator deleted), wrong partner, unmatched end (the curator marked that tip as having no partner) and no evidence. From these it reports three numbers. Recall is the share of the curated joins that were found. Precision is the share of the stitcher's joins that are curated ones. F1 combines the two.</p>
-  <p>So far there is one ground truth: five sections, stitched with the Amira Serial Section Aligner, corrected by hand and reviewed by an expert. It holds 1,226 joins. On it, version 1.11.0 finds 1,207 of them and misses 19. It also makes 134 joins that are not in the curation: 129 go to pieces the curator deleted and 5 have no evidence either way. None is a wrong partner. Leaving out the 129, the precision is 0.996.</p>
+  <p>So far there is one ground truth: five sections, stitched with the Amira Serial Section Aligner, corrected by hand and reviewed by an expert. It holds 1,226 joins. On it, version 1.12.0 finds 1,207 of them and misses 19. It also makes 134 joins that are not in the curation: 129 go to pieces the curator deleted and 5 have no evidence either way. None is a wrong partner. Leaving out the 129, the precision is 0.996.</p>
   <div class="scroll">
   <table>
     <thead><tr><th>Version</th><th class="r">Recall</th><th class="r">Precision</th><th class="r">F1</th><th class="r">Wrong partners</th><th>What changed for the joins</th></tr></thead>
@@ -951,7 +951,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
       <tr><td class="v">1.6.1</td><td class="r">0.970</td><td class="r">0.894</td><td class="r">0.930</td><td class="r">6</td><td>An export filter that cut good joins removed.</td></tr>
       <tr><td class="v">1.7.0 to 1.9.0</td><td class="r">0.976</td><td class="r">0.900</td><td class="r">0.937</td><td class="r">1</td><td>Fixes in 1.7.0 to the stretch fit, the warp guard and the export. Later versions changed speed and memory.</td></tr>
       <tr><td class="v">1.10.0</td><td class="r">0.985</td><td class="r">0.899</td><td class="r">0.940</td><td class="r">1</td><td>The slant term of step 5: 10 more curated joins found, none lost.</td></tr>
-      <tr class="now"><td class="v">1.11.0</td><td class="r">0.985</td><td class="r">0.900</td><td class="r">0.940</td><td class="r">0</td><td>One warp at a time in steps 4 and 5, and the decision repeated until the joins repeat: one curated join lost and one gained, the last wrong partner gone.</td></tr>
+      <tr class="now"><td class="v">1.12.0</td><td class="r">0.985</td><td class="r">0.900</td><td class="r">0.940</td><td class="r">0</td><td>One warp at a time in steps 4 and 5, and the decision repeated until the joins repeat: one curated join lost and one gained, the last wrong partner gone.</td></tr>
     </tbody>
   </table>
   </div>
@@ -971,7 +971,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
         <li>A cut that stays unclear is settled by the trend of the clear cuts, when one candidate lies within 30° of that trend and the other does not. Otherwise it stays flagged.</li>
         <li>The pairing of step 4 starts from that rotation twice: in place, and with the centres of the two sets of tips laid on top of each other. The start that pairs more tips is kept. The pairing runs once from each start.</li>
         <li>A rigid move is fitted for each cut. Then all sections are solved together, with the first section fixed and each cut weighted by the square of its share of paired tips. A scale per section is fitted only with <code>--allow-scale</code>.</li>
-        <li>The joins are then found as on the default path, new in 1.11.0: the loop of step 4, which repeats pairing and warp, starts from the tips after the rigid move, and step 5 decides. Until 1.10.0 this path paired once, fitted one warp and decided twice.</li>
+        <li>The joins are then found as on the default path, new in 1.12.0: the loop of step 4, which repeats pairing and warp, starts from the tips after the rigid move, and step 5 decides. Until 1.10.0 this path paired once, fitted one warp and decided twice.</li>
         <li>Steps 6 and 7 run as on the default path. There is no fill. The run writes the graph, the record and the log.</li>
       </ul>
     </div>
@@ -999,8 +999,8 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
     <li><strong>A stack in another format can stitch slightly differently.</strong> IMOD stores traced points with fewer digits than Amira. On the curated stack that alone changed one choice of the fill at one cut, and so the volume in places. The joins and the poses stayed the same.</li>
     <li><strong>A section stored upside down is not noticed.</strong> The run always compares the top face of one section with the bottom face of the next, and it tries rotations only, never a mirror image. In a test on the curated stack with one section turned over, both of its cuts came out with a rotation near 180° and no joins at all, and were marked for review. No message names the cause, and there is no option to flip a section.</li>
     <li><strong>The image steps count in pixels.</strong> The sizes of step 3 follow the size of the face in pixels, and the fill of step 9 uses fixed sizes: 16 × 16 cells, windows of 128 pixels. On a face twice as wide the fill has half as many cells per micrometre. Everything on the microtubule side is measured in nanometres or in ρ.</li>
-    <li><strong>Without images, some stacks still get fewer joins.</strong> Since 1.11.0 the graphs-only path repeats pairing and warp as the default path does, and on two of the three other test stacks it then finds as many joins as with images, or nearly (1,053 and 1,053; 10,323 and 10,552). On the third it finds 129 where the default path finds 162. On one cut of a large stack it finds 975 where the default path finds 1,063: no safe warp could be fitted on the joins of its second decision, so the loop ended there. The log marks such a cut with <code>(warp refused)</code> after its number of decisions.</li>
-    <li><strong>The gain of 1.11.0 is not scored.</strong> On the curated stack the number of correct joins did not change. The extra joins without images are on stacks without a ground truth; most of them are joins that the run with images also makes, which shows agreement and not correctness.</li>
+    <li><strong>Without images, some stacks still get fewer joins.</strong> Since 1.12.0 the graphs-only path repeats pairing and warp as the default path does, and on two of the three other test stacks it then finds as many joins as with images, or nearly (1,053 and 1,053; 10,323 and 10,552). On the third it finds 129 where the default path finds 162. On one cut of a large stack it finds 975 where the default path finds 1,063: no safe warp could be fitted on the joins of its second decision, so the loop ended there. The log marks such a cut with <code>(warp refused)</code> after its number of decisions.</li>
+    <li><strong>The gain of 1.12.0 is not scored.</strong> On the curated stack the number of correct joins did not change. The extra joins without images are on stacks without a ground truth; most of them are joins that the run with images also makes, which shows agreement and not correctness.</li>
     <li><strong>One ground truth.</strong> All numbers on joins come from one curated stack of five sections.</li>
     <li><strong>Processor and graphics card differ slightly.</strong> Their volumes differ by one grey level in places, and the processor leaves a black band one pixel wide along the edge of each section. Microtubules and joins are not affected.</li>
   </ul>
@@ -1032,7 +1032,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
     <div><dt>Recall, precision, F1</dt><dd>The share of true joins found, the share of made joins that are true, and one number that combines both.</dd></div>
   </dl>
   <footer>
-    <p>Written from the code of pandorica 1.11.0 on 10 December 2026.</p>
+    <p>Written from the code of pandorica 1.12.0 on 11 December 2026.</p>
     <p>For every default in one table and the evidence behind each design choice, see <code>docs/stitch-map.html</code>. For a shorter tour without numbers, see <code>pandorica/stitch/HOW_IT_WORKS.md</code>. For what changed in each version, see <code>CHANGELOG.md</code>.</p>
   </footer>
 </section>

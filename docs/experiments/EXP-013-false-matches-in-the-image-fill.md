@@ -1,7 +1,7 @@
-# EXP-013 — False matches in the image fill (shipped in 1.11.0)
+# EXP-013 — False matches in the image fill (shipped in 1.12.0)
 
 - **Date:** 2026-12-11
-- **Status:** done. Shipped in pandorica 1.11.0: a fit the guard accepts is not applied when
+- **Status:** done. Shipped in pandorica 1.12.0 (built as 1.11.0, which was not released): a fit the guard accepts is not applied when
   one of its image matches disagrees with its neighbours or is a peak on the edge of the search
   region (`match.disagreeing_matches`; outcome "with disagreeing matches").
 - **Data kind:** real: the curated stack (23.2 Å, with and without graphs), MaleMeiosis

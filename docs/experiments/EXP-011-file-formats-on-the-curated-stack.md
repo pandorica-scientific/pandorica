@@ -1,7 +1,7 @@
-# EXP-011 — MRC, TIFF and IMOD formats on the curated stack (shipped in 1.11.0)
+# EXP-011 — MRC, TIFF and IMOD formats on the curated stack (shipped in 1.12.0)
 
 - **Date:** 2026-12-10 and 11
-- **Status:** done. Shipped in pandorica 1.11.0: MRC, TIFF and IMOD inputs; Amira volumes of every
+- **Status:** done. Shipped in pandorica 1.12.0 (built as 1.11.0, which was not released): MRC, TIFF and IMOD inputs; Amira volumes of every
   image type; the output in the input's format and data type.
 - **Data kind:** real (the curated stack), converted to the new formats.
 - **Code:** commit `061c7d8` on branch `release/1.11.0` (base `8f7b342`). The last 8-bit MRC run

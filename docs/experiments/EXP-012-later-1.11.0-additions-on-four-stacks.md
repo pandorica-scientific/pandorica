@@ -1,7 +1,7 @@
-# EXP-012 — The later 1.11.0 additions on four stacks (shipped in 1.11.0)
+# EXP-012 — The later 1.11.0 additions on four stacks (shipped in 1.12.0)
 
 - **Date:** 2026-12-11
-- **Status:** done. Shipped in pandorica 1.11.0: binary graph output, Avizo and big-endian binary
+- **Status:** done. Shipped in pandorica 1.12.0 (built as 1.11.0, which was not released): binary graph output, Avizo and big-endian binary
   graphs read, ASCII Amira volumes slab by slab, image-fill settings that follow the pixel size,
   the image-fill outcome count, `--force-pixel-size`, the loading options in the record, and the
   crossing-repair fix.
