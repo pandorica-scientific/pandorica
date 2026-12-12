@@ -31,6 +31,8 @@ from pandorica.stitch import image_warp as imgwarp
 from pandorica.stitch import accel as accel
 from pandorica.stitch.pipeline.parallel import check_not_starting_worker, cut_pool
 from pandorica.stitch.pipeline.stitcher import stitch_sections
+from pandorica.stitch.refine import settings as refine_settings
+from pandorica.stitch.refine.start import StartReport, refine_sections
 
 _BANNER_WIDTH = 75  # total chars per header line (sized for the BibTeX block)
 _BANNER_BORDER = "#" * _BANNER_WIDTH
@@ -137,6 +139,63 @@ def _ascii_volume_summary(sections):
     return n_ascii, total_bytes
 
 
+def _start_lines(report: StartReport, names: list[str]) -> list[str]:
+    """One log line per start step of the track clean-up, with its count, in the order run."""
+    if report.threshold_A is None:
+        smoothing = "after the stitch, on whole chains"
+    else:
+        smoothing = f"{report.smoothed_points} points moved (threshold {report.threshold_A:.1f} Å)"
+    lines = [
+        f"  exact copies removed     : {len(report.copies)}",
+        f"  very short pieces removed: {len(report.short)}",
+        f"  pieces lying on another  : {len(report.overlaps)}",
+        f"  jerk smoothing           : {smoothing}",
+        f"  tracing breaks joined    : {len(report.break_joins)}",
+    ]
+    if report.face_moved:
+        # Measured after the removals only: smoothing never counts.
+        lines.append(
+            "  faces moved by removals  : "
+            + ", ".join(names[k] for k in report.face_moved)
+            + "   (a removed piece held the section's lowest or highest point)"
+        )
+    return lines
+
+
+# The crossing guard's actions, as cross_guard.guard_crossings names them.
+_GUARD_ACTIONS = ("swapped", "reassigned", "refused")
+
+
+def _guard_lines(guard: list[dict | None], labels: list[str]) -> list[str]:
+    """One log line per interface where the crossing guard changed a join."""
+    lines = []
+    for label, actions in zip(labels, guard, strict=True):
+        if not actions or not any(len(v) for v in actions.values()):
+            continue
+        counts = ", ".join(f"{key} {len(actions.get(key, []))}" for key in _GUARD_ACTIONS)
+        lines.append(f"  crossing guard {label.replace('->', ' → ')}: {counts}")
+    return lines
+
+
+def _end_lines(export_log: str) -> list[str]:
+    """
+    The track clean-up lines of the export's own ``stitch_log.txt``, from its first
+    ``refine end:`` line on (the export writes them last), indented for the run's log.
+
+    ``run_stitch`` rewrites ``stitch_log.txt`` with its own report, so these lines are
+    carried over before that.
+    """
+    try:
+        with open(export_log) as f:
+            text = f.read().splitlines()
+    except OSError:
+        return []
+    start = next((i for i, line in enumerate(text) if line.startswith("refine end:")), None)
+    if start is None:
+        return []
+    return [f"  {line}" for line in text[start:] if line.strip()]
+
+
 def run_stitch(
     input_dir: str,
     output_dir: str | None = None,
@@ -147,6 +206,7 @@ def run_stitch(
     warp_tangent_weight: float = 0.4,
     cut_vertical_jog_rho: float = 2.0,
     cpd_coarse: bool = True,
+    refine_tracks: bool = True,
     downscale: int = 1,
     use_gpu: bool | None = None,
     gpu_chunk: int | None = None,
@@ -182,6 +242,16 @@ def run_stitch(
         microtubules were joined. Conservative (``2.0``):
         on a healthy stack no near-vertical pair clears it.
     :param cpd_coarse: CPD multi-seed coarse rotation search (decoy-/±90°-robust).
+    :param refine_tracks: clean the microtubule tracks (on by default). Before the joins,
+        each section graph loses exact copies, very short pieces and pieces lying on another
+        piece; small jerks are smoothed and breaks in the tracing inside a section are joined
+        where both ends lie more than 1000 Å from the section's faces. After the joins, the
+        breaks left (on chain ends still free) are joined, chains are joined across one
+        missing section, short chains and chains lying on another are removed, and the seams
+        are smoothed. Removed tracks go to
+        stitched_spatialGraph_removed.am (Amira output) and every change to
+        stitch_record.json. Skipped unless every section has a graph. The crossing guard in
+        the join decision runs either way.
     :param downscale: integer volume decimation (1 = full resolution).
     :param use_gpu: GPU warp; ``None`` = auto (CUDA→MPS→CPU), ``False`` = force CPU.
     :param gpu_chunk: Z-slice chunk for the GPU warp. ``None`` (default) sizes
@@ -243,6 +313,7 @@ def run_stitch(
         f"warp_tan_weight: {warp_tangent_weight}",
         f"cut_vert_jog_ρ : {cut_vertical_jog_rho}",
         f"cpd_coarse     : {cpd_coarse}",
+        f"refine_tracks  : {refine_tracks}",
         f"use_gpu        : {use_gpu}   (resolved device: {device})",
         f"gpu_chunk      : {gpu_chunk}   "
         f"({'auto (sized from free VRAM)' if gpu_chunk is None else 'manual'})",
@@ -313,10 +384,11 @@ def run_stitch(
     # Only now, once the input has sections: a mistyped path must not be created as
     # <input>/stitched_output and then reported as an empty folder.
     makedirs(out, exist_ok=True)
-    coords = ds.coords_list()
     has_vol = all(s.has_volume() for s in ds.sections)
-    n_graph = sum(1 for c in coords if len(c) > 0)
-    use_mt = n_graph == len(ds)  # every section has a microtubule graph
+    # Every section has a microtubule graph. Decided before the track clean-up, so a section
+    # it empties does not switch the run to image-only.
+    n_graph = sum(1 for s in ds.sections if len(s.coords) > 0)
+    use_mt = n_graph == len(ds)
     t_load = time.perf_counter() - t
     _say(f"--- Loaded {len(ds)} sections ({', '.join(ds.names)}) ---")
     for s in ds.sections:
@@ -354,6 +426,24 @@ def run_stitch(
         )
     mode = "MT-based" if use_mt else "image-only"
     _say(f"  mode: {mode}\n")
+
+    # --- track clean-up, start steps (on the section graphs, before the joins) --- #
+    refine = None
+    refine_start = None
+    t_refine = None
+    if refine_tracks and use_mt:
+        t = time.perf_counter()
+        refine = refine_settings.RefineSettings()
+        # Read at call time, so an experiment can switch where the smoothing runs.
+        refine_start = refine_sections(ds, refine, smooth=refine_settings.SMOOTH_AT_START)
+        t_refine = time.perf_counter() - t
+        _say("--- Track clean-up before the joins (--refine-tracks) ---")
+        for line in _start_lines(refine_start, ds.names):
+            _say(line)
+        _say("")
+    elif refine_tracks:
+        _say("--- Track clean-up skipped: not every section has a microtubule graph ---\n")
+    coords = ds.coords_list()
 
     # One pool of worker processes for the interfaces, shared by the solve and the fill. Its
     # processes start when the first interfaces are mapped.
@@ -434,6 +524,11 @@ def run_stitch(
             poses = stitch.result_poses(result)
             mt_warps = stitch.result_warps(result)
             chain_pairs = [iface.id_pairs for iface in result.base.interfaces]
+            # What the crossing guard changed in each join decision (None where it did
+            # nothing), for the record.
+            interface_guard = [
+                iface.confidence.get("join_guard") for iface in result.base.interfaces
+            ]
             # Chain on match trustworthiness, NOT the full QC: an interface whose warp is
             # too twisty to apply to pixels (rejected) but whose MT matches are coherent
             # is still safe to CONNECT. The volume already falls back to coarse for the
@@ -468,6 +563,10 @@ def run_stitch(
                     )
                 )
                 _joint_status(row)
+            for line in _guard_lines(
+                interface_guard, [ds.interface_label(k) for k in range(len(ds) - 1)]
+            ):
+                _say(line)
             _say(f"  overall accepted: {result.accepted}")
             # Decompose the accept gate so a False is explained, not just reported.
             # accepted = base.accepted AND no coarse-flagged interface.
@@ -541,6 +640,7 @@ def run_stitch(
             chain_pairs = None
             chain_accepted = None
             chain_fit = None
+            interface_guard = None
         t_stitch = time.perf_counter() - t
         _dev("")
         _dev("--- Global per-section poses (section 0 = gauge) ---")
@@ -594,6 +694,9 @@ def run_stitch(
             interface_id_pairs=chain_pairs,
             interface_accepted=chain_accepted,
             interface_join_fit=chain_fit,
+            refine=refine,
+            refine_start=refine_start,
+            interface_guard=interface_guard,
             progress=progress,
         )
 
@@ -625,6 +728,13 @@ def run_stitch(
         written = _export(lambda m, fr: log(f"  export: {m} ({fr * 100:.0f}%)"))
     t_export = time.perf_counter() - t
 
+    if refine is not None:
+        # The export logged the end steps in its own stitch_log.txt, which is rewritten below.
+        _say("")
+        _say("--- Track clean-up after the joins (--refine-tracks) ---")
+        for line in _end_lines(written["log"]):
+            _say(line)
+
     total = time.perf_counter() - t0
     _say("")
     _say("--- Outputs ---")
@@ -633,6 +743,8 @@ def run_stitch(
     _say("")
     _say("--- Compute time ---")
     _dev(f"  load          : {t_load:7.1f} s")
+    if t_refine is not None:
+        _dev(f"  track clean-up: {t_refine:7.1f} s")
     _dev(f"  register      : {t_stitch:7.1f} s")
     if use_mt:
         if has_vol:

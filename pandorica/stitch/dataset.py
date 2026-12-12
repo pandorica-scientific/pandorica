@@ -150,6 +150,19 @@ class Section:
     # "--force-pixel-size"; set on loading.
     pixel_size_source: str | None = None
     _volume: np.ndarray | None = field(default=None, repr=False)
+    # The track clean-up at the start of a stitch (--refine-tracks; see
+    # pandorica.stitch.refine.start.refine_sections). All None when it did not run on this
+    # section. refine_flags and refine_piece are row-aligned with coords: the flags (1 moved
+    # by jerk smoothing, 2 one of the two points of a join inside the section) and the
+    # original Amira edge index each row came from.
+    refine_flags: np.ndarray | None = field(default=None, repr=False)
+    refine_piece: np.ndarray | None = field(default=None, repr=False)
+    # (id, end) of a merged piece -> (original id, original end); end 0 is the piece's first
+    # row in coords, 1 its last. Pieces that were not merged have no entry.
+    refine_origin: dict[tuple[int, int], tuple[int, int]] | None = field(default=None, repr=False)
+    # The removed pieces: (original id, points [n, 3] in the section frame, reason), the
+    # reason 1 an exact copy, 2 very short, 3 lying on a longer piece of the section.
+    refine_removed: list[tuple[int, np.ndarray, int]] | None = field(default=None, repr=False)
 
     def describe(self) -> str:
         """One line for the log: formats, pixel size and where it came from."""

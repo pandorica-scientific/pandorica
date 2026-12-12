@@ -39,8 +39,9 @@ if __name__ == "__main__":  # in a script: each worker process re-runs its top l
   **ρ**, the median nearest-neighbour spacing between the boundary ends of a face
   (`geometry.endpoint_rho`), which keeps them **portable across voxel sizes**. Lengths that describe
   microtubule *geometry* are physical constants in Å: the boundary zone (100 nm),
-  the direction window behind a tip (15–115 nm), and the join model's candidate
-  radius (250 nm) and neighbour width (200 nm).
+  the direction window behind a tip (15–115 nm), the join model's candidate
+  radius (250 nm) and neighbour width (200 nm), and the thresholds of the track clean-up and the
+  crossing guard (`refine/settings.py`, written to the record, not command-line options).
 * Convention (**Z-up**): a section's *top face* = high-Z, *bottom face* = low-Z;
   the physically-adjacent pair across the gap between section *n* and *n+1* is
   `top(n) ↔ bottom(n+1)`.
@@ -90,6 +91,14 @@ Rules (each refusal names the file and, where one exists, the fix):
 | `stitched_volume.mrc` | MRC or TIFF volumes | MRC2014, little-endian, the input's mode; 8-bit stored signed with IMOD's flag |
 | `stitched_spatialGraph.am` | any Amira graph | binary, little-endian, in Amira's layout; the same points and fields as the text graph of before |
 | `stitched_model.mod` | every graph is an IMOD model | one open object, contours in index + 0.5, `MINX` and pixel size of the stitched volume |
+| `stitched_spatialGraph_removed.am` | `--refine-tracks` removed a track, Amira graph output | binary; one edge per removed track, in the stitched frame; edge field `RemovedReason` (1 exact copy, 2 very short piece, 3 piece lying on another in its section, 4 short chain, 5 chain lying on another), point fields `SectionIdx` and `PieceId`. With IMOD output the removed tracks are listed in the record and the log only |
+
+With `--refine-tracks` (the default) `stitched_spatialGraph.am` carries, beside its usual fields
+(`SectionIdx`, `AtJoint`, `JointAngleDeg`, `ChainLength`, `NJoints` and others), the point fields
+`PieceId` (the original Amira edge index of the point in its section), `Smoothed` (1 where jerk
+smoothing moved the point) and `RefineJoin` (1 at the two points of a join inside a section, 2 at
+those of a join across a missing section), and the edge fields `BreakJoins` and `GapJoins` (such
+joins per chain), so every change can be found in Amira.
 
 An 8-bit `stitched_volume.mrc` follows the MRC standard and IMOD (since 4.9): signed bytes, the
 value minus 128, with IMOD's signed-byte flag and `NVERSION` 20140. IMOD, `mrcfile` (napari),
@@ -109,8 +118,33 @@ Two coarse modes share the same fine-warp + QC machinery: **(a) image-coarse →
 MT-fine** (default with volumes — the image coarse of step 7 is the *primary* pose
 source and the MTs fit only the residual warp of step 5; the MT pose-solve of steps
 1 & 4 does **not** run), and **(b) MT-pose solve** (the no-volume fallback — steps
-1–4). Steps 2, 3, 6, 8 are shared. End to end, for a stack of *n* sections
+1–4). Steps 0, 2, 3, 6, 8 are shared. End to end, for a stack of *n* sections
 (`pipeline/stitcher.py` → `pipeline/core.py`):
+
+0. **Track clean-up of the section graphs** (`--refine-tracks`, on by default;
+   `refine_sections` in `refine/start.py`, called by `run_stitch` before any matching, and only
+   when every section has a graph; the path is chosen before, so a section the clean-up empties
+   does not switch the run to image-only). In each section, in this order: **exact copies**
+   (the same points to 0.1 Å, in either direction; the lower id stays), **pieces under 100 Å**,
+   and **pieces lying on a longer piece** of the same section (resampled every 20 Å: at least 75%
+   of the points within 150 Å of the longer piece, median distance at most 100 Å, chords within
+   10° over the shared stretch; decided from the longest down) are removed. **Jerks** are then
+   smoothed (`refine/smooth.py`): a track's smooth line is a Gaussian average of its points over
+   arc length (σ 200 Å, cut at 3σ), and a point's deviation is its distance across the track from
+   that line. One threshold per dataset, measured on the pieces left: the median plus 5 × 1.4826 ×
+   the median absolute deviation of all deviations, at least 30 Å. A point above it starts a jerk;
+   the stretch is widened by 200 Å each side and moved towards the smooth line by 70% at the jerk,
+   tapering to 0 at its edges, never more than 125 Å. Points within 200 Å of a track end, and
+   tracks under 5 points or 500 Å, never move; the point count does not change
+   (`SMOOTH_AT_START`; when False the smoothing runs on whole chains in step 8 instead). Last,
+   **tracing breaks inside a section** are joined: two piece ends at most 800 Å apart, facing
+   within 30°, at most 250 Å sideways of each other's line, each ahead of the other, and each the
+   other's best by `gap + 2 × sideways`. Only ends farther than 1000 Å (`FACE_ZONE_A`) from both
+   faces of the section take part, so a break join never takes an end that step 3 could join
+   across a cut; breaks nearer a face are left to step 8. The two pieces become one under the
+   lower id, joined by a straight step. Every row keeps the original Amira edge it came from
+   (`Section.refine_piece`, `refine_origin`), so the record and `pandorica score` keep naming the
+   input's edges and ends.
 
 1. **Coarse rotation (per interface).** A *global* MT-endpoint rotation search
    sweeps θ ∈ [0, 360°) and takes the angle maximising the matched fraction,
@@ -162,9 +196,26 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
      maximum-weight assignment on the positive log likelihood ratios, so an end
      stays unmatched unless joining it is more likely than not.
 
+   * **Crossing guard** (`guard_crossings` in `matching/cross_guard.py`, always on, on both
+     paths), run once on the last decision, in its frame, before the final warp is fitted. Two
+     parallel microtubules a few hundred Å apart can be joined the wrong way round, each to the
+     other's partner; the two chains then swap sides at the cut and make an X. Each face tip
+     carries its trace, the first 3000 Å of its path every 100 Å (`FaceEnds.trace`). A join's
+     track (reference trace, the straight step between the tips, moving trace) is tested against
+     every track its step passes within 150 Å of: another join's track or a free tip's trace. It
+     is an X when the two run within 12° over 3000 Å either side of their closest points, stay
+     side by side (mean distance at most 900 Å over 1000–3000 Å before and after) and swap sides
+     between 600 Å before and 600 Å after. The guard then swaps the two joins' partners, or gives
+     the join's end on that side to the free tip, when the new joins keep the decision's gates
+     (in-plane at most 2500 Å, directions within 60°) and make no X themselves; otherwise it
+     refuses the join. Joins are taken from the least sure (highest cost) down, in at most 3
+     passes. Closeness alone is no fault: stacked flat microtubules pass close at a face. A tip
+     whose piece has no end within 1000 Å of the face has no trace, so its crossings are not
+     seen.
+
    The search matcher reports the confidence record used by the rotation search and
-   the rescue (match fraction, shift coherence); the decided joins feed the final
-   warp, the QC certificate and the exported network.
+   the rescue (match fraction, shift coherence); the decided joins, after the crossing guard,
+   feed the final warp, the QC certificate and the exported network.
 
 4. **Relative rigid fit + global pose solve.** The search matcher starts from the
    coarse rotation twice, in place and with the two faces' centres of ends aligned,
@@ -220,6 +271,22 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or
    `stitched_model.mod`), `stitch_record.json` and a detailed log.
 
+   **Track clean-up of the stitched graph** (`--refine-tracks`; `refine_merged` in
+   `refine/end.py`, inside `export_stitched` once the chains are built and before the graph is
+   written; it needs a chained graph). In this order: (1) **tracing breaks** on the chain ends
+   still free, by the rule of step 0 without its face limit; (2) **joins across one missing
+   section**: a chain ending within 1000 Å of section k's top face and one starting within
+   1000 Å of section k + 2's bottom face, neither with a row in section k + 1, both cuts
+   k → k + 1 and k + 1 → k + 2 chained, at most 5000 Å apart, facing within 40°, at most 600 Å
+   sideways, each the other's best; not when the straight step passes within 300 Å of
+   anything traced in section k + 1; (3) **chains under 250 Å** removed; (4) a **chain lying on a longer chain** removed,
+   by the overlap rule of step 0, but never a chain with rows in a section where the longer one
+   has none; (5) **seam smoothing**: the jerks within 1000 Å of arc length of a joint (a join
+   between sections, a break join or a gap join), with the threshold measured at the start. A
+   joined chain keeps the lower chain id. A join between sections whose chain was removed is taken
+   out of its interface's `joins` in the record. The removed tracks, with those removed in step 0
+   placed like the kept rows of their section, go to `stitched_spatialGraph_removed.am`.
+
    Two export kwargs (both surfaced as `run_stitch` and CLI flags) tune cost vs
    fidelity:
 
@@ -256,10 +323,11 @@ flowchart TB
     P --> S1[Stage 1 · search<br/>match_sections → refit the guarded TPS → re-match<br/>up to 6 passes, keep the best frame]
     S1 -->|search match fractions| R[Rescue / scale gate<br/>of the coarse pose]
     S1 -->|best frame| S2[Stage 2 · decide<br/>decide_joins → refit the warp on the joins → decide_joins<br/>until the joins repeat, 25 decisions at most]
-    S2 --> W[Refit one warp<br/>in the coarse frame]
+    S2 --> G[Crossing guard<br/>swap, reassign or refuse<br/>a join that makes an X]
+    G --> W[Refit one warp<br/>in the coarse frame]
     W --> Q[QC certificate<br/>diffeomorphism gate + decided-join confidence]
     Q --> C[Near-vertical jog cut]
-    C --> X[Export: joins chain the networks]
+    C --> X[Export: joins chain the networks,<br/>then the track clean-up of the stitched graph]
 ```
 
 Stage 1 wants many pins for the warp. Stage 2 decides the joins in the frame stage 1
@@ -280,7 +348,7 @@ newly paired, or no longer paired, changes the whole field. Up to 1.10.0 each pa
 its warp on top of the last one, which pulled the paired ends together a little more with
 every pass; the join decision then read a tighter offset spread than the data have.
 
-The final warp, the QC and the exported joins all use stage 2. The alignment
+The final warp, the QC and the exported joins all use stage 2, after the crossing guard. The alignment
 checks read stage 1, on which they were tuned: the rotation rescue its *first* pass,
 before any warp could mask a wrong rotation, and the scale gate and the rescue's stretch
 recovery its best pass. The
@@ -344,6 +412,24 @@ recall, precision, F1, the wrong joins by kind (wrong partner, unmatched end, ou
 curation, no evidence), and with `--data` the pose error against `coarse_gt.json` (each pose is
 read about the rotation centre it was recorded with, stored as `cx`, `cy`).
 
+Two more keys, which `pandorica score` does not read, name every edge and end by the input's
+original Amira edge index and end, even where the clean-up merged pieces (a section is its
+position in the stack, from 0):
+
+* **`guard`**, per interface, only where the crossing guard acted: `swapped` (the two joins before
+  the swap), `reassigned` (the join before and after) and `refused`, each tip as `[edge, end]`.
+* **`refine`**, at the top level, with `--refine-tracks`: `settings` (every threshold of
+  `RefineSettings`), `threshold_A` (the jerk threshold used), `start` (`copies`, `short`,
+  `overlaps` as `[section, edge]`; `break_joins` as `[section, edge_a, end_a, edge_b, end_b]`;
+  `smoothed_points`; `face_moved`, the sections whose lowest or highest point a removed piece
+  held) and `end` (`break_joins`; `gap_joins` as `[section_a, edge_a, end_a, section_b, edge_b,
+  end_b]`; `short` and `overlaps` as removed chains with their length and `[section, edge]`
+  pieces, an overlap also with the chain it lay on; `removed_joins`, the joins between sections
+  whose chain was removed, taken out of their interface's `joins` so the score counts only joins
+  in the graph; `removed_with_chain`, the end steps' own joins whose chain a later end step
+  removed; `smoothed_points`, `whole_chains`, `threshold_A`). The same counts are in
+  `stitch_log.txt`.
+
 `join_fit.depth_slope` is the correction applied in the last decision round, after the warp
 refitted between the rounds took up its share. It is not a property of the specimen and should not be
 compared between stacks. The fit cannot go below 0, so noise shows only as positive values: a
@@ -364,8 +450,12 @@ geometry         endpoint, face-slab and pose helpers (ρ, centroid pose, pose -
 match            image block-matching metrics (multiprocessing-safe)
 accel            GPU/CPU device selection, memory-capped warp
 coarse/          rotation search (CPD, sweep, hybrid)
-matching/        boundary ends (mt_endpoints, FaceEnds), search matcher + join decision (matcher),
+matching/        boundary ends (mt_endpoints, FaceEnds with their traces), search matcher + join
+                 decision (matcher), crossing guard on the decided joins (cross_guard),
                  point-pair rigid / affine fits (mt_transform)
+refine/          track clean-up (--refine-tracks): thresholds (settings), shared track geometry and
+                 the overlap and crossing rules (geometry), jerk smoothing (smooth), section graphs
+                 before the joins (start), stitched graph after them (end)
 transform/       pose algebra (Pose) + global solve, guarded TPS warp, slice applier, diagnostics
 pipeline/        registration core, serial-section orchestrator, QC, process pool over the cuts
                  (parallel)

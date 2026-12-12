@@ -2,7 +2,7 @@
 
 This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
 release on PyPI, which checks it passes on the way, and where each record of it is kept. It
-describes the process as it ran for 1.8.0 to 1.12.0.
+describes the process as it ran for 1.8.0 to 1.13.0.
 
 ## Who does what
 
@@ -81,11 +81,13 @@ gitGraph
     commit id: "docs and clean-up 5"
     checkout main
     merge release-1.11.0 id: "1.12.0 on PyPI"
+    commit id: "1.13.0 track clean-up (EXP-017), on PyPI"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
-  it, and did once (1.8.1, a bug fix pushed straight to `main` at his request); otherwise every
-  change arrives through a pull request. A push or merge to `main` publishes.
+  it, and did twice at his request: 1.8.1, a bug fix, and 1.13.0, built, reviewed and measured
+  in the working tree and pushed to `main` as one commit; otherwise every change arrives through a
+  pull request. A push or merge to `main` publishes.
 - A release is built on a branch `release/X.Y.Z` (drawn above as `release-X.Y.Z`). Finished
   earlier work on the branch gets its own commit before new work starts. A branch can end in a
   later version than its name: `release/1.11.0` grew a speed-up and was released as 1.12.0, and
@@ -162,10 +164,11 @@ flowchart LR
         WR[writers<br/>Amira · MRC · IMOD]
     end
     RD --> L
-    L --> P[pipeline<br/>image coarse pose → microtubule search<br/>and join decision → guarded warp → QC<br/>→ image fill<br/>one cut per worker process]
-    P --> X[export_stitched<br/>poses and warps on volume and graph]
+    L --> RS["refine_sections<br/>track clean-up of each section graph<br/>--refine-tracks, on by default"]
+    RS --> P[pipeline<br/>image coarse pose → microtubule search<br/>and join decision → crossing guard<br/>→ guarded warp → QC → image fill<br/>one cut per worker process]
+    P --> X[export_stitched<br/>poses and warps on volume and graph<br/>→ refine_merged: track clean-up<br/>of the stitched graph]
     X --> WR
-    X --> REC[stitch_record.json<br/>stitch_log.txt]
+    X --> REC[stitch_record.json<br/>with refine and guard<br/>stitch_log.txt]
     REC --> SC[pandorica score<br/>against a curated truth]
 ```
 

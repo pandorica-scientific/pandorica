@@ -46,7 +46,13 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from pandorica.stitch import geometry as geo
-from pandorica.stitch.matching.matcher import MatchResult, MatchSettings, decide_joins
+from pandorica.stitch.matching.cross_guard import guard_crossings
+from pandorica.stitch.matching.matcher import (
+    MatchResult,
+    MatchSettings,
+    decide_joins,
+    dedupe_endpoints,
+)
 from pandorica.stitch.matching.mt_endpoints import FACE_ZONE_A, FaceEnds, face_endpoints
 from pandorica.stitch.transform.warp import GuardedWarp, WarpSettings
 from pandorica.stitch.pipeline.qc import (
@@ -68,6 +74,7 @@ from pandorica.stitch.transform.solver import (
 from pandorica.stitch.matching.mt_transform import fit_affine_2d, fit_rigid_transform_2d
 from pandorica.stitch.coarse.rotation_search import global_rotation_search
 from pandorica.stitch.pipeline.parallel import SERIAL, CutPool
+from pandorica.stitch.refine.settings import RefineSettings
 
 
 @dataclass
@@ -327,11 +334,12 @@ def register_section_stack(
         qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
         cut_vertical_jog_rho=cut_vertical_jog_rho,
     )
-    # Convention: top face of section k ↔ bottom face of section k+1.
+    # Convention: top face of section k ↔ bottom face of section k+1. The ends carry their
+    # traces for the crossing guard in the join decision.
     tasks = [
         (
-            face_endpoints(coords_list[k], "top", face_zone_A),
-            face_endpoints(coords_list[k + 1], "bottom", face_zone_A),
+            face_endpoints(coords_list[k], "top", face_zone_A, with_trace=True),
+            face_endpoints(coords_list[k + 1], "bottom", face_zone_A, with_trace=True),
             coarse_angles[k],
             allow_scale,
             cut,
@@ -363,6 +371,8 @@ _BOOTSTRAP_MIN_GAIN = 0.01
 # Join decisions in stage 2: decide, refit the warp on the decided pairs and decide again,
 # until the joins repeat. This many decisions at most.
 _JOIN_MAX_ROUNDS = 25
+# The crossing guard's thresholds, run on the last decision of stage 2.
+_GUARD = RefineSettings()
 
 
 class RegisteredCut(NamedTuple):
@@ -534,11 +544,17 @@ def _decide_in_frame(ref_eps, frame, start_eps, rho, warp: WarpSettings) -> Matc
     * ``"warp refused"``: no safe warp exists on the joins, so the frame cannot follow them;
     * ``"limit"``: :data:`_JOIN_MAX_ROUNDS` decisions were made.
 
+    The crossing guard (:func:`.cross_guard.guard_crossings`) then corrects or refuses the
+    joins of the last decision that make an X with a parallel neighbour, in that decision's
+    frame and among the ends it saw (deduplicated as it deduplicates them), so the caller
+    fits its final warp on the corrected joins. The guard needs the ends' traces; without
+    them it changes nothing.
+
     :param frame: the moving ends in the frame of the first decision.
     :param start_eps: the same ends before any warp.
-    :return: the :class:`.MatchResult` of the last decision; its confidence also
-        carries ``join_rounds``, the number of decisions made, and ``join_stop``, which of
-        the four ended the loop.
+    :return: the :class:`.MatchResult` of the last decision, after the guard; its confidence
+        also carries ``join_rounds``, the number of decisions made, ``join_stop``, which of
+        the four ended the loop, and ``join_guard`` when the guard changed a join.
     """
     seen = []
     for rounds in range(1, _JOIN_MAX_ROUNDS + 1):
@@ -559,6 +575,9 @@ def _decide_in_frame(ref_eps, frame, start_eps, rho, warp: WarpSettings) -> Matc
             stop = "warp refused"
         break
     out.confidence.update(join_rounds=rounds, join_stop=stop)
+    out, _ = guard_crossings(
+        dedupe_endpoints(ref_eps, rho), dedupe_endpoints(frame, rho), out, _GUARD
+    )
     return out
 
 
@@ -699,10 +718,11 @@ def warp_cuts(
     """
     check_section_names(section_names, len(coords_list))
     cuts = list(cuts)
+    # The ends carry their traces for the crossing guard in the join decision.
     tasks = [
         (
-            face_endpoints(coords_list[k], "top", cut.face_zone_A),
-            face_endpoints(coords_list[k + 1], "bottom", cut.face_zone_A),
+            face_endpoints(coords_list[k], "top", cut.face_zone_A, with_trace=True),
+            face_endpoints(coords_list[k + 1], "bottom", cut.face_zone_A, with_trace=True),
             compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1]),
             cut,
         )
@@ -904,10 +924,11 @@ def rescue_coarse_poses(
     low = [
         k for k in range(min(n - 1, len(match_fractions))) if not match_fractions[k] >= match_gate
     ]
+    # The ends carry their traces: the stretch recovery fits on the guarded joins.
     tasks = [
         (
-            face_endpoints(coords_list[k], "top", face_zone_A),
-            face_endpoints(coords_list[k + 1], "bottom", face_zone_A),
+            face_endpoints(coords_list[k], "top", face_zone_A, with_trace=True),
+            face_endpoints(coords_list[k + 1], "bottom", face_zone_A, with_trace=True),
             search_kwargs,
             cut,
         )

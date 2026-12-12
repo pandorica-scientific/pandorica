@@ -126,11 +126,12 @@ The log names each section's formats and pixel size, and where that pixel size c
 
 ```mermaid
 flowchart TB
-    A[Stack of sections<br/>image volumes: Amira, MRC or TIFF<br/>+ optional MT graphs: Amira or IMOD] --> B[1. COARSE — read the whole-slice move<br/>from the IMAGE:<br/>rotation + shift + stretch]
+    A[Stack of sections<br/>image volumes: Amira, MRC or TIFF<br/>+ optional MT graphs: Amira or IMOD] --> R[Clean the traced microtubules<br/>copies, tiny pieces, overlaps,<br/>jerks, breaks inside a section]
+    R --> B[1. COARSE — read the whole-slice move<br/>from the IMAGE:<br/>rotation + shift + stretch]
     B --> C[2. Apply that same move<br/>to the microtubules too]
-    C --> D[3. FINE, at every cut —<br/>find the real microtubule tips,<br/>search the bend, then decide which tips join;<br/>image features fill the gaps]
+    C --> D[3. FINE, at every cut —<br/>find the real microtubule tips,<br/>search the bend, then decide which tips join<br/>and undo joins that cross;<br/>image features fill the gaps]
     D --> E[4. Check every joint<br/>QC certificate]
-    E -->|all pass| F[Stitched volume<br/>+ microtubules joined across the cuts<br/>in the input's file format]
+    E -->|all pass| F[Stitched volume<br/>+ microtubules joined across the cuts,<br/>cleaned once more at the seams,<br/>in the input's file format]
     E -->|any fail| G[Flag for review<br/>never silently wrong]
 ```
 
@@ -259,7 +260,8 @@ So each cut is handled in two stages:
 flowchart LR
     T[Tips near the cut<br/>within 100 nm] --> S1[Stage 1 · search the bend<br/>pair as many tips as the gates allow,<br/>bend, pair again]
     S1 --> S2[Stage 2 · decide the joins<br/>same fibre, or an unrelated tip nearby?<br/>tips may stay unpaired]
-    S2 --> W[Final bend<br/>from the joined pairs]
+    S2 --> CG[Crossing guard<br/>undo joins that cross]
+    CG --> W[Final bend<br/>from the joined pairs]
     W --> Q[QC certificate]
 ```
 
@@ -314,6 +316,39 @@ most one partner, and only when "same microtubule" wins. The bend is then fitted
 afresh on the joined pairs and the question asked again, until the answer stops
 changing (it rarely takes more than a handful of rounds; 25 is the limit). The
 final bend and the QC use the joined pairs.
+
+**Undo joins that cross (the crossing guard).** Two microtubules that run side
+by side, a few hundred ångström (Å; 10 Å are 1 nm) apart, can be joined the
+wrong way round: each tip gets the other's partner. The two joined lines then
+swap sides at the cut and make an X:
+
+```
+        RIGHT                          WRONG
+
+     a'      b'                     a'      b'
+     │       │    section N+1       │       │
+     │       │                       ╲     ╱
+     │       │                        ╲   ╱
+  ───┼───────┼─── cut ───        ──────╳────── cut ───
+     │       │                        ╱   ╲
+     │       │                       ╱     ╲
+     │       │    section N         │       │
+     a       b                      a       b
+```
+
+Right after the last decision, and before the final bend is fitted, the guard
+follows every joined line 3000 Å along its path on both sides of the cut, and
+looks at each other line that comes within 150 Å of the join. Two lines make an
+X when they run almost parallel (within 12°), stay side by side (on average at
+most 900 Å apart, 1000 to 3000 Å before and after the cut) and swap sides at
+the cut. The guard then swaps the two partners back; if the other line is a tip
+with no partner, it gives the join to that tip instead. It keeps the change
+only if the new joins pass the same distance and angle limits as any other join
+and make no X themselves; otherwise it leaves both tips unjoined. Lines that
+merely pass close are fine: flat microtubules stacked on each other often do.
+The guard is always on, with or without images. It is part of deciding the
+joins, not of the clean-up described below. It sees only microtubules that have
+a tip near the cut.
 
 **Bend to fit — safely.** The matched stub pairs say "this point should move
 to there." We honour them with a **thin-plate spline** (TPS) warp: imagine
@@ -410,11 +445,80 @@ any bending could hide a wrong rotation.)
 
 ---
 
+## Cleaning the traced lines — before and after the joins
+
+Traced microtubules are not perfect. A review of every microtubule end near a
+cut in two stacks turned up lines traced twice, tiny fragments, a short line
+lying on top of a longer one, microtubules broken inside one section,
+microtubules that skip a section because nothing was traced there, and small
+jerks along the lines. So when every section has a graph, the stitch cleans the
+lines in two places, in the same run. It is on by default;
+`--no-refine-tracks` turns it off.
+
+**Before the joins, in each section:**
+
+- a piece traced twice (the same points) keeps one copy;
+- a piece shorter than 100 Å is dropped;
+- a piece lying along a longer piece of the same section is dropped (the
+  shorter one is the tracing error);
+- small jerks are smoothed (see below);
+- two pieces that face each other across a small gap (at most 800 Å apart,
+  pointing at each other within 30°, at most 250 Å to the side) become one
+  piece. Only ends deep inside the section take part, more than 1000 Å from
+  both faces: an end near a face may still be needed for a join across the
+  cut.
+
+```
+   a break inside a section                   joined
+   ━━━━━━━━━●       ●━━━━━━━━━      →     ━━━━━━━━━●───────●━━━━━━━━━
+             gap ≤ 800 Å                            straight step
+```
+
+**After the joins, on the stitched lines:**
+
+- breaks still open, now also near a face, are joined by the same rule;
+- a line that ends at the top of section k and one that starts at the bottom
+  of section k+2, with nothing of either in section k+1, are joined across the
+  missing section when they line up (at most 5000 Å apart, within 40°, at most
+  600 Å to the side), when both cuts around section k+1 were trusted, and when
+  nothing traced in section k+1 comes within 300 Å of the gap (then the
+  section is not missing; the joins at its cuts were);
+- lines shorter than 250 Å are dropped;
+- a line lying along a longer line is dropped;
+- jerks near each joint are smoothed.
+
+```
+   section k+2      ┃                         ┃
+                    ●                         ●
+   section k+1      (nothing traced)    →     │   straight step
+                    ●                         ●
+   section k        ┃                         ┃
+```
+
+**Smoothing jerks, gently.** Over all the lines of a stack, the tool measures
+how far each point lies from a smoothed copy of its own line. Most points lie
+very close. A jerk is a point that lies much further out than is usual for
+this stack; the limit is set from the stack itself, and is at least 30 Å. Only
+the stretch around a jerk is pulled back towards the smooth line, by at most
+70% and never more than 125 Å. The last 200 Å at each end of a line, where the
+joins start, never move, and no point is added or removed.
+
+**Every change can be checked.** In Amira the stitched graph marks every
+smoothed point (`Smoothed`), the two points of every new join (`RefineJoin`: 1
+inside a section, 2 across a missing section) and the original traced piece of
+every point (`PieceId`). The dropped lines go to a graph of their own,
+`stitched_spatialGraph_removed.am`, each with the reason it was dropped
+(`RemovedReason`). `stitch_record.json` lists every change by the original
+piece and end, and the log counts them. (With IMOD models the dropped lines are
+listed in the record and the log only.)
+
+---
+
 ## How well it works
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.12.0 finds **98%** of the curated joins (1,207,
+43 disputed cases), version 1.13.0 finds **98%** of the curated joins (1,207,
 ten more than version 1.9.0), and more than **99%** of its joins are curated
 ones, leaving out 129 joins to pieces the curator deleted. Wrong-partner joins
 fell from 82 (version 1.5.0) to none. One curated
@@ -533,7 +637,9 @@ and the whole bend is guarded so it can never fold or swirl. Which tips are
 **joined** into one microtubule is decided separately, in the aligned frame: a
 model learned on each cut asks of every candidate pair whether "same fibre" is
 more likely than "unrelated tip nearby", so tips that really end at the cut stay
-unjoined. Every joint gets
+unjoined, and a guard undoes joins that cross a parallel neighbour. Before and
+after the joins, the traced lines are cleaned of copies, fragments, overlaps,
+breaks and jerks, and every change is marked for review. Every joint gets
 a confidence report card, and joints the tool is not sure about are flagged —
 never silently stitched. When no microtubules are present, the same coarse
 step runs and the fine bend relies on image features alone.
@@ -567,6 +673,13 @@ step runs and the fine bend relies on image features alone.
 - **Join decision** — stage 2: a two-way model (same microtubule vs unrelated
   tip nearby), learned on each cut, that decides which tips are joined; a tip
   may stay unpaired.
+- **Crossing guard** — the check after the join decision that swaps back, or
+  refuses, a join whose line makes an X with a parallel neighbour at the cut.
+- **Track clean-up** — the clean-up of the traced lines before and after the
+  joins (`--refine-tracks`, on by default): copies, tiny pieces, overlaps,
+  breaks and jerks.
+- **Tracing break** — one microtubule traced as two pieces inside a section,
+  with a small gap between them.
 - **Interface** — the cut between two neighbouring sections. There are
   (n − 1) interfaces in a stack of n sections.
 - **ρ (rho)** — the typical spacing between microtubules in a section. Used as

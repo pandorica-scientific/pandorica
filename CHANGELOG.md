@@ -10,6 +10,59 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.13.0 (2026-12-13)</b></summary>
+
+📊 Track clean-up and crossing guard (EXP-017): the curated score does not change on either path
+(1,207 of the 1,226 curated joins, 0 wrong partners; F1 0.940 with images, 0.941 without). Of the
+pairs Robert marked as missing in the 1.12.0 output, 7 of 49 are now joined on FemalePN and 8 of 43
+on MaleMeiosis. Of the 23 new joins on these two stacks, 14 match his marks, 6 join an end he
+marked as a real end (listed in EXP-017), 1 meets marks that disagree, and 2 are joins moved from a
+removed copy to the piece it lay on. The crossing guard acts on 2 of the 22 cuts of the four test
+stacks: it refuses the FemalePN crossing Robert reported and corrects two crossed joins on
+Monopoles. Jerk smoothing before the matcher changes no join on three stacks and one of 10,553 on
+Monopoles. The clean-up takes 0.1–3.1 s.
+
+* **🧵 Stitcher:**
+  * *✨ New*: **`--refine-tracks`** (on by default; `--no-refine-tracks` turns it off) cleans the
+    section graphs before the joins: exact copies, pieces under 100 Å and pieces lying on a longer
+    piece (at least 75% of the shorter within 150 Å, median at most 100 Å, within 10°) are removed;
+    small jerks are smoothed, with a threshold set from each stack's own jerks (at least 30 Å, a
+    point moved at most 125 Å); and breaks deep inside a section (more than 1,000 Å from both
+    faces) are joined when the ends are at most 800 Å apart, face each other within 30° and lie at
+    most 250 Å sideways.
+  * *✨ New*: after the joins, the stitched graph is cleaned once more: breaks still open (near a
+    face) are joined by the same rule on free chain ends; a chain ending at section k and one
+    starting at section k + 2 are joined across the missing section when nothing is traced within
+    300 Å of the step in it, both cuts around it were trusted, and the ends are at most 5,000 Å
+    apart, within 40° and at most 600 Å sideways; chains under 250 Å and chains lying on a longer
+    chain are removed; and jerks within 1,000 Å of a joint are smoothed.
+  * *✨ New*: **a crossing guard**, always on, after the last join decision of each cut and before
+    the final warp: a join whose track runs within 12° of a neighbour's, side by side (at most
+    900 Å apart) and swapping sides at the cut, makes an X. The guard swaps the two partners, hands
+    the tip to the free neighbour, or refuses the join; a swap is kept only when the new pair is
+    not an X itself.
+  * *⚠️ Known issues*: the joins inside a section and across a missing section are less sure than
+    the joins at a cut: 6 of 20 judged new joins go against Robert's marks. Each carries
+    `RefineJoin` in the graph. On the curated stack each of the 8 break joins attaches a piece the
+    curator deleted. Without images, gap joins are rarely made: the graph-only frame leaves the
+    ends too far apart.
+* **💾 Output:**
+  * *✨ New*: `stitched_spatialGraph_removed.am` holds every removed piece and chain, placed like
+    the rest, with `RemovedReason` (1 copy, 2 very short, 3 on another piece, 4 short chain, 5 on
+    another chain).
+  * *✨ New*: graph fields `PieceId` (the original traced piece of each point), `Smoothed`,
+    `RefineJoin` (1 a break join, 2 a join across a missing section), and per chain `BreakJoins`
+    and `GapJoins`.
+  * *✨ New*: `stitch_record.json` gains `refine` (the settings, and every change in original
+    piece ids and ends) and, per interface, `guard` (swaps, hand-overs and refusals). A join
+    between sections whose chain is later removed leaves the interface's joins, so `pandorica
+    score` counts only joins that are in the graph.
+  * *🔧 Changed*: the run log lists the clean-up counts and the guard's actions; the final summary
+    names the removed-tracks graph.
+
+</details>
+
+<details>
     <summary><b>1.12.0 (2026-12-11)</b></summary>
 
 1.11.0 was not released: its changes are part of 1.12.0.

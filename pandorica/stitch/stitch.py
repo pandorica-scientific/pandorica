@@ -18,6 +18,7 @@ import json
 from collections.abc import Callable, Sequence
 from os import makedirs
 from os.path import join
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.ndimage import map_coordinates
@@ -30,8 +31,12 @@ from pandorica.stitch.transform.solver import (
     linear_part,
     pose_from_matrix,
 )
-from pandorica.stitch.geometry import pose_to_pixel
+from pandorica.stitch.geometry import id_groups, pose_to_pixel
 from pandorica.stitch.dataset import Dataset
+
+if TYPE_CHECKING:
+    from pandorica.stitch.refine.settings import RefineSettings
+    from pandorica.stitch.refine.start import StartReport
 
 ProgressCb = Callable[[str, float], None] | None
 
@@ -388,6 +393,9 @@ def export_stitched(
     interface_id_pairs: Sequence | None = None,
     interface_accepted: Sequence[bool] | None = None,
     interface_join_fit: Sequence[dict[str, float] | None] | None = None,
+    refine: "RefineSettings | None" = None,
+    refine_start: "StartReport | None" = None,
+    interface_guard: Sequence[dict | None] | None = None,
 ) -> dict[str, str]:
     """
     Write a stitched volume + merged microtubule graph under the solved poses.
@@ -436,10 +444,29 @@ def export_stitched(
         the values the join decision fitted there (``along_ratio``, ``depth_slope``). A
         non-empty dict is written to the record, as floats, whether or not the graph is
         chained.
-    :return: dict of written paths (``volume``, ``graph``, ``record``, ``log`` as
-        available). ``record`` is ``stitch_record.json`` (see :func:`write_stitch_record`).
-        An Amira graph is written in binary (little-endian; float fields as 32-bit floats),
-        as the Amira volume is.
+    :param refine: the track clean-up's settings (``--refine-tracks``), or ``None`` to export
+        the graph as it is (the default; nothing below then changes). Given with a chained
+        graph, the end steps (:func:`~pandorica.stitch.refine.end.refine_merged`) run on the
+        merged chains: joins of tracing breaks inside a section (on the chain ends still
+        free), joins across one missing section, short chains removed, a chain lying on
+        another removed, seam smoothing. The graph gets the fields ``PieceId``,
+        ``Smoothed``, ``RefineJoin`` (per point) and ``BreakJoins``, ``GapJoins`` (per chain);
+        the removed tracks (the pieces removed at the start, placed like the kept rows of
+        their section, and the chains removed here) go to
+        ``stitched_spatialGraph_removed.am`` (Amira output only) with ``RemovedReason`` per
+        track and ``SectionIdx``, ``PieceId`` per point; the record gets ``"refine"`` (see
+        :func:`write_stitch_record`). With a graph that is not chained only the record and
+        the log mention it.
+    :param refine_start: what the start steps changed (:func:`.refine.start.refine_sections`),
+        for the record and the log. Its jerk threshold is used at the seams; without one (no
+        smoothing at the start) the threshold is measured on the chains and whole chains are
+        smoothed.
+    :param interface_guard: optional ``[n-1]`` actions of the crossing guard, one dict (or
+        ``None``) per interface, written to the record where the guard acted.
+    :return: dict of written paths (``volume``, ``graph``, ``removed``, ``record``, ``log``
+        as available). ``record`` is ``stitch_record.json`` (see
+        :func:`write_stitch_record`). An Amira graph is written in binary (little-endian;
+        float fields as 32-bit floats), as the Amira volume is.
     """
     from pandorica.io._raw import BackgroundWriter
     from pandorica.io.amira import AmiraVolumeWriter, write_spatial_graph
@@ -457,6 +484,9 @@ def export_stitched(
     assert (
         interface_join_fit is None or len(interface_join_fit) == n - 1
     ), f"interface_join_fit ({len(interface_join_fit)}) must match interfaces ({n - 1})"
+    assert (
+        interface_guard is None or len(interface_guard) == n - 1
+    ), f"interface_guard ({len(interface_guard)}) must match interfaces ({n - 1})"
     log: list[str] = [
         f"PANDORICA serial-section stitch export  (pandorica v{version})",
         f"folder:     {dataset.folder}",
@@ -700,45 +730,101 @@ def export_stitched(
             [bool(x) for x in interface_accepted],
         )
 
+    def _to_stitched(i: int, c: np.ndarray, z_off, z_range=None) -> np.ndarray:
+        """
+        Place rows ``[n, ≥4]`` of section ``i`` in the stitched frame (columns 1-3, in place).
+
+        :param z_off: the section's cumulative Z offset, in slices.
+        :param z_range: ``(z0, z1)`` over which the warp is blended through Z when the
+            section's volume was not written (Z within the section's volume, Å); ``None``
+            takes the rows' own range. A track removed at the start is blended over the kept
+            rows' range, so it is placed as the kept rows around it.
+        """
+        # Z within the section's volume: the volume's slice 0 sits at its
+        # BoundingBox Z-origin, in the same frame as the microtubule Z.
+        zc = c[:, 3] - z_origin[i]
+        xy = apply_pose(poses[i], c[:, 1:3])  # in-plane pose (physical, Å)
+        if n_iface:
+            wb, wt = _section_warp(i), _upper_warp(i)
+            # Z-varying: +½ bottom warp at low-Z, -½ top warp at high-Z, with the
+            # volume's own weight (slice k of nz -> 1 - k/(nz-1), clipped at the
+            # faces) when the volume was written; else across the MTs' Z-range (clipped
+            # too, which changes nothing for the rows that set the range).
+            nz = z_thickness[i]
+            if on_slices[i]:
+                alpha = 1.0 - np.clip(zc / px / (nz - 1), 0.0, 1.0) if nz > 1 else np.ones_like(zc)
+            else:
+                z0, z1 = (float(zc.min()), float(zc.max())) if z_range is None else z_range
+                alpha = (
+                    np.clip(1.0 - (zc - z0) / (z1 - z0), 0.0, 1.0) if z1 > z0 else np.ones_like(zc)
+                )
+            b = (
+                0.5 * FramedWarp(wb, poses[i - 1], 1.0).displacement(xy)
+                if wb is not None
+                else np.zeros_like(xy)
+            )
+            t = (
+                -0.5 * FramedWarp(wt, poses[i], 1.0).displacement(xy)
+                if wt is not None
+                else np.zeros_like(xy)
+            )
+            xy = xy + alpha[:, None] * b + (1.0 - alpha)[:, None] * t
+        c[:, 1:3] = xy
+        c[:, 1] += float(offset[0]) * px  # canvas offset (px -> Å)
+        c[:, 2] += float(offset[1]) * px
+        c[:, 3] = zc + z_off * px  # cumulative Z stack (Å)
+        return c
+
+    def _removed_in_frame(i: int, s, z_off) -> list:
+        """The pieces of section ``i`` removed at the start, placed like its kept rows."""
+        # The kept rows' Z range; in a section the start steps emptied, the removed pieces'.
+        if len(s.coords):
+            zk = s.coords[:, 3] - z_origin[i]
+        else:
+            zk = np.concatenate([p[:, 2] for _, p, _ in s.refine_removed]) - z_origin[i]
+        z_range = (float(zk.min()), float(zk.max()))
+        out = []
+        for pid, pts, reason in s.refine_removed:
+            c = np.zeros((len(pts), 4), dtype=s.coords.dtype if len(s.coords) else float)
+            c[:, 0] = pid
+            c[:, 1:4] = pts
+            c = _to_stitched(i, c, z_off, z_range)
+            out.append((c[:, 1:4], np.full(len(c), i), np.full(len(c), int(pid)), int(reason)))
+        return out
+
+    # The track clean-up's end steps need a chained graph (see the refine parameter).
+    refining = refine is not None and use_chain
+    refine_log: list[str] = []
+    if refine is not None and not use_chain:
+        refine_log.append(
+            "refine end:   skipped, the graph is not chained (no joins between sections)"
+        )
+    faces: dict[int, tuple[float, float]] = {}  # section -> stitched (z_low, z_high)
+    row_facts: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []  # piece, row, flags
+    # Removed tracks: (points [n, 3] stitched, section [n], original piece [n], reason).
+    removed_tracks: list[tuple[np.ndarray, np.ndarray, np.ndarray, int]] = []
+    end_report = None  # the end steps' EndReport, once they ran
+    end_removed: list = []  # the chains they removed: (points, RowInfo, reason)
+
     merged = []
     section_idx_per_row: list[np.ndarray] = []
     id_off = 0
     z_off_slices = 0
     for i, s in enumerate(dataset.sections):
         if len(s.coords):
-            c = s.coords.copy()
-            # Z within the section's volume: the volume's slice 0 sits at its
-            # BoundingBox Z-origin, in the same frame as the microtubule Z.
-            zc = c[:, 3] - z_origin[i]
-            xy = apply_pose(poses[i], c[:, 1:3])  # in-plane pose (physical, Å)
-            wb, wt = _section_warp(i), _upper_warp(i)
-            if n_iface:
-                # Z-varying: +½ bottom warp at low-Z, -½ top warp at high-Z, with the
-                # volume's own weight (slice k of nz -> 1 - k/(nz-1), clipped at the
-                # faces) when the volume was written; else across the MTs' Z-range.
-                nz = z_thickness[i]
-                if on_slices[i]:
-                    alpha = (
-                        1.0 - np.clip(zc / px / (nz - 1), 0.0, 1.0) if nz > 1 else np.ones_like(zc)
+            c = _to_stitched(i, s.coords.copy(), z_off_slices)
+            if refining:
+                n_rows = len(c)
+                piece = s.coords[:, 0] if s.refine_piece is None else s.refine_piece
+                flags = np.zeros(n_rows) if s.refine_flags is None else s.refine_flags
+                row_facts.append(
+                    (
+                        np.asarray(piece).astype(np.int64),
+                        np.arange(n_rows, dtype=np.int64),
+                        np.asarray(flags).astype(np.int64),
                     )
-                else:
-                    z0, z1 = float(zc.min()), float(zc.max())
-                    alpha = (1.0 - (zc - z0) / (z1 - z0)) if z1 > z0 else np.ones_like(zc)
-                b = (
-                    0.5 * FramedWarp(wb, poses[i - 1], 1.0).displacement(xy)
-                    if wb is not None
-                    else np.zeros_like(xy)
                 )
-                t = (
-                    -0.5 * FramedWarp(wt, poses[i], 1.0).displacement(xy)
-                    if wt is not None
-                    else np.zeros_like(xy)
-                )
-                xy = xy + alpha[:, None] * b + (1.0 - alpha)[:, None] * t
-            c[:, 1:3] = xy
-            c[:, 1] += float(offset[0]) * px  # canvas offset (px -> Å)
-            c[:, 2] += float(offset[1]) * px
-            c[:, 3] = zc + z_off_slices * px  # cumulative Z stack (Å)
+                faces[i] = (float(c[:, 3].min()), float(c[:, 3].max()))
             if use_chain:
                 local_ids = c[:, 0].astype(int)
                 gids = np.fromiter(
@@ -752,6 +838,8 @@ def export_stitched(
                 c[:, 0] += id_off
                 id_off = int(c[:, 0].max()) + 1
             merged.append(c)
+        if refining and s.refine_removed:
+            removed_tracks += _removed_in_frame(i, s, z_off_slices)
         z_off_slices += z_thickness[i]
 
     if merged:
@@ -780,7 +868,23 @@ def export_stitched(
             order = np.argsort(merged_arr[:, 0].astype(np.int64), kind="stable")
             merged_arr = merged_arr[order]
             sec_arr = sec_arr[order]
-            merged_arr = orient_chain_blocks(merged_arr, sec_arr)
+            if refining:
+                from pandorica.stitch.refine.end import RowInfo
+
+                facts = RowInfo(
+                    sec_arr, *(np.concatenate(col)[order] for col in zip(*row_facts, strict=True))
+                )
+                # orient_chain_blocks turns whole rows, so an index column beside the rows
+                # shows where each row went; the row facts follow it.
+                probe = np.column_stack(
+                    [merged_arr[:, :4].astype(float), np.arange(len(merged_arr))]
+                )
+                turned = orient_chain_blocks(probe, sec_arr)[:, -1].astype(np.int64)
+                merged_arr = merged_arr[turned]
+                facts = facts.take(turned)
+                sec_arr = facts.section
+            else:
+                merged_arr = orient_chain_blocks(merged_arr, sec_arr)
             # Drop single-point filaments here (with our tracking arrays in
             # lockstep) so the writer doesn't drop them again and silently
             # misalign our per-point / per-edge labels.
@@ -794,6 +898,22 @@ def export_stitched(
             )
             merged_arr = merged_arr[_keep_mask]
             sec_arr = sec_arr[_keep_mask]
+            if refining:
+                from pandorica.stitch.refine.end import refine_merged
+
+                start_threshold = None if refine_start is None else refine_start.threshold_A
+                merged_arr, facts, end_report, end_removed = refine_merged(
+                    merged_arr[:, :4],
+                    facts.take(_keep_mask),
+                    faces,
+                    [bool(x) for x in interface_accepted],
+                    refine,
+                    threshold_A=start_threshold,
+                    smooth_all=start_threshold is None,
+                    name_end=_end_namer(dataset),
+                )
+                sec_arr = facts.section
+                removed_tracks += [(p, r.section, r.piece, why) for p, r, why in end_removed]
             n_filaments = int(np.unique(merged_arr[:, 0]).size)
 
             # Diagnostic labels — let the user colour chains by their score
@@ -818,6 +938,12 @@ def export_stitched(
                     "MaxJointOverallDeg": labels["edge_max_joint_overall_deg"],
                 },
             }
+            if refining:
+                from pandorica.stitch.refine.end import refine_fields
+
+                point_int, edge_int = refine_fields(merged_arr, facts)
+                write_fields["point_int_fields"].update(point_int)
+                write_fields["edge_int_fields"].update(edge_int)
         if graph_fmt == "imod":
             graph_path = join(output_dir, "stitched_model.mod")
             g_px, g_size = _imod_frame(dataset, merged_arr, px, h, full_z, hc, wc, write_volume)
@@ -832,13 +958,52 @@ def export_stitched(
             f"merged graph: {merged_arr.shape[0]} pts / " f"{n_units} {label} -> {graph_path}"
         )
 
+    record_pairs = interface_id_pairs if use_chain else None
+    refine_record = None
+    if refine is not None:
+        from pandorica.stitch.refine.end import EndReport, removed_graph
+
+        if refining and end_report is None:
+            end_report = EndReport()  # no rows to refine
+        if end_report is not None:
+            # A join between sections whose chain was removed is no longer in the graph: it
+            # leaves the interface's joins and is listed under refine.end.
+            record_pairs, gone = _split_removed_joins(
+                dataset, record_pairs, interface_accepted, end_removed
+            )
+            end_report.removed_joins = [
+                [k, *j] for k, pairs in gone for j in _record_joins(dataset, k, pairs)
+            ]
+        refine_record = _refine_record(refine, refine_start, end_report)
+        log += _refine_log(refine_start, end_report) + refine_log
+        if removed_tracks:
+            n_end = len(end_removed)
+            counts = f"{len(removed_tracks)} (start {len(removed_tracks) - n_end}, end {n_end})"
+            graph = removed_graph(removed_tracks) if graph_fmt != "imod" else None
+            if graph is None:
+                log.append(f"removed tracks: {counts}, listed in the record only")
+            else:
+                removed_path = join(output_dir, "stitched_spatialGraph_removed.am")
+                coords, point_int, edge_int = graph
+                write_spatial_graph(
+                    removed_path,
+                    coords,
+                    binary=True,
+                    point_int_fields=point_int,
+                    edge_int_fields=edge_int,
+                )
+                written["removed"] = removed_path
+                log.append(f"removed tracks: {counts} -> {removed_path}")
+
     written["record"] = write_stitch_record(
         join(output_dir, "stitch_record.json"),
         dataset,
         poses,
-        interface_id_pairs if use_chain else None,
+        record_pairs,
         interface_accepted if use_chain else None,
         interface_join_fit,
+        refine=refine_record,
+        interface_guard=interface_guard,
     )
     log_path = join(output_dir, "stitch_log.txt")
     with open(log_path, "w") as f:
@@ -848,6 +1013,188 @@ def export_stitched(
     return written
 
 
+def _original_end(section, edge: int, end: int) -> tuple[int, int]:
+    """
+    The original Amira edge and end of a piece's end, through the track clean-up's merges.
+
+    :param section: the section the piece belongs to.
+    :param edge: the piece's id in the section's coords.
+    :param end: ``0`` for the piece's first row, ``1`` for its last.
+    :return: ``(edge, end)`` in the input graph; unchanged when the piece was not merged.
+    """
+    origin = section.refine_origin
+    if not origin:
+        return edge, end
+    o_edge, o_end = origin.get((edge, end), (edge, end))
+    return int(o_edge), int(o_end)
+
+
+def _end_namer(dataset: Dataset) -> Callable[[int, int], tuple[int, int]]:
+    """
+    Names a chain end for the track clean-up's report: ``(section, row) -> (edge, end)``.
+
+    ``row`` is the end's index in the section's coords; ``end`` is ``0`` when it is its
+    piece's first row there, else ``1``; both are then mapped to the original Amira edge and
+    end through the start steps' merges (:func:`_original_end`).
+    """
+    cache: dict[int, tuple[np.ndarray, dict[int, int]]] = {}
+
+    def name(sec: int, row: int) -> tuple[int, int]:
+        if sec not in cache:
+            ids = dataset.sections[sec].coords[:, 0].astype(np.int64)
+            cache[sec] = ids, {int(ids[g[0]]): int(g[0]) for g in id_groups(ids)}
+        ids, first = cache[sec]
+        edge = int(ids[row])
+        return _original_end(dataset.sections[sec], edge, 0 if row == first[edge] else 1)
+
+    return name
+
+
+def _cut_tips(dataset: Dataset, k: int) -> tuple[dict[int, int], dict[int, int]]:
+    """
+    ``({edge: end}, {edge: end})``: the end of each piece at section ``k``'s top face and at
+    section ``k + 1``'s bottom face (the tip nearer the face, at any distance from it).
+    """
+    from pandorica.stitch.matching.mt_endpoints import face_endpoints
+
+    top_ends = face_endpoints(dataset.sections[k].coords, "top", np.inf)
+    bot_ends = face_endpoints(dataset.sections[k + 1].coords, "bottom", np.inf)
+    top = dict(zip(top_ends.ids.tolist(), top_ends.end.tolist(), strict=True))
+    bot = dict(zip(bot_ends.ids.tolist(), bot_ends.end.tolist(), strict=True))
+    return top, bot
+
+
+def _record_joins(dataset: Dataset, k: int, pairs) -> list[list[int]]:
+    """
+    The joins of interface ``k`` as the record names them: ``[edge_a, end_a, edge_b, end_b]``.
+
+    The ends are the pieces' tips at the cut's faces, named by their original Amira edge and
+    end (:func:`_original_end`); a pair whose piece has no tip at its face is left out.
+    """
+    top, bot = _cut_tips(dataset, k)
+    return [
+        [
+            *_original_end(dataset.sections[k], int(a), top[int(a)]),
+            *_original_end(dataset.sections[k + 1], int(b), bot[int(b)]),
+        ]
+        for a, b, *_ in pairs
+        if int(a) in top and int(b) in bot
+    ]
+
+
+def _record_guard(dataset: Dataset, k: int, guard: dict) -> dict:
+    """
+    The crossing guard's actions at interface ``k`` as the record names them.
+
+    Each action lists piece ids, the reference pieces (section ``k``) at the even places and
+    the moving pieces (section ``k + 1``) at the odd places (see
+    :func:`~pandorica.stitch.matching.cross_guard.guard_crossings`). Each id becomes
+    ``[original edge, original end]``, its tip at the cut's face named as the joins are
+    (:func:`_original_end`); ``[id, None]`` for a piece with no tip there.
+    """
+    tips = _cut_tips(dataset, k)
+
+    def named(place: int, pid) -> list:
+        side = place % 2
+        end = tips[side].get(int(pid))
+        if end is None:
+            return [int(pid), None]
+        return list(_original_end(dataset.sections[k + side], int(pid), int(end)))
+
+    return {
+        str(key): [[named(p, pid) for p, pid in enumerate(action)] for action in actions]
+        for key, actions in guard.items()
+    }
+
+
+def _split_removed_joins(dataset: Dataset, pairs, accepted, removed) -> tuple[list | None, list]:
+    """
+    Take the joins of the chains the end steps removed out of the interfaces' pairs.
+
+    :param pairs: the per-interface ``(edge_a, edge_b, ...)`` pairs (section ids after the
+        start steps), or ``None``.
+    :param accepted: the per-interface chained flags; only chained interfaces lose joins.
+    :param removed: the removed chains, ``(points, RowInfo, reason)``.
+    :return: ``(kept, gone)``: the pairs left per interface (``pairs`` itself when nothing
+        is taken out), and ``[(k, [pair, ...]), ...]`` for the joins taken out.
+    """
+    if pairs is None or not removed:
+        return pairs, []
+    gone_pieces = {
+        (sec, int(dataset.sections[sec].coords[row, 0]))
+        for _, rows, _ in removed
+        for sec, row in zip(rows.section.tolist(), rows.row.tolist(), strict=True)
+    }
+    kept, gone = [], []
+    for k, ps in enumerate(pairs):
+        lost = [
+            bool(accepted[k])
+            and ((k, int(p[0])) in gone_pieces or (k + 1, int(p[1])) in gone_pieces)
+            for p in ps
+        ]
+        if any(lost):
+            kept.append([p for p, x in zip(ps, lost, strict=True) if not x])
+            gone.append((k, [p for p, x in zip(ps, lost, strict=True) if x]))
+        else:
+            kept.append(ps)
+    return kept, gone
+
+
+def _refine_record(s: "RefineSettings", start: "StartReport | None", end) -> dict:
+    """
+    The record's ``"refine"`` entry: the settings, the jerk threshold used (the start's, else
+    the one the end steps measured), and the start and end reports (``None`` when a step did
+    not run).
+    """
+    threshold = start.threshold_A if start is not None else None
+    if threshold is None and end is not None:
+        threshold = end.threshold_A
+    return {
+        "settings": s.to_dict(),
+        "threshold_A": None if threshold is None else float(threshold),
+        "start": None if start is None else start.to_dict(),
+        "end": None if end is None else end.to_dict(),
+    }
+
+
+def _refine_log(start: "StartReport | None", end) -> list[str]:
+    """The log lines with the counts of the track clean-up's start and end steps."""
+    lines = []
+    if start is not None:
+        t = "" if start.threshold_A is None else f", jerk threshold {start.threshold_A:.1f} Å"
+        lines.append(
+            f"refine start: copies {len(start.copies)}, very short {len(start.short)}, "
+            f"overlaps {len(start.overlaps)}, break joins {len(start.break_joins)}, "
+            f"smoothed points {start.smoothed_points}{t}"
+        )
+    if end is not None:
+        where = "whole chains" if end.whole_chains else "seams"
+        t = "" if end.threshold_A is None else f", jerk threshold {end.threshold_A:.1f} Å"
+        lines.append(
+            f"refine end:   break joins {len(end.break_joins)}, gap joins {len(end.gap_joins)}, "
+            f"short chains {len(end.short)}, overlaps {len(end.overlaps)}, "
+            f"smoothed points {end.smoothed_points} ({where}{t})"
+        )
+        if end.removed_joins or end.removed_with_chain:
+            lines.append(
+                f"              joins in removed chains: {len(end.removed_joins)} between "
+                f"sections, {len(end.removed_with_chain)} made at the end (listed under "
+                "refine.end in the record)"
+            )
+    return lines
+
+
+def _plain(value):
+    """``value`` with numpy numbers and arrays, and tuples, turned into JSON values."""
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, list | tuple | np.ndarray):
+        return [_plain(v) for v in value]
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
 def write_stitch_record(
     path: str,
     dataset: Dataset,
@@ -855,6 +1202,8 @@ def write_stitch_record(
     interface_id_pairs: Sequence | None = None,
     interface_accepted: Sequence[bool] | None = None,
     interface_join_fit: Sequence[dict[str, float] | None] | None = None,
+    refine: dict | None = None,
+    interface_guard: Sequence[dict | None] | None = None,
 ) -> str:
     """
     Write ``stitch_record.json``: what the export did, in input terms, for scoring.
@@ -867,7 +1216,9 @@ def write_stitch_record(
     A join links section ``k``'s edge ``edge_a`` (top face) to section ``k + 1``'s
     ``edge_b`` (bottom face); the edge is the Amira edge index in that section's spatial
     graph, and ``end`` is ``0`` for the edge's first point, ``1`` for its last. Only
-    chained interfaces carry joins: those are the joins in the merged graph.
+    chained interfaces carry joins: those are the joins in the merged graph. When the track
+    clean-up merged pieces of a section (``Section.refine_origin``), a merged piece's end is
+    named by the original edge and end it came from, so the record keeps naming the input.
 
     An interface whose entry in ``interface_join_fit`` is a non-empty dict also carries
     ``"join_fit"``: the values the join decision fitted there in its last round
@@ -877,29 +1228,30 @@ def write_stitch_record(
     correction that was applied, after the warp between the decision rounds took up its
     share; it is not a property of the specimen and is not comparable between stacks.
 
+    An interface where the crossing guard acted (its entry in ``interface_guard`` holds a
+    non-empty list) carries ``"guard"``: the guard's ``swapped``, ``reassigned`` and
+    ``refused`` joins, each tip named ``[edge, end]`` as the joins are (see
+    :func:`_record_guard`).
+
+    ``refine`` (the track clean-up's ``{"settings", "threshold_A", "start", "end"}``, see
+    :func:`export_stitched`) is written as the top-level ``"refine"`` when given. The joins
+    of chains the end steps removed are not in ``interface_id_pairs`` then; they are listed
+    under ``refine.end.removed_joins``. ``pandorica score`` reads neither key.
+
     :return: ``path``.
     """
-    from pandorica.stitch.matching.mt_endpoints import face_endpoints
-
     n = len(dataset.sections)
     interfaces = []
     for k in range(n - 1):
         chained = bool(interface_accepted[k]) if interface_accepted is not None else False
-        joins = []
-        if chained:
-            top_ends = face_endpoints(dataset.sections[k].coords, "top", np.inf)
-            bot_ends = face_endpoints(dataset.sections[k + 1].coords, "bottom", np.inf)
-            top = dict(zip(top_ends.ids.tolist(), top_ends.end.tolist(), strict=True))
-            bot = dict(zip(bot_ends.ids.tolist(), bot_ends.end.tolist(), strict=True))
-            joins = [
-                [int(a), top[int(a)], int(b), bot[int(b)]]
-                for a, b, *_ in interface_id_pairs[k]
-                if int(a) in top and int(b) in bot
-            ]
+        joins = _record_joins(dataset, k, interface_id_pairs[k]) if chained else []
         entry = {"label": dataset.interface_label(k), "chained": chained, "joins": joins}
         fit = interface_join_fit[k] if interface_join_fit is not None else None
         if fit:
             entry["join_fit"] = {key: float(v) for key, v in fit.items()}
+        guard = interface_guard[k] if interface_guard is not None else None
+        if guard and any(len(v) for v in guard.values()):
+            entry["guard"] = _record_guard(dataset, k, guard)
         interfaces.append(entry)
     record = {
         "pandorica_version": version,
@@ -908,6 +1260,8 @@ def write_stitch_record(
         "load_options": dict(dataset.load_options),
         "interfaces": interfaces,
     }
+    if refine is not None:
+        record["refine"] = _plain(refine)
     with open(path, "w") as f:
         json.dump(record, f, indent=1)
     return path

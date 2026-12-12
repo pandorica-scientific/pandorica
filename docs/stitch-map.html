@@ -258,7 +258,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
     <ul class="chips" aria-label="Design rules">
       <li>search gates in ρ (end spacing); microtubule geometry in Å</li><li>ends may stay unjoined</li><li>warps checked: det J ≥ 0.05, |curl| ≤ 0.3</li><li>no landmarks by hand</li><li>CPU, CUDA or Apple MPS</li><li>Amira files in, Amira files out</li>
     </ul>
-    <p class="small muted">Snapshot of 2026-12-11: the stitcher as it is in pandorica 1.12.0. Settings come from <code>run_stitch</code> (<code>pandorica/stitch/cli.py</code>) and the functions it calls; results come from <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a>, the code's own notes, the stitcher review of 2026-09-23 and 24, and the comparisons with a curated ground truth (<a href="../docs/experiments/EXP-003-join-decision-vs-curated-amira.md">EXP-003</a>, <a href="../docs/experiments/EXP-009-depth-slope-term.md">EXP-009</a>, <a href="../docs/experiments/EXP-010-one-warp-refitted-from-the-joins.md">EXP-010</a>). Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>; reference: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>.</p>
+    <p class="small muted">Snapshot of 2026-12-13: the stitcher as it is in pandorica 1.13.0. Settings come from <code>run_stitch</code> (<code>pandorica/stitch/cli.py</code>) and the functions it calls; results come from <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a>, the code's own notes, the stitcher review of 2026-09-23 and 24, and the comparisons with a curated ground truth (<a href="../docs/experiments/EXP-003-join-decision-vs-curated-amira.md">EXP-003</a>, <a href="../docs/experiments/EXP-009-depth-slope-term.md">EXP-009</a>, <a href="../docs/experiments/EXP-010-one-warp-refitted-from-the-joins.md">EXP-010</a>). Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>; reference: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>.</p>
     <nav class="toc panel" aria-label="Contents">
       <ol>
         <li><a href="#pipeline">The pipeline</a></li>
@@ -282,7 +282,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
     <div class="panel bleed">
       <figure>
         <div class="diagram">
-<svg viewBox="0 18 1440 522" role="img" aria-label="The stitcher's default path in two lanes. Image lane: section volumes, boundary faces, then the image coarse pose, which sets rotation, shift and x/y stretch for every section; the poses go on to the image fill and the export. Microtubule lane: graphs, boundary ends, the same pose applied to the ends, matching, the guarded warp and the QC certificate. After the first pass, an MT rescue and scale gate correct poses where the microtubules do not match. The MT warp feeds the image fill. The export applies poses and warps to the volume and the graph and writes the stitched volume, the run log and the merged graph, in the input's file formats.">
+<svg viewBox="0 18 1440 522" role="img" aria-label="The stitcher's default path in two lanes. Image lane: section volumes, boundary faces, then the image coarse pose, which sets rotation, shift and x/y stretch for every section; the poses go on to the image fill and the export. Microtubule lane: graphs, a track clean-up of each section graph, boundary ends, the same pose applied to the ends, matching with the join decision and a crossing guard, the guarded warp and the QC certificate. After the first pass, an MT rescue and scale gate correct poses where the microtubules do not match. The MT warp feeds the image fill. The export applies poses and warps to the volume and the graph, cleans the merged graph once more, and writes the stitched volume, the run log, the merged graph and the removed tracks, in the input's file formats.">
   <defs>
     <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path class="mk-ink" d="M0,0 L10,5 L0,10 z"/></marker>
     <marker id="ah-co" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto"><path class="mk-co" d="M0,0 L10,5 L0,10 z"/></marker>
@@ -346,13 +346,17 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <text class="d-note" x="456" y="304">same pose</text>
 
   <!-- Microtubule lane -->
-  <rect class="b-io" x="24" y="292" width="130" height="110" rx="6"/>
-  <text class="d-title" x="89" y="316" text-anchor="middle">Microtubule</text>
-  <text class="d-title" x="89" y="332" text-anchor="middle">graphs</text>
-  <text class="d-sub" x="89" y="356" text-anchor="middle">.am or .mod</text>
-  <text class="d-sub" x="89" y="372" text-anchor="middle">rows id, x, y, z</text>
-  <text class="d-sub" x="89" y="388" text-anchor="middle">in Å</text>
-  <line class="a" x1="154" y1="347" x2="196" y2="347" marker-end="url(#ah)"/>
+  <rect class="b-io" x="24" y="292" width="130" height="64" rx="6"/>
+  <text class="d-title" x="89" y="312" text-anchor="middle">Microtubule</text>
+  <text class="d-title" x="89" y="328" text-anchor="middle">graphs</text>
+  <text class="d-sub" x="89" y="346" text-anchor="middle">.am or .mod, in Å</text>
+  <line class="a" x1="89" y1="356" x2="89" y2="374" marker-end="url(#ah)"/>
+
+  <rect class="b-co" x="24" y="374" width="130" height="56" rx="6"/>
+  <text class="d-title-s" x="89" y="391" text-anchor="middle">Track clean-up</text>
+  <text class="d-sub" x="89" y="406" text-anchor="middle">copies, overlaps,</text>
+  <text class="d-sub" x="89" y="421" text-anchor="middle">jerks, breaks</text>
+  <path class="a" d="M154,402 H175 V347 H196" marker-end="url(#ah)"/>
 
   <rect class="b-io" x="196" y="292" width="140" height="110" rx="6"/>
   <text class="d-title" x="266" y="318" text-anchor="middle">Boundary ends</text>
@@ -366,13 +370,14 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <text class="d-title-s" x="448" y="351" text-anchor="middle">apply pose</text>
   <line class="a" x1="488" y1="347" x2="560" y2="347" marker-end="url(#ah)"/>
 
-  <a class="blk" href="#inside-match" aria-label="Search, then decide the joins: see inside">
+  <a class="blk" href="#inside-match" aria-label="Search, then decide the joins, then the crossing guard: see inside">
   <rect class="b-co" x="560" y="292" width="140" height="110" rx="6"/>
-  <text class="d-title" x="630" y="318" text-anchor="middle">Search, decide</text>
-  <text class="d-sub" x="630" y="342" text-anchor="middle">1 · search: Hungarian,</text>
-  <text class="d-sub" x="630" y="358" text-anchor="middle">bootstrap ≤ 6 passes</text>
-  <text class="d-sub" x="630" y="374" text-anchor="middle">2 · decide: same MT</text>
-  <text class="d-sub" x="630" y="390" text-anchor="middle">or unrelated end?</text>
+  <text class="d-title" x="630" y="314" text-anchor="middle">Search, decide</text>
+  <text class="d-sub" x="630" y="334" text-anchor="middle">1 · search: Hungarian,</text>
+  <text class="d-sub" x="630" y="348" text-anchor="middle">bootstrap ≤ 6 passes</text>
+  <text class="d-sub" x="630" y="362" text-anchor="middle">2 · decide: same MT</text>
+  <text class="d-sub" x="630" y="376" text-anchor="middle">or unrelated end?</text>
+  <text class="d-sub" x="630" y="390" text-anchor="middle">3 · crossing guard</text>
   </a>
   <line class="a" x1="700" y1="347" x2="742" y2="347" marker-end="url(#ah)"/>
 
@@ -431,8 +436,8 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <text class="d-num" x="1178" y="328" text-anchor="middle">graph</text>
   <text class="d-sub" x="1178" y="346" text-anchor="middle">same pose and warp;</text>
   <text class="d-sub" x="1178" y="362" text-anchor="middle">MTs chained across</text>
-  <text class="d-sub" x="1178" y="378" text-anchor="middle">chainable joints,</text>
-  <text class="d-sub" x="1178" y="394" text-anchor="middle">kept as decided</text>
+  <text class="d-sub" x="1178" y="378" text-anchor="middle">chainable joints;</text>
+  <text class="d-sub" x="1178" y="394" text-anchor="middle">then track clean-up</text>
   </a>
 
   <!-- Outputs -->
@@ -448,19 +453,24 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <rect class="b-io" x="1282" y="290" width="148" height="44" rx="6"/>
   <text class="d-title-s" x="1356" y="308" text-anchor="middle">Merged graph</text>
   <text class="op-s" x="1356" y="325" text-anchor="middle">.am or .mod, as input</text>
+  <line class="a" x1="1250" y1="380" x2="1282" y2="380" marker-end="url(#ah)"/>
+  <rect class="b-io" x="1282" y="358" width="148" height="44" rx="6"/>
+  <text class="d-title-s" x="1356" y="376" text-anchor="middle">Removed tracks</text>
+  <text class="op-s" x="1356" y="393" text-anchor="middle">…_removed.am, Amira only</text>
 
   <!-- Run order -->
   <g class="badge"><circle cx="24" cy="100" r="9"/><text x="24" y="103.5" text-anchor="middle">1</text></g>
   <g class="badge"><circle cx="24" cy="292" r="9"/><text x="24" y="295.5" text-anchor="middle">1</text></g>
-  <g class="badge"><circle cx="196" cy="100" r="9"/><text x="196" y="103.5" text-anchor="middle">2</text></g>
-  <g class="badge"><circle cx="196" cy="292" r="9"/><text x="196" y="295.5" text-anchor="middle">2</text></g>
-  <g class="badge"><circle cx="378" cy="100" r="9"/><text x="378" y="103.5" text-anchor="middle">3</text></g>
-  <g class="badge"><circle cx="560" cy="292" r="9"/><text x="560" y="295.5" text-anchor="middle">4</text></g>
-  <g class="badge"><circle cx="742" cy="292" r="9"/><text x="742" y="295.5" text-anchor="middle">5</text></g>
-  <g class="badge"><circle cx="924" cy="292" r="9"/><text x="924" y="295.5" text-anchor="middle">6</text></g>
-  <g class="badge"><circle cx="560" cy="456" r="9"/><text x="560" y="459.5" text-anchor="middle">7</text></g>
-  <g class="badge"><circle cx="924" cy="100" r="9"/><text x="924" y="103.5" text-anchor="middle">8</text></g>
-  <g class="badge"><circle cx="1106" cy="100" r="9"/><text x="1106" y="103.5" text-anchor="middle">9</text></g>
+  <g class="badge"><circle cx="24" cy="374" r="9"/><text x="24" y="377.5" text-anchor="middle">2</text></g>
+  <g class="badge"><circle cx="196" cy="100" r="9"/><text x="196" y="103.5" text-anchor="middle">3</text></g>
+  <g class="badge"><circle cx="196" cy="292" r="9"/><text x="196" y="295.5" text-anchor="middle">3</text></g>
+  <g class="badge"><circle cx="378" cy="100" r="9"/><text x="378" y="103.5" text-anchor="middle">4</text></g>
+  <g class="badge"><circle cx="560" cy="292" r="9"/><text x="560" y="295.5" text-anchor="middle">5</text></g>
+  <g class="badge"><circle cx="742" cy="292" r="9"/><text x="742" y="295.5" text-anchor="middle">6</text></g>
+  <g class="badge"><circle cx="924" cy="292" r="9"/><text x="924" y="295.5" text-anchor="middle">7</text></g>
+  <g class="badge"><circle cx="560" cy="456" r="9"/><text x="560" y="459.5" text-anchor="middle">8</text></g>
+  <g class="badge"><circle cx="924" cy="100" r="9"/><text x="924" y="103.5" text-anchor="middle">9</text></g>
+  <g class="badge"><circle cx="1106" cy="100" r="9"/><text x="1106" y="103.5" text-anchor="middle">10</text></g>
 </svg>
         </div>
         <ul class="legend" aria-label="Legend">
@@ -471,7 +481,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
           <li><span class="sw io"></span>Fixed operation, nothing estimated</li>
           <li><svg viewBox="0 0 16 16" aria-hidden="true"><g class="badge"><circle cx="8" cy="8" r="7"/><text x="8" y="11.5" text-anchor="middle">1</text></g></svg>Order in which the steps run</li>
         </ul>
-        <figcaption>How one stack moves through the stitcher by default. The image lane sets each section's whole pose; the same pose moves the microtubule ends, which then only shape a fine warp on top of it and decide which ends join. After the first pass over all interfaces, the green box at the bottom revisits two kinds of interface: those whose microtubules match under 30% get a rotation from the microtubules instead, and those whose image stretch the microtubules reject lose it; only these are matched and warped again. The image fill then aligns the regions without microtubules, and the export applies poses and warps to both the volume and the graph. Click a coloured block, or the export, to see inside it.</figcaption>
+        <figcaption>How one stack moves through the stitcher by default. Before anything else, each section graph is cleaned (on by default, <code>--no-refine-tracks</code> turns it off): exact copies, very short pieces and pieces lying on another are removed, small jerks smoothed, and breaks deep inside a section joined. The image lane sets each section's whole pose; the same pose moves the microtubule ends, which then only shape a fine warp on top of it and decide which ends join; a crossing guard then swaps back or refuses joins that make an X with a parallel neighbour, before the final warp is fitted. After the first pass over all interfaces, the green box at the bottom revisits two kinds of interface: those whose microtubules match under 30% get a rotation from the microtubules instead, and those whose image stretch the microtubules reject lose it; only these are matched and warped again. The image fill then aligns the regions without microtubules, and the export applies poses and warps to both the volume and the graph, then cleans the merged graph once more (breaks near a face, joins across one missing section, short chains, chains lying on another, seams) and writes the removed tracks to their own graph. Click a coloured block, or the export, to see inside it.</figcaption>
       </figure>
     </div>
 
@@ -479,14 +489,15 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
       <h3>How data moves through it</h3>
       <ol class="steps">
         <li><b>Load.</b> The folder holds one image per section (Amira <code>.am</code>, MRC <code>.mrc</code>/<code>.rec</code> or a TIFF stack) and one graph (Amira <code>&lt;name&gt;_spatialGraph.am</code> or IMOD <code>&lt;name&gt;.mod</code>), paired by name; one volume format and one data type per stack. The pixel size comes from the file header or <code>--pixel-size</code>, and each graph is checked against its volume (points inside in x and y, at most a quarter of the thickness beyond a Z face; an IMOD model's pixel size, rotation, offset and flip). The graphs load at once; each volume is read when a step needs it and dropped after. When every section has both, the path drawn above runs; <a href="#modes">section 4</a> covers the other cases.</li>
+        <li><b>Clean the tracks.</b> With <code>--refine-tracks</code> (the default) and a graph for every section, each section graph loses exact copies (same points to 0.1 Å), pieces under 100 Å and pieces lying on a longer piece of the section; jerks above one threshold per stack (median + 5 robust standard deviations of every point's distance from its smoothed track, at least 30 Å) are pulled back by at most 125 Å; and two piece ends at most 800 Å apart, facing within 30° and at most 250 Å sideways, both more than 1,000 Å from the section's faces, are joined into one piece. Every row keeps its original Amira edge, so the record keeps naming the input (<code>refine_sections</code> in <code>refine/start.py</code>).</li>
         <li><b>Read the faces.</b> For the image: the maximum over the 10 outermost slices of each face, read at half resolution in all three axes (5 slices). For the microtubules: each microtubule's tip at the face, the end of its traced path nearer the face, kept when it lies within 100 nm of the face; its direction is the chord over 15–115 nm of path behind the tip. ρ is the median nearest-neighbour distance between the ends on section k's top face; the microtubule thresholds are multiples of it.</li>
         <li><b>Image coarse pose.</b> For each interface, the rotation that most image cells agree on, the shift, and, when it exceeds 2%, an x/y stretch. The relative poses compose into one absolute pose per section, with section 0 fixed. Interfaces the image cannot settle are marked for review in the log.</li>
-        <li><b>Search, then decide.</b> The same relative pose moves section k+1's bottom ends onto section k's top ends. Stage 1 searches the warp: the matcher pairs as many ends as its gates allow, and a bootstrap of warp and re-match recovers pairs that one pass misses. Stage 2 decides the joins in the frame stage 1 found: a model fitted on this interface asks of each candidate pair whether it is more likely one microtubule or an unrelated end nearby, and keeps one partner per end only when it is; then it warps on those joins and decides once more.</li>
+        <li><b>Search, then decide.</b> The same relative pose moves section k+1's bottom ends onto section k's top ends. Stage 1 searches the warp: the matcher pairs as many ends as its gates allow, and a bootstrap of warp and re-match recovers pairs that one pass misses. Stage 2 decides the joins in the frame stage 1 found: a model fitted on this interface asks of each candidate pair whether it is more likely one microtubule or an unrelated end nearby, and keeps one partner per end only when it is; then it warps on those joins and decides once more. After the last decision the crossing guard tests each join's track (the two tips' paths, 3,000 Å each, and the step between them) against every track it passes within 150 Å of: two tracks within 12°, side by side (at most 900 Å apart) that swap sides at the cut make an X, and the guard swaps the partners, hands the join to the free tip it crosses, or refuses it (<code>guard_crossings</code> in <code>matching/cross_guard.py</code>, always on).</li>
         <li><b>Guarded warp.</b> A thin-plate spline through the joins bends section k+1's face onto section k's. It is kept only if it neither folds nor swirls; otherwise it is smoothed more, and in the end rejected.</li>
         <li><b>QC certificate.</b> Each interface is accepted or flagged with its reasons, and marked chainable when its decided joins alone are good enough to link the microtubules.</li>
         <li><b>Rescue and scale gate.</b> Where the first-pass match is under 30%, the microtubules re-estimate the rotation (adopted only if their match reaches 30% and beats the image's). Where the image committed a stretch, it is dropped if rotation alone matches the microtubules at least 10 points better. Only these interfaces are matched and warped again.</li>
         <li><b>Image fill.</b> Where there are no microtubules, often in the corners, image patches give a second guarded warp per interface, held at zero on the microtubule ends.</li>
-        <li><b>Export.</b> Every section is resampled into one canvas with its pose. Each interface's warp (the MT warp plus the fill warp) is split in half between its two faces and blended linearly through Z. The graph gets the same pose and warp; microtubules are joined across chainable interfaces into single filaments and split where the two sides' overall directions differ by more than 45°.</li>
+        <li><b>Export.</b> Every section is resampled into one canvas with its pose. Each interface's warp (the MT warp plus the fill warp) is split in half between its two faces and blended linearly through Z. The graph gets the same pose and warp; microtubules are joined across chainable interfaces into single filaments and split where the two sides' overall directions differ by more than 45°. With <code>--refine-tracks</code> the merged graph is then cleaned once more (<code>refine_merged</code> in <code>refine/end.py</code>): breaks left near a face are joined, chains ending at section k and starting at section k + 2 with nothing in between are joined across the missing section (at most 5,000 Å, 40°, 600 Å sideways), chains under 250 Å and chains lying on a longer chain are removed, and jerks within 1,000 Å of a joint are smoothed. The removed tracks go to <code>stitched_spatialGraph_removed.am</code>, every change to <code>stitch_record.json</code> (<code>refine</code>).</li>
       </ol>
     </div>
 
@@ -498,7 +509,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
           <tr><td>Section volume</td><td>Image intensities in the file's data type, with the pixel size from the file header or <code>--pixel-size</code>.</td><td class="v">(Z, Y, X)</td></tr>
           <tr><td>Section graph</td><td>One row per traced point: microtubule id, x, y, z in Å (an IMOD model's pixel coordinates are converted).</td><td class="v">(N, 4)</td></tr>
           <tr><td>Boundary face</td><td>Maximum over the outer slices of one face: half resolution for the coarse pose; for the fill, the step that brings a face pixel closest to 92.8 Å (a quarter on the four test stacks).</td><td class="v">(Y/2, X/2), (Y/4, X/4)</td></tr>
-          <tr><td>Boundary end</td><td>Per microtubule end in the face band: id, position (x, y, z) and a unit direction.</td><td class="v">one per MT</td></tr>
+          <tr><td>Boundary end</td><td>Per microtubule end in the face band: id, position (x, y, z), a unit direction and, for the crossing guard, its path: 3,000 Å from the tip, a point every 100 Å.</td><td class="v">one per MT</td></tr>
           <tr><td>Pose</td><td>A 2 × 2 linear part <i>L</i> and a shift <i>t</i> in Å (<i>x</i>′ = <i>L x</i> + <i>t</i>); angle and scale are kept as a summary. <i>L</i> carries the x/y stretch.</td><td class="v">one per section</td></tr>
           <tr><td>Pairs</td><td>Matched ends of one interface: reference MT id, moving MT id, cost.</td><td class="v">(P, 3)</td></tr>
           <tr><td>Warp</td><td>Thin-plate-spline displacement in section k's frame, fitted in ρ units, with its certificate (lowest det J, highest |curl|).</td><td class="v">one per interface</td></tr>
@@ -880,6 +891,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         <li><b>Confidence for the QC.</b> Match fraction (joins over the smaller end count after deduplication) and shift spread (the length of the standard deviation of the join shifts, in ρ). The rescue reads the match fraction of stage 1's first, un-bootstrapped pass, before any warp could hide a wrong rotation.</li>
         <li><b>One warp at a time (1.12.0).</b> Stage 2 refits its warp on the joins of each decision and decides again, until a decision returns joins that an earlier one returned (2 to 5 decisions on the test stacks, 25 at most). Up to 1.10.0 every pass of both stages moved the already moved ends again, and stage 2 ran exactly twice; with more rounds that way the curated joins fell from 1,207 to 1,198 (EXP-010).</li>
         <li><b>Graph-only path.</b> Without volumes the poses are solved from one search match per start as before. Since 1.12.0 the joins are then found by both stages from the posed ends, and the warp for the export and the QC is refitted on them, as on the default path.</li>
+        <li><b>Crossing guard (1.13.0, always on).</b> Run once on the last decision, in its frame, before the final warp: a join whose track makes an X with a parallel neighbour (another join, or a tip with no partner) is corrected by swapping partners or handing the join to that tip, when the new joins keep the decision's gates (2,500 Å, 60°) and make no X themselves; otherwise it is refused. Least sure joins first, at most 3 passes; match fraction and mean cost are recomputed for the QC. Actions per interface go to the log and to <code>stitch_record.json</code> (<code>guard</code>).</li>
         <li><b>Jog cut, for the graph only.</b> After the warp is fitted, near-vertical joins (in-plane direction under 0.2 on either side) whose displacement differs from the median of their 8 nearest pairs by more than 2 ρ are dropped from the pairs used to chain microtubules. They still shaped the warp.</li>
       </ul>
     </div>
@@ -1091,7 +1103,8 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <li><b>GPU chunk.</b> With CUDA, as many slices as fit in half the free memory, from 1 to 64; Apple MPS reports no free memory, so it uses 4.</li>
         <li><b>Memory.</b> Volumes are read slab by slab (the coarse pose and the image-fill read only the face slices); each warped slice or chunk is written straight into the output file, on a background thread while the next chunk is warped, so the stitched volume is never in memory and is written once (before 1.12.0 it went through temporary files that were then copied). The file is called <code>stitched_volume.am.partial</code> (or <code>.mrc.partial</code>) until it is complete; a run that fails removes it and leaves an earlier output in place.</li>
         <li><b>Formats.</b> Amira volumes give <code>stitched_volume.am</code>, MRC and TIFF volumes <code>stitched_volume.mrc</code>, in the input's data type (the GPU clamps to that type's range, not to 0–255). Amira graphs give <code>stitched_spatialGraph.am</code>, binary, with the labels below; IMOD models give <code>stitched_model.mod</code>, which IMOD's programs place on the stitched MRC.</li>
-        <li><b>The graph.</b> Each section's points get its pose, the same Z-blended warp and a Z offset that stacks the sections by their slice counts. Microtubules paired across chainable interfaces are joined into one filament id (union–find); each joined filament is oriented so it reads continuously, and every decided join is kept (no joint is cut at export); single-point filaments are dropped. The graph carries labels for checking chains in a viewer: <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code>, <code>NJoints</code> and others.</li>
+        <li><b>The graph.</b> Each section's points get its pose, the same Z-blended warp and a Z offset that stacks the sections by their slice counts. Microtubules paired across chainable interfaces are joined into one filament id (union–find); each joined filament is oriented so it reads continuously, and every decided join is kept (no joint is cut at export, except that the clean-up may remove a whole chain); single-point filaments are dropped. The graph carries labels for checking chains in a viewer: <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code>, <code>NJoints</code> and others.</li>
+        <li><b>Track clean-up of the merged graph (1.13.0, <code>--refine-tracks</code>).</b> After chaining, before writing: breaks near a face joined, joins across one missing section, chains under 250 Å removed, chains lying on a longer chain removed, seams smoothed. New labels: <code>PieceId</code>, <code>Smoothed</code>, <code>RefineJoin</code> (1 a break join, 2 a join across a missing section) per point, <code>BreakJoins</code>, <code>GapJoins</code> per chain. Removed tracks go to <code>stitched_spatialGraph_removed.am</code> with <code>RemovedReason</code> (1 copy, 2 very short, 3 overlap in a section, 4 short chain, 5 overlapping chain); a join between sections whose chain was removed leaves the interface's joins in the record.</li>
       </ul>
     </div>
   </section>
@@ -1117,7 +1130,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
           <li>Ambiguous interfaces are resolved towards the trend of the confident ones when one branch lies within 30° of it and the other does not; otherwise they stay flagged.</li>
           <li>The matcher starts from that rotation twice, in place and with the two faces' centres of ends aligned, and keeps the start that matches more ends (identity is the last fallback). Section frames can be offset by more than the matcher's 2,500 Å reach: 1.5–4.9 µm on Monopoles, where the in-place start left 6 of 10 interfaces unconnected.</li>
           <li>Rigid fit per interface, then a global least-squares solve with section 0 fixed and each interface weighted by its match fraction squared. Scale is off by default (<code>--allow-scale</code>, prior 1.0).</li>
-          <li>Search loop, join decision, guarded warp and QC as above, from the ends after the rigid fit; no fill. Writes the graph and the log only.</li>
+          <li>Search loop, join decision, crossing guard, guarded warp and QC as above, from the ends after the rigid fit; the track clean-up runs as on the default path; no fill. Writes the graph and the log only.</li>
         </ul>
       </div>
       <div class="panel">
@@ -1126,7 +1139,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <ul class="facts">
           <li>The image coarse pose as above, then the image fill over the whole face as the only fine warp.</li>
           <li>The run starts with a warning: on a round or symmetric section the image alone may give a wrong rotation, so check it by eye.</li>
-          <li>Writes the stitched volume and the log, plus a merged graph, without chaining, if some sections have graphs.</li>
+          <li>Writes the stitched volume and the log, plus a merged graph, without chaining, if some sections have graphs. No track clean-up: it needs a graph for every section.</li>
         </ul>
       </div>
     </div>
@@ -1216,7 +1229,7 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
     <div class="head">
       <span class="eyebrow">6 · Reference</span>
       <h2 id="set-title">Default settings</h2>
-      <p class="muted">The values a plain <code>pandorica stitch</code> run uses. The first group are flags of <code>run_stitch</code>; the rest are function defaults and module constants (file in brackets, relative to <code>pandorica/stitch/</code>). Lengths in ρ unless marked; the join decision's lengths are in Å.</p>
+      <p class="muted">The values a plain <code>pandorica stitch</code> run uses. The first group are flags of <code>run_stitch</code>; the rest are function defaults and module constants (file in brackets, relative to <code>pandorica/stitch/</code>). Lengths in ρ unless marked; the lengths of the join decision, the track clean-up and the crossing guard are in Å.</p>
     </div>
     <div class="panel tablewrap">
       <table>
@@ -1229,6 +1242,7 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
           <tr><td><code>warp_tangent_weight</code></td><td class="v">0.4</td><td>Pull of the tangent points; 0 turns them off (library default 0.0).</td></tr>
           <tr><td><code>cut_vertical_jog_rho</code></td><td class="v">2.0</td><td>Jog cut for near-vertical pairs; 0 turns it off.</td></tr>
           <tr><td><code>cpd_coarse</code></td><td class="v">True</td><td>Coherent Point Drift rotation search (rescue; graphs-only path).</td></tr>
+          <tr><td><code>refine_tracks</code></td><td class="v">True</td><td>Clean the microtubule tracks before and after the joins (<code>--no-refine-tracks</code> turns it off); runs only when every section has a graph. The crossing guard runs either way.</td></tr>
           <tr><td><code>pixel_size</code></td><td class="v">None</td><td>Pixel size in Å for files without one (TIFF, uncalibrated MRC, IMOD models alone); a file that records a value more than 1% away stops the run.</td></tr>
           <tr><td><code>imod_objects</code></td><td class="v">None</td><td>Objects of each IMOD model to read, from 1 (for example <code>1,3</code>); default every open object.</td></tr>
           <tr><td><code>downscale</code></td><td class="v">1</td><td>Export every n-th voxel in each axis.</td></tr>
@@ -1237,6 +1251,15 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
           <tr><td><code>workers</code></td><td class="v">None</td><td>Threads for the image coarse pose; processes that align and fill the interfaces side by side. None = CPU count minus 2. On macOS the result does not depend on it; with OpenBLAS (Linux, Windows) the last bits can, unless <code>OPENBLAS_NUM_THREADS=1</code>.</td></tr>
           <tr><td><code>allow_scale</code> · <code>lambda_scale</code></td><td class="v">False · 1.0</td><td>Graphs-only path: per-section scale in the global solve, and its pull towards 1.</td></tr>
           <tr><td><code>dev</code></td><td class="v">False</td><td>Print every detail.</td></tr>
+          <tr class="group"><th colspan="3">Track clean-up, before the joins (refine/start.py, refine/smooth.py; constants in refine/settings.py)</th></tr>
+          <tr><td><code>start_min_length_A</code></td><td class="v">100</td><td>Shortest piece kept; exact copies (same points to 0.1 Å) keep the lower id.</td></tr>
+          <tr><td><code>overlap_step_A</code> · <code>overlap_near_A</code> · <code>overlap_fraction</code></td><td class="v">20 · 150 · 0.75</td><td>A piece lies on a longer one when this share of its points, resampled at this step, is within this distance of it.</td></tr>
+          <tr><td><code>overlap_median_A</code> · <code>overlap_angle_deg</code></td><td class="v">100 · 10°</td><td>And the median distance is at most this, and the chords over the shared stretch agree within this angle.</td></tr>
+          <tr><td><code>smooth_sigma_A</code> · <code>smooth_mad_k</code> · <code>smooth_floor_A</code></td><td class="v">200 · 5 · 30</td><td>Smooth line: Gaussian over arc length (cut at 3σ). Jerk threshold per stack: median + k × 1.4826 × median absolute deviation of the deviations, at least the floor.</td></tr>
+          <tr><td><code>smooth_widen_A</code> · <code>smooth_strength</code> · <code>smooth_cap_A</code></td><td class="v">200 · 0.7 · 125</td><td>A jerk's stretch is widened by this each side and pulled this far towards the smooth line, tapering to 0, at most this many Å.</td></tr>
+          <tr><td><code>smooth_end_A</code> · <code>smooth_min_points</code> · <code>smooth_min_length_A</code></td><td class="v">200 · 5 · 500</td><td>Points this close to a track end never move; shorter tracks are not smoothed. <code>SMOOTH_AT_START</code> = True (False smooths whole chains at the end instead).</td></tr>
+          <tr><td><code>break_gap_A</code> · <code>break_facing_deg</code> · <code>break_sideways_A</code></td><td class="v">800 · 30° · 250</td><td>Tracing break joined: gap, facing angle, sideways offset; mutual best by gap + 2 × sideways. At the start only ends more than <code>FACE_ZONE_A</code> (1000 Å) from both faces of the section.</td></tr>
+          <tr><td><code>dir_skip_A</code> · <code>dir_len_A</code></td><td class="v">150 · 1000</td><td>Direction of a track end: chord from 150 to 1150 Å along the path.</td></tr>
           <tr class="group"><th colspan="3">Faces and ends</th></tr>
           <tr><td><code>face_zone_A</code></td><td class="v">1000 Å</td><td>Deepest a tip may lie below the face and still count as a boundary end (<code>matching/mt_endpoints.py</code>).</td></tr>
           <tr><td><code>DIR_SKIP_A</code> · <code>DIR_LEN_A</code></td><td class="v">150 · 1000 Å</td><td>Direction window along the path: skip this much behind the tip, then take the chord over this length.</td></tr>
@@ -1267,6 +1290,13 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
           <tr><td><code>_FACE_BINS_A</code> · <code>_PRIOR_CONTINUE</code></td><td class="v">0, 150, 300, 500, 750+ · 0.8, 0.75, 0.15, 0.05, 0.05</td><td>Depth bins of a tip below the face (lower edges; the last is open-ended) and the starting share of tips in each that continue.</td></tr>
           <tr><td><code>_PRIOR_WEIGHT</code></td><td class="v">20</td><td>Weight of that starting curve against the counts learned on the interface.</td></tr>
           <tr><td><code>_JOIN_MAX_ROUNDS</code></td><td class="v">25</td><td>Most decisions per interface; the loop ends earlier when the joins repeat (<code>pipeline/core.py</code>).</td></tr>
+          <tr class="group"><th colspan="3">Crossing guard, always on (matching/cross_guard.py; constants in refine/settings.py)</th></tr>
+          <tr><td><code>trace_len_A</code> · <code>trace_step_A</code></td><td class="v">3000 · 100</td><td>Path each face tip carries (<code>FaceEnds.trace</code>).</td></tr>
+          <tr><td><code>guard_near_A</code></td><td class="v">150</td><td>A track is tested when a join's step comes this close to it.</td></tr>
+          <tr><td><code>cross_angle_deg</code> · <code>cross_chord_A</code></td><td class="v">12° · 3000</td><td>An X: chords within this angle over this much path either side of the closest points,</td></tr>
+          <tr><td><code>cross_side_A</code> · <code>cross_side_from_A</code> · <code>cross_side_to_A</code></td><td class="v">900 · 1000 · 3000</td><td>side by side (mean distance at most 900 Å over 1000–3000 Å before and after),</td></tr>
+          <tr><td><code>cross_swap_at_A</code> · <code>cross_step_A</code></td><td class="v">600 · 20</td><td>and the sides swap between 600 Å before and after; tracks resampled every 20 Å.</td></tr>
+          <tr><td><code>guard_max_xy_A</code> · <code>guard_max_angle_deg</code> · <code>guard_passes</code></td><td class="v">2500 · 60° · 3</td><td>Gates a swapped or reassigned join must keep; most passes per interface.</td></tr>
           <tr class="group"><th colspan="3">Warp and QC (pipeline/stitcher.py, transform/warp.py)</th></tr>
           <tr><td><code>warp_eps</code></td><td class="v">0.05</td><td>Lowest det J allowed.</td></tr>
           <tr><td><code>warp_grid_n</code> · <code>warp_pad</code></td><td class="v">48 · 0.1</td><td>Check grid and its padding.</td></tr>
@@ -1282,6 +1312,12 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
           <tr><td><code>grid</code> · <code>half</code> · <code>search</code></td><td class="v">16 · 64 · 64</td><td>Cells per side; window half-size and search radius in face pixels at 23.2 Å, scaled with the face pixel elsewhere (25.72 Å: 58 · 58).</td></tr>
           <tr><td><code>min_peakiness</code> · <code>mask_radius_px</code></td><td class="v">4.0 · 24</td><td>Least peak sharpness; growth of the microtubule mask in face pixels (scaled the same way; 25.72 Å: 22).</td></tr>
           <tr><td><code>match_tolerance</code> · <code>disagreement_threshold</code></td><td class="v">2 · 3</td><td>Noise allowance in face pixels (scaled the same way; 25.72 Å: 1.8) and score above which a match disagrees with its neighbours.</td></tr>
+          <tr class="group"><th colspan="3">Track clean-up, after the joins (refine/end.py; constants in refine/settings.py)</th></tr>
+          <tr><td><code>gap_gap_A</code> · <code>gap_facing_deg</code> · <code>gap_sideways_A</code></td><td class="v">5000 · 40° · 600</td><td>Join across one missing section: gap, facing angle, sideways offset; mutual best; both cuts around the missing section chained.</td></tr>
+          <tr><td><code>gap_face_zone_A</code></td><td class="v">1000</td><td>Each end of such a join lies at most this far from its section's face.</td></tr>
+          <tr><td><code>gap_clear_A</code></td><td class="v">300</td><td>No point traced in the skipped section may lie this close to the straight step; otherwise the section is not missing there.</td></tr>
+          <tr><td><code>end_min_length_A</code></td><td class="v">250</td><td>Shortest chain kept.</td></tr>
+          <tr><td><code>seam_smooth_A</code></td><td class="v">1000</td><td>Jerks are smoothed within this arc length of a joint, with the threshold measured at the start.</td></tr>
           <tr class="group"><th colspan="3">Export and graphs-only path</th></tr>
           <tr><td><code>continuity_tol</code></td><td class="v">30.0</td><td>Graphs-only path: trend tolerance for flagged rotations.</td></tr>
         </tbody>
@@ -1291,7 +1327,7 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
 
   <footer>
     <p>Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>. Reference and related work: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>. Change log: <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a>.</p>
-    <p>The diagrams are drawn by hand in this page from the code of pandorica 1.12.0; the sketches and the support plot are illustrations, not computed data.</p>
+    <p>The diagrams are drawn by hand in this page from the code of pandorica 1.13.0; the sketches and the support plot are illustrations, not computed data.</p>
   </footer>
 </div>
 </body>

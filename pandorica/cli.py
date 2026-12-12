@@ -153,7 +153,7 @@ def _summary_panel(console: Console, written: dict) -> None:
     table = Table.grid(padding=(0, 2))
     table.add_column(style="bold")
     table.add_column()
-    for k in ("volume", "graph", "log"):
+    for k in ("volume", "graph", "removed", "log"):
         if k in written:
             table.add_row(k, str(written[k]))
     if "seconds" in written:

@@ -16,6 +16,9 @@ sorting points by Z: a wavy or flat microtubule can have an interior point close
 than either end, and that point is not an end. The direction is the chord over a stretch of
 path just behind the tip, skipping the last few nanometres, which manual tracing often bends.
 
+On request each tip also carries its **trace**, the first stretch of its path from the tip,
+for the crossing guard (:mod:`.cross_guard`).
+
 Lengths are in Å. They describe microtubule geometry, so they are physical constants rather
 than multiples of the endpoint spacing ρ.
 """
@@ -26,6 +29,7 @@ from functools import cached_property
 import numpy as np
 
 from pandorica.stitch.geometry import id_groups
+from pandorica.stitch.refine.settings import RefineSettings
 
 # An end deeper than this below the face is not a boundary end (100 nm).
 FACE_ZONE_A = 1000.0
@@ -33,6 +37,9 @@ FACE_ZONE_A = 1000.0
 # the chord over the next 100 nm.
 DIR_SKIP_A = 150.0
 DIR_LEN_A = 1000.0
+# A tip's trace: a point every 100 Å of path from the tip, over 3000 Å (31 points).
+TRACE_STEP_A = RefineSettings.trace_step_A
+TRACE_POINTS = round(RefineSettings.trace_len_A / TRACE_STEP_A) + 1
 
 
 def _read_only(array) -> np.ndarray:
@@ -53,6 +60,10 @@ class FaceEnds:
         continuing across the gap has nearly equal directions on its two sides
         (``float64 [n, 3]``).
     :param zgap: the tip's distance from the face in Å (``float64 [n]``).
+    :param trace: optional, the path of each microtubule from its tip into the section, a
+        point every :data:`TRACE_STEP_A` of arc length (``float64 [n, TRACE_POINTS, 3]``).
+        The first point is the tip; rows past the end of a shorter path are NaN. ``None``
+        when the tips were made without traces.
 
     The arrays are read-only copies of the ones given, so the cached :attr:`xy` cannot go
     stale; the arrays given stay as they were.
@@ -63,24 +74,28 @@ class FaceEnds:
     pos: np.ndarray
     dir: np.ndarray
     zgap: np.ndarray
+    trace: np.ndarray | None = None
 
     def __post_init__(self):
         for name in ("ids", "end", "pos", "dir", "zgap"):
             object.__setattr__(self, name, _read_only(getattr(self, name)))
+        if self.trace is not None:
+            object.__setattr__(self, "trace", _read_only(self.trace))
 
     def __reduce__(self):
         # Rebuilt through __init__ in a worker, so the copy is read-only too.
-        return type(self), (self.ids, self.end, self.pos, self.dir, self.zgap)
+        return type(self), (self.ids, self.end, self.pos, self.dir, self.zgap, self.trace)
 
     @classmethod
-    def empty(cls) -> "FaceEnds":
-        """No tips."""
+    def empty(cls, with_trace: bool = False) -> "FaceEnds":
+        """No tips; with ``with_trace``, an empty trace array of the usual shape."""
         return cls(
             np.empty(0, np.int64),
             np.empty(0, np.int8),
             np.empty((0, 3)),
             np.empty((0, 3)),
             np.empty(0),
+            np.empty((0, TRACE_POINTS, 3)) if with_trace else None,
         )
 
     def __len__(self) -> int:
@@ -98,20 +113,33 @@ class FaceEnds:
     def take(self, index) -> "FaceEnds":
         """The tips at ``index`` (indices or a boolean mask), in that order."""
         return FaceEnds(
-            self.ids[index], self.end[index], self.pos[index], self.dir[index], self.zgap[index]
+            self.ids[index],
+            self.end[index],
+            self.pos[index],
+            self.dir[index],
+            self.zgap[index],
+            None if self.trace is None else self.trace[index],
         )
 
     def with_xy(self, xy: np.ndarray) -> "FaceEnds":
-        """A copy with the in-plane positions replaced; z, directions and the rest kept."""
+        """A copy with the in-plane positions replaced; z, directions and the rest kept.
+
+        Each trace moves in-plane with its tip: by the tip's shift.
+        """
         pos = self.pos.copy()
         pos[:, :2] = xy
-        return replace(self, pos=pos)
+        trace = self.trace
+        if trace is not None:
+            trace = trace.copy()
+            trace[:, :, :2] += (pos[:, :2] - self.pos[:, :2])[:, None, :]
+        return replace(self, pos=pos, trace=trace)
 
     def moved(self, pose) -> "FaceEnds":
         """A copy with positions mapped by ``pose`` and directions by its linear part.
 
         A direction is a tangent, so it follows the pose's 2x2 linear map (rotation and any
-        stretch) and is renormalised to a unit 3D vector. The products are written out
+        stretch) and is renormalised to a unit 3D vector. Traces are mapped point by point
+        with the same expression as the positions. The products are written out
         rather than taken as a matrix product: a batched product rounds differently in the
         last bit, and the stitch is checked to be byte-identical to 1.11.0 on macOS. (1.11.0
         moved one end at a time with a library product, which OpenBLAS fuses on newer
@@ -127,7 +155,13 @@ class FaceEnds:
         d[:, 0] = dx * l00 + dy * l01
         d[:, 1] = dx * l10 + dy * l11
         d /= np.maximum(np.sqrt((d * d).sum(1)), 1e-12)[:, None]
-        return replace(self, pos=pos, dir=d)
+        trace = self.trace
+        if trace is not None:
+            px, py = self.trace[..., 0], self.trace[..., 1]
+            trace = self.trace.copy()
+            trace[..., 0] = (px * l00 + py * l01) + pose.tx
+            trace[..., 1] = (px * l10 + py * l11) + pose.ty
+        return replace(self, pos=pos, dir=d, trace=trace)
 
     def index_of(self, ids) -> np.ndarray:
         """Row of each id in ``ids``; ``KeyError`` for an id that is not here."""
@@ -151,12 +185,25 @@ def _chord(path: np.ndarray, arc: np.ndarray, start: float, stop: float) -> np.n
     return v / n if n > 1e-6 else None
 
 
+def _trace(path: np.ndarray, arc: np.ndarray) -> np.ndarray:
+    """The path from its tip ``path[0]``, a point every :data:`TRACE_STEP_A` of ``arc``.
+
+    :return: ``float64 [TRACE_POINTS, 3]``; rows past the end of the path are NaN.
+    """
+    t = TRACE_STEP_A * np.arange(TRACE_POINTS)
+    out = np.full((TRACE_POINTS, 3), np.nan)
+    ok = t <= arc[-1]
+    out[ok] = np.column_stack([np.interp(t[ok], arc, path[:, c]) for c in range(3)])
+    return out
+
+
 def face_endpoints(
     coords: np.ndarray,
     face: str,
     zone_A: float = FACE_ZONE_A,
     dir_skip_A: float = DIR_SKIP_A,
     dir_len_A: float = DIR_LEN_A,
+    with_trace: bool = False,
 ) -> FaceEnds:
     """
     Microtubule tips at one Z face of a section.
@@ -167,18 +214,20 @@ def face_endpoints(
     :param zone_A: keep a tip only if it lies within this distance of the face, in Å.
     :param dir_skip_A / dir_len_A: direction window along the path from the tip, in Å. Falls
         back to the chord over the whole path when the path is shorter than ``dir_skip_A``.
+    :param with_trace: also give each tip its trace (see :class:`FaceEnds`); the other
+        outputs are the same either way.
     :return: the tips, as a :class:`FaceEnds`, in the order of the microtubules in the graph.
     """
     if face not in ("top", "bottom"):
         raise ValueError(f"face must be 'top' or 'bottom'; got {face!r}")
     coords = np.asarray(coords, dtype=float)
     if coords.ndim != 2 or len(coords) == 0:
-        return FaceEnds.empty()
+        return FaceEnds.empty(with_trace)
 
     top = face == "top"
     z_face = coords[:, 3].max() if top else coords[:, 3].min()
     sign = 1.0 if top else -1.0
-    ids, ends, tips, dirs, gaps = [], [], [], [], []
+    ids, ends, tips, dirs, gaps, traces = [], [], [], [], [], []
     for g in id_groups(coords[:, 0].astype(int)):
         p = coords[g, 1:4]
         if len(p) < 2:
@@ -201,12 +250,15 @@ def face_endpoints(
         tips.append(p[0])
         dirs.append(sign * d)
         gaps.append(float(zgap))
+        if with_trace:
+            traces.append(_trace(p, arc))
     if not ids:
-        return FaceEnds.empty()
+        return FaceEnds.empty(with_trace)
     return FaceEnds(
         np.array(ids, np.int64),
         np.array(ends, np.int8),
         np.array(tips, float),
         np.array(dirs, float),
         np.array(gaps, float),
+        np.array(traces, float) if with_trace else None,
     )
