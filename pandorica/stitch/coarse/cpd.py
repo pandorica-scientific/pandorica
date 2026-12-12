@@ -88,8 +88,7 @@ def cpd_rigid(
     c_const = (w / (1.0 - w)) * (M / N) if w < 1.0 else 0.0
 
     P = np.zeros((M, N))
-    it = 0
-    for it in range(1, max_iter + 1):
+    for _ in range(max_iter):
         # E-step: responsibilities P[m, n] = p(y_m generated x_n)
         diff = Xn[None, :, :] - TY[:, None, :]  # [M, N, D]
         dist2 = (diff**2).sum(-1)  # [M, N]

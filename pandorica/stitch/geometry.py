@@ -10,35 +10,29 @@ Geometry helpers for the serial-section stitching pipeline.
 The pipeline works on ``[id, x, y, z]`` graphs and 2-D in-plane poses
 (``solver.Pose``, physical units). This module:
 
-* lists boundary-face endpoint positions, measures their spacing ρ and maps them
-  through a pose,
+* measures the spacing ρ of the microtubule ends at a face (the ends themselves, and moving
+  them through a pose, are :class:`.mt_endpoints.FaceEnds`),
 * projects the boundary slices of a volume to a 2-D face image,
 * builds a centroid-anchored pose (coarse seeds and hand-recorded poses), and
 * converts a physical-unit pose to the pixel-unit pose the volume applier needs.
 """
 
-from typing import Dict, List
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 from pandorica.stitch.transform.solver import (
     Pose,
-    apply_pose,
-    linear_part,
     pose_from_matrix,
     rotation_matrix,
 )
 
-
-def endpoints_xy(endpoints: List[Dict]) -> np.ndarray:
-    """``[M, 2]`` XY positions of boundary endpoints (empty if none)."""
-    return (
-        np.array([e["pos"][:2] for e in endpoints], dtype=float) if endpoints else np.empty((0, 2))
-    )
+if TYPE_CHECKING:
+    from pandorica.stitch.matching.mt_endpoints import FaceEnds
 
 
-def id_groups(ids: np.ndarray) -> List[np.ndarray]:
+def id_groups(ids: np.ndarray) -> list[np.ndarray]:
     """Row indices of each filament id, ids ascending.
 
     The sort is stable, so each group keeps the input row order: a filament's path
@@ -62,7 +56,7 @@ def median_nn_spacing(xy: np.ndarray, fallback: float = 1.0) -> float:
     return float(np.median(d[:, 1])) or fallback
 
 
-def endpoint_rho(endpoints: List[Dict]) -> float:
+def endpoint_rho(ends: "FaceEnds") -> float:
     """
     ρ: the median nearest-neighbour spacing of boundary *endpoints* (not section points).
 
@@ -72,41 +66,20 @@ def endpoint_rho(endpoints: List[Dict]) -> float:
     the wrong scale shrinks the matcher's distance gate by ~20× and starves it of
     matches.
     """
-    return median_nn_spacing(endpoints_xy(endpoints))
-
-
-def transform_endpoints(endpoints: List[Dict], pose: Pose) -> List[Dict]:
-    """Copy endpoints with ``pos`` mapped by the pose and ``dir`` by its linear part.
-
-    A direction is a tangent, so it follows the pose's 2x2 linear map (rotation and any
-    stretch) and is renormalised to a unit 3D vector.
-    """
-    lin = linear_part(pose)
-    out = []
-    for e in endpoints:
-        pos = np.array(e["pos"], dtype=float)
-        d = np.array(e["dir"], dtype=float)
-        pos[:2] = apply_pose(pose, pos[:2][None, :])[0]
-        d[:2] = lin @ d[:2]
-        out.append({**e, "pos": pos, "dir": d / max(np.linalg.norm(d), 1e-12)})
-    return out
+    return median_nn_spacing(ends.xy)
 
 
 def pose_to_pixel(pose: Pose, pixel_size: float) -> Pose:
     """Convert a physical-unit pose to pixel units (linear part unchanged).
 
-    Only the translation has length units, so only ``Tx, Ty`` are divided by the
-    pixel size. The linear part — rotation, isotropic **or** anisotropic scale, and
-    shear — is invariant under uniform pixel scaling, so the ``L*`` keys (and the
-    derived ``Angle``/``Scale`` view) are carried through untouched. Carrying ``L``
+    Only the translation has length units, so only it is divided by the pixel size
+    (:meth:`.Pose.to_pixel`). The linear part — rotation, isotropic **or** anisotropic
+    scale, and shear — is invariant under uniform pixel scaling, so it (and the derived
+    angle/scale view) is carried through untouched. Carrying ``L``
     is what keeps an anisotropic pose anisotropic through to the volume applier;
     rebuilding from ``Angle``/``Scale`` alone would silently drop ``(sx, sy)``/shear.
     """
-    px = pixel_size if pixel_size else 1.0
-    out = dict(pose)
-    out["Tx"] = pose["Tx"] / px
-    out["Ty"] = pose["Ty"] / px
-    return out
+    return pose.to_pixel(pixel_size if pixel_size else 1.0)
 
 
 def face_slab(
@@ -144,8 +117,8 @@ def centroid_pose(
     ty: float,
     center_xy: np.ndarray,
     scale: float = 1.0,
-    sx: float = None,
-    sy: float = None,
+    sx: float | None = None,
+    sy: float | None = None,
 ) -> Pose:
     """
     Pose that scales then rotates by ``angle_deg`` about ``center_xy``, then

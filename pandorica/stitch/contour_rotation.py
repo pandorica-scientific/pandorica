@@ -45,7 +45,6 @@ needs.
 """
 
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -60,7 +59,7 @@ def _wrap(a: float) -> float:
     return ((float(a) + 180.0) % 360.0) - 180.0
 
 
-def _segment_nucleus(face: np.ndarray) -> Optional[np.ndarray]:
+def _segment_nucleus(face: np.ndarray) -> np.ndarray | None:
     """
     Segment the nucleus = the large, smooth (low-local-variance) central blob.
 
@@ -103,7 +102,7 @@ def _segment_nucleus(face: np.ndarray) -> Optional[np.ndarray]:
     return mask
 
 
-def _radial_signature(mask: np.ndarray, nbins: int = 360) -> Optional[np.ndarray]:
+def _radial_signature(mask: np.ndarray, nbins: int = 360) -> np.ndarray | None:
     """Outline of ``mask`` as a normalised radial profile ``r(φ)`` about its centroid."""
     m = cv2.moments(mask, binaryImage=True)
     if m["m00"] <= 0:
@@ -129,7 +128,7 @@ def _radial_signature(mask: np.ndarray, nbins: int = 360) -> Optional[np.ndarray
     return sig / sig.mean()
 
 
-def _contour_branches(sig_fixed: np.ndarray, sig_moving: np.ndarray) -> Tuple[List[float], float]:
+def _contour_branches(sig_fixed: np.ndarray, sig_moving: np.ndarray) -> tuple[list[float], float]:
     """
     Two 180°-separated rotation candidates + shape-match quality, from the signatures.
 
@@ -169,7 +168,6 @@ def _detect_organelles(
     g = cv2.GaussianBlur(g, (0, 0), 2)
     dark = (g < np.percentile(g, 10)).astype(np.uint8)
     dark[cv2.dilate(nucleus, np.ones((31, 31), np.uint8)) > 0] = 0
-    h, w = face.shape
     dark[:border] = dark[-border:] = dark[:, :border] = dark[:, -border:] = 0
     dark = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     n, _, stats, cent = cv2.connectedComponentsWithStats(dark)
@@ -190,7 +188,7 @@ def _blob_inliers(pf: np.ndarray, pb: np.ndarray, angle: float, tol: float) -> i
     return int((d <= tol).sum())
 
 
-def _resolve_flip(branches: List[float], pf: np.ndarray, pb: np.ndarray) -> Tuple[float, float]:
+def _resolve_flip(branches: list[float], pf: np.ndarray, pb: np.ndarray) -> tuple[float, float]:
     """Pick the contour branch best matching the organelle constellation.
 
     :return: ``(angle, flip_ratio)``.
@@ -208,7 +206,7 @@ class ContourRotationEstimate:
     """Geometry-based image-only rotation (mov→ref, deg) + sign-confidence / flag."""
 
     angle: float  # resolved rotation to apply to moving to align onto fixed
-    branches: Tuple[float, float]  # the two 180°-separated contour candidates
+    branches: tuple[float, float]  # the two 180°-separated contour candidates
     shape_corr: float  # contour-signature correlation (magnitude-match quality)
     flip_ratio: float  # organelle-vote margin between branches (sign confidence)
     flagged: bool  # weak flip / few blobs → needs human review
@@ -222,7 +220,7 @@ def contour_rotation(
     topn_blobs: int = 45,
     flip_ratio_min: float = 1.3,
     min_blobs: int = 6,
-) -> Optional[ContourRotationEstimate]:
+) -> ContourRotationEstimate | None:
     """
     Image-only inter-section rotation from nuclear shape + organelle constellation.
 

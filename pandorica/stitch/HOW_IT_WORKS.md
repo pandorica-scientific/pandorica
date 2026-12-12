@@ -90,15 +90,47 @@ its job:
 
 ---
 
+## What goes in and what comes out
+
+You give the tool a folder with one 3D image (a *volume*) per section, and, if you have them,
+the traced microtubules of each section (a *graph*). A graph belongs to the volume whose file
+name it contains: `sec01.mrc` and `sec01.mod`, or `sec01.am` and `sec01_spatialGraph.am`.
+
+- **Volumes** can come from Amira (`.am`, 8-bit, 16-bit or decimal values), from IMOD or other
+  tomography software (MRC files, `.mrc` or `.rec`), or be a TIFF stack (`.tif`, one page per
+  slice).
+- **Graphs** can be Amira spatial graphs or IMOD models (`.mod`). In an IMOD model each open
+  line is one microtubule; closed outlines and scattered points are skipped.
+
+What comes out is in the same kind of file you put in, with the same kind of values: Amira in,
+Amira out; MRC or TIFF in, MRC out; an IMOD model in, an IMOD model out, which opens on the
+stitched MRC in IMOD's viewer.
+
+Two things the tool needs to trust before it starts:
+
+- **The size of a pixel**, in ångström. Amira and most MRC files record it; a TIFF stack does not,
+  so you tell the tool with `--pixel-size`. If a file and you disagree by more than 1%, it stops
+  and asks. If you know a file's value is wrong, `--force-pixel-size` replaces it in every file
+  (the traced lines of an Amira graph are already in ångström and are left as they are).
+- **That each graph was traced on its own volume.** A model traced on a cut-out, binned or
+  rotated copy would land in the wrong place. The tool compares what the model records about its
+  image with the volume next to it, and stops with the IMOD command that converts the model if
+  they differ. Traced lines that run a little past the top or bottom of a trimmed volume are fine,
+  and noted in the log.
+
+The log names each section's formats and pixel size, and where that pixel size came from.
+
+---
+
 ## The pipeline at a glance
 
 ```mermaid
 flowchart TB
-    A[Stack of sections<br/>image volumes + optional MT graphs] --> B[1. COARSE — read the whole-slice move<br/>from the IMAGE:<br/>rotation + shift + stretch]
+    A[Stack of sections<br/>image volumes: Amira, MRC or TIFF<br/>+ optional MT graphs: Amira or IMOD] --> B[1. COARSE — read the whole-slice move<br/>from the IMAGE:<br/>rotation + shift + stretch]
     B --> C[2. Apply that same move<br/>to the microtubules too]
     C --> D[3. FINE, at every cut —<br/>find the real microtubule tips,<br/>search the bend, then decide which tips join;<br/>image features fill the gaps]
     D --> E[4. Check every joint<br/>QC certificate]
-    E -->|all pass| F[Stitched volume<br/>+ microtubules joined across the cuts]
+    E -->|all pass| F[Stitched volume<br/>+ microtubules joined across the cuts<br/>in the input's file format]
     E -->|any fail| G[Flag for review<br/>never silently wrong]
 ```
 
@@ -169,7 +201,8 @@ interface (a near-round slice with no clear outline) the image can occasionally
 read the rotation badly wrong. The fibres are the safety net: when the matched
 fraction collapses — the tell-tale of a wrong coarse move — the tool re-estimates
 the rotation *and* the x/y stretch straight from the dense microtubule stubs, and
-adopts that only when it clearly matches better. So a single bad image reading
+adopts that only when it clearly matches better, judged with the same warp the rest of
+the run uses. So a single bad image reading
 does not sink the interface; the fibres correct it.
 
 ---
@@ -238,7 +271,9 @@ Obvious mismatched pairs are thrown out. The bend is then fitted on these pairs
 (see below), the stubs are moved by it, and they are paired again: true
 partners that the uneven shrink had pushed apart come within reach, while a
 false neighbour is not pulled along coherently. This repeats until the pairing
-stops improving.
+stops improving. There is only ever **one bend**: each time it is fitted afresh
+from where the stubs lay before any bending, so it changes whenever the pairs
+change and is never laid on top of an earlier bend.
 
 **Stage 2 — decide the joins.** In the frame stage 1 found, every candidate pair
 (a tip on each side, close enough and pointing roughly the same way) gets one
@@ -276,8 +311,9 @@ flowchart TB
 None of these is a fixed threshold tuned to one dataset: how strongly each
 counts is **learned on every cut** from the pairs themselves. Each tip gets at
 most one partner, and only when "same microtubule" wins. The bend is then fitted
-once more on the joined pairs and the question asked again, and the final bend
-and the QC use the joined pairs.
+afresh on the joined pairs and the question asked again, until the answer stops
+changing (it rarely takes more than a handful of rounds; 25 is the limit). The
+final bend and the QC use the joined pairs.
 
 **Bend to fit — safely.** The matched stub pairs say "this point should move
 to there." We honour them with a **thin-plate spline** (TPS) warp: imagine
@@ -329,6 +365,18 @@ into the *same* bend, so the corners are pinned too:
 The two sets of matches — fibre stubs and image features — feed one guarded
 bend per interface, so the whole slice lines up, middle and corners alike.
 
+The image patches are measured in ångström, not in pixels: on a stack with finer pixels the
+tool takes a coarser view of the face and larger patches, so each patch covers the same piece
+of the cell. If the whole field of view is smaller than one patch and the distance it may move,
+there is nothing safe to match, and that cut gets no fill (the log says so).
+
+A few image matches are simply wrong: a patch of even texture, such as the inside of a nucleus,
+can seem to match a spot far away. So before a fill is used, every match is compared with the
+matches around it, once the overall shift, turn and stretch of the face are taken out. If one
+of them points somewhere quite different from its neighbours, the cut gets no fill. A few such
+matches were enough to pull a whole fill hundreds of nanometres off and push the nuclear
+envelope out of line.
+
 ---
 
 ## Stage 4 — Check every joint (the QC certificate)
@@ -366,10 +414,10 @@ any bending could hide a wrong rotation.)
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.10.0 finds **98%** of the curated joins (1,207,
+43 disputed cases), version 1.12.0 finds **98%** of the curated joins (1,207,
 ten more than version 1.9.0), and more than **99%** of its joins are curated
-ones, leaving out 130 joins to pieces the curator deleted. Wrong-partner joins
-fell from 82 (version 1.5.0) to 1. One curated
+ones, leaving out 129 joins to pieces the curator deleted. Wrong-partner joins
+fell from 82 (version 1.5.0) to none. One curated
 stack is still a small test: the numbers say the method works on this kind of
 data, not that every stack will look the same.
 
@@ -436,6 +484,37 @@ memory is free and picks a chunk that uses about half of it — so a 24 GB card
 gets a bigger chunk than an 8 GB card, automatically. (Apple's MPS cannot
 report free memory, so it uses a small, safe chunk.) Pass an integer to
 override.
+
+### Writing — no knob
+
+On a large stack most of the export's time is the disk: the stitched Monopoles
+volume is 16.6 GB. Each warped chunk goes straight into the output file, written
+by a second thread while the next chunk is warped, so the volume is written once
+and the disk and the warp work at the same time. (Before 1.12.0 each section went
+to a temporary file first, and the files were then copied into the output: the
+volume was written twice and read once, and the Monopoles export took 765 s in
+place of 310 s.) The file is called `stitched_volume.am.partial` until it is complete, so
+a run that stops half way never leaves a file that looks finished.
+
+---
+
+## Running the cuts side by side — `workers`
+
+Each cut between two sections is worked out on its own: its microtubule ends, the
+coarse move between its two sections and the settings are all it needs. So the
+stitcher hands the cuts out to several worker processes at once — the microtubule
+bend, the join decision, the second look at weak cuts and the image fill — and
+collects the answers in cut order. By default it uses the number of processor cores
+minus two (`--workers` sets it; `--workers 1` does everything in one process). The
+answer does not depend on the number of workers (on a Mac to the last bit; on Linux and
+Windows the last digits of a few numbers can differ). On the largest test stack (11 sections,
+about 1,500 microtubules a face) this and faster matching took the microtubule bend and the image
+fill from about 14 minutes to just over 2, with the same output to the last bit on a Mac.
+
+If you call the stitcher from your own Python script, put the call under
+`if __name__ == "__main__":`. Each worker process starts by running the top of your
+script; without that line every worker would start a stitch of its own, and the run
+stops with an error that tells you so.
 
 ---
 
@@ -504,3 +583,8 @@ step runs and the fine bend relies on image features alone.
   rather than guessing, when no check is confident enough.
 - **QC certificate** — the per-interface report card that summarises every
   check; used to accept or flag each joint.
+- **Amira, MRC, TIFF** — three file formats for 3D images. Amira (`.am`) is the format of the
+  Amira program; MRC (`.mrc`, `.rec`) is the common format of electron microscopy, written by
+  IMOD and most reconstruction software; a TIFF stack stores one 2D image per page.
+- **IMOD model** — the file (`.mod`) in which IMOD's viewer, 3dmod, stores traced lines and
+  points. Its coordinates are in pixels of the image it was traced on.

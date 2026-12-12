@@ -24,8 +24,6 @@ relatives compose into absolute poses (section 0 = gauge). Memory-safe: volumes
 are read two at a time, downsampled.
 """
 
-from typing import List, Optional
-
 import numpy as np
 
 from pandorica.stitch.matching.mt_transform import fit_affine_2d, fit_rigid_transform_2d
@@ -178,14 +176,14 @@ def _match_rigid(fixed, moving, ang, center, *, metric, grid, search, tol, worke
     agree = float(inl.sum()) / ncell if ncell else 0.0
     center = np.asarray(center, float)
     shift = rotation_matrix(dang) @ center + t - center
-    return dict(
-        rot=float(ang + dang),
-        ang=float(ang),
-        shift=np.asarray(shift, float),
-        agree=float(agree),
-        ncell=int(ncell),
-        support=float(support),
-    )
+    return {
+        "rot": float(ang + dang),
+        "ang": float(ang),
+        "shift": np.asarray(shift, float),
+        "agree": float(agree),
+        "ncell": int(ncell),
+        "support": float(support),
+    }
 
 
 def _ransac_affine(
@@ -417,12 +415,12 @@ def image_only_poses(
     invert_z: bool = False,
     metric: str = "ncc",
     match_grid: int = 12,
-    match_search: Optional[int] = None,
+    match_search: int | None = None,
     min_inlier_frac: float = _GATE_FRAC,
     workers: int = 1,
     on_interface=None,
     log=print,
-) -> List[Pose]:
+) -> list[Pose]:
     """
     Absolute per-section rigid poses from images alone (no microtubules).
 
@@ -475,11 +473,11 @@ def image_only_poses(
     :return: list of ``n`` absolute poses (Å, section 0 = identity).
     """
     n = len(dataset.sections)
-    poses: List[Pose] = [dict(IDENTITY)]
+    poses: list[Pose] = [IDENTITY]
     if n < 2:
         return poses
     ns = max(1, n_slices // max(load_downscale, 1))
-    flagged: List[str] = []
+    flagged: list[str] = []
 
     prev = dataset.sections[0].open_volume(downscale=load_downscale)
     for k in range(n - 1):
@@ -511,9 +509,14 @@ def image_only_poses(
         # 0.16 -> 0.3 at a 2048 px face). The 64 floor leaves <=1024 px faces (the
         # validated ds=4 size, and every unit-test face) byte-for-byte unchanged.
         match_half = max(64, min(hf, wf) // 16)
-        mk = dict(
-            metric=metric, grid=match_grid, search=search, tol=tol, workers=workers, half=match_half
-        )
+        mk = {
+            "metric": metric,
+            "grid": match_grid,
+            "search": search,
+            "tol": tol,
+            "workers": workers,
+            "half": match_half,
+        }
 
         # Rotation = angle with most weighted RANSAC support (see _agree_rotation);
         # contour_rotation runs as an independent geometry cross-check (review flag only).
@@ -614,27 +617,27 @@ def image_only_poses(
         )
         if on_interface is not None:
             on_interface(
-                dict(
-                    label=label,
-                    fixed=fixed,
-                    moving=moving,
-                    rot=rot,
-                    shift=np.asarray(shift, float),
-                    center=center,
-                    agree=agree,
-                    ncell=ncell,
-                    trans_ok=trans_ok,
-                    flagged=is_flagged,
-                    tag=tag,
-                    rot_geom=rot_geom,
-                    support=float(win_count),
-                    branch_ambiguous=bool(branch_ambiguous),
-                    opp_rot=(float(opp["rot"]) if opp is not None else None),
-                    pxf=float(pxf),
-                    sx=float(sx),
-                    sy=float(sy),
-                    aniso_committed=bool(aniso_committed),
-                )
+                {
+                    "label": label,
+                    "fixed": fixed,
+                    "moving": moving,
+                    "rot": rot,
+                    "shift": np.asarray(shift, float),
+                    "center": center,
+                    "agree": agree,
+                    "ncell": ncell,
+                    "trans_ok": trans_ok,
+                    "flagged": is_flagged,
+                    "tag": tag,
+                    "rot_geom": rot_geom,
+                    "support": float(win_count),
+                    "branch_ambiguous": bool(branch_ambiguous),
+                    "opp_rot": (float(opp["rot"]) if opp is not None else None),
+                    "pxf": float(pxf),
+                    "sx": float(sx),
+                    "sy": float(sy),
+                    "aniso_committed": bool(aniso_committed),
+                }
             )
 
         dataset.sections[k].drop_volume()

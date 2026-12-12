@@ -53,14 +53,12 @@ def _make_rot_stack(rel_angles, m=28, seed=0):
     """Sections whose continuing MTs are an asymmetric set rotated by known rels."""
     rng = np.random.default_rng(seed)
     G = rng.uniform(-50, 50, size=(m, 2))  # asymmetric global crossing points
-    cum = np.cumsum([0.0] + list(rel_angles))  # absolute angle per section
+    cum = np.cumsum([0.0, *rel_angles])  # absolute angle per section
     coords = []
-    for k, a in enumerate(cum):
+    for a in cum:
         loc = G @ rotation_matrix(-a).T  # section-k-local positions
-        rows = []
-        for i, xy in enumerate(loc):
-            for z in np.linspace(0.0, 10.0, 6):  # vertical MT → top & bottom faces
-                rows.append([i, xy[0], xy[1], z])
+        # Vertical microtubules: they reach the top and the bottom face.
+        rows = [[i, xy[0], xy[1], z] for i, xy in enumerate(loc) for z in np.linspace(0.0, 10.0, 6)]
         coords.append(np.array(rows, float))
     return coords
 
@@ -70,7 +68,7 @@ def test_hybrid_recovers_relative_rotations_no_images():
     coords = _make_rot_stack(rels)
     res = ch.hybrid_coarse(coords)
     assert len(res.angles) == 3
-    for got, want in zip(res.angles, rels):
+    for got, want in zip(res.angles, rels, strict=True):
         err = ((got - want) + 180) % 360 - 180
         # coarse-level tolerance (downstream fine rigid fit refines to sub-degree)
         assert abs(err) <= 6.0, (got, want)

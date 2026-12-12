@@ -6,13 +6,16 @@
 
 """Lazy, slab-wise reading of Amira volumes (``LazyAmiraVolume``)."""
 
+import contextlib
 import os
 import tracemalloc
+from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.ndimage import gaussian_filter, shift as nd_shift
 
+from pandorica.io import amira
 from pandorica.io.amira import AmiraFormatError, LazyAmiraVolume, read_amira_volume
 from pandorica.stitch import dataset as io
 from pandorica.stitch import geometry as geo
@@ -26,12 +29,16 @@ _KIND = {
 }
 
 
-def _write_lattice(tmp_path, kind, shape, name=None):
-    """Write a small Amira lattice of ``shape`` (z, y, x); ``kind`` byte/sbyte/float/ascii."""
+_ASCII_KIND = {"ascii": "byte", "ascii_sbyte": "sbyte", "ascii_float": "float"}
+
+
+def _write_lattice(tmp_path, kind, shape, name=None, sep=" ", seed=None):
+    """Write a small Amira lattice of ``shape`` (z, y, x); ``kind`` byte/sbyte/float, or
+    ascii/ascii_sbyte/ascii_float for text values separated by ``sep``."""
     nz, ny, nx = shape
-    rng = np.random.default_rng(sum(shape))
-    ascii_ = kind == "ascii"
-    amira_type, dtype = _KIND["byte" if ascii_ else kind]
+    rng = np.random.default_rng(sum(shape) if seed is None else seed)
+    ascii_ = kind in _ASCII_KIND
+    amira_type, dtype = _KIND[_ASCII_KIND.get(kind, kind)]
     if np.dtype(dtype).kind == "f":
         data = rng.normal(size=shape).astype(dtype)
     else:
@@ -63,7 +70,8 @@ def _write_lattice(tmp_path, kind, shape, name=None):
     with open(p, "wb") as f:
         f.write(head.encode("latin-1"))
         if ascii_:
-            f.write(" ".join(str(int(v)) for v in data.ravel()).encode())
+            fmt = "%.9g" if np.dtype(dtype).kind == "f" else "%d"
+            f.write(sep.join(fmt % v for v in data.ravel()).encode())
         else:
             f.write(data.tobytes())
         f.write(b"\n")
@@ -125,6 +133,109 @@ def test_lazy_volume_ascii_equals_whole_read(tmp_path):
     lv = LazyAmiraVolume(p, downscale=2)
     assert np.array_equal(np.asarray(lv), ref[::2, ::2, ::2])
     assert np.array_equal(lv[-1], ref[::2, ::2, ::2][-1])
+
+
+@pytest.mark.parametrize("kind", ["ascii", "ascii_sbyte", "ascii_float"])
+@pytest.mark.parametrize("d", [1, 2, 3])
+def test_lazy_ascii_volume_equals_whole_read(tmp_path, kind, d):
+    p = _write_lattice(tmp_path, kind, shape=(11, 13, 17))
+    ref = read_amira_volume(p)[0][::d, ::d, ::d]
+    lv = LazyAmiraVolume(p, downscale=d)
+    assert lv.shape == ref.shape and lv.dtype == ref.dtype
+    for key in KEYS:
+        if isinstance(key, int) and not -ref.shape[0] <= key < ref.shape[0]:
+            continue
+        got = lv[key]
+        assert got.dtype == ref.dtype and np.array_equal(got, ref[key]), key
+
+
+@pytest.mark.parametrize("sep", ["\n", "\t", "\r\n", "  "])  # Review Focus 1
+def test_lazy_ascii_volume_other_whitespace(tmp_path, sep):
+    p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7), sep=sep)
+    lv = LazyAmiraVolume(p)
+    ref = read_amira_volume(p)[0]
+    assert np.array_equal(lv[2:4], ref[2:4]) and np.array_equal(np.asarray(lv), ref)
+
+
+def test_lazy_ascii_volume_holds_one_slice_not_the_volume(tmp_path):
+    p = _write_lattice(tmp_path, "ascii", shape=(32, 256, 256))  # 2 M values, about 8 MB text
+    tracemalloc.start()
+    lv = LazyAmiraVolume(p)
+    _ = lv[31]  # needs the scan of the whole file
+    _ = lv[3]
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 1_500_000  # one slice of values is 65,536 bytes; the volume 2 MB
+
+
+def test_lazy_ascii_volume_short_file_refused_on_first_read(tmp_path):
+    p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7))
+    with open(p, "rb") as f:
+        text = f.read()
+    with open(p, "wb") as f:
+        f.write(text[: len(text) - 40])  # drops the last values
+    lv = LazyAmiraVolume(p)  # opening reads the header only
+    with pytest.raises(AmiraFormatError, match="expected 210"):
+        lv[0]
+
+
+def test_lazy_ascii_volume_ignores_a_second_block(tmp_path):
+    p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7))
+    with open(p, "ab") as f:
+        f.write(b"\n@2\n9 9 9\n")
+    assert np.array_equal(np.asarray(LazyAmiraVolume(p)), read_amira_volume(p)[0])
+
+
+def test_lazy_ascii_volume_scans_a_file_once(tmp_path, monkeypatch):  # Review Focus 2
+    p = _write_lattice(tmp_path, "ascii", shape=(9, 6, 7))
+    calls = []
+    real = amira._scan_ascii_offsets  # the scan behind the cached _ascii_slice_offsets
+    monkeypatch.setattr(amira, "_scan_ascii_offsets", lambda *a: calls.append(1) or real(*a))
+    ref = read_amira_volume(p)[0]
+    for d in (2, 4, 1):
+        assert np.array_equal(np.asarray(LazyAmiraVolume(p, downscale=d)), ref[::d, ::d, ::d])
+    assert len(calls) == 1
+    _write_lattice(tmp_path, "ascii", shape=(9, 6, 7), name=os.path.basename(p), seed=99)
+    os.utime(p, ns=(1, 1))  # a rewritten file: a new modification time
+    new = read_amira_volume(p)[0]
+    assert not np.array_equal(new, ref)
+    assert np.array_equal(np.asarray(LazyAmiraVolume(p)), new)
+    assert len(calls) == 2
+
+
+def test_lazy_ascii_offsets_belong_to_the_layout(tmp_path):  # Review Focus 2
+    p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7), name="v.am")
+    old = LazyAmiraVolume(p)  # header read: 5 x 6 x 7
+    _write_lattice(tmp_path, "ascii", shape=(4, 9, 7), name="v.am", seed=5)
+    os.utime(p, ns=(1, 1))  # rewritten with other dimensions
+    with contextlib.suppress(AmiraFormatError):
+        old[0]  # the old view reads the new file with its old layout
+    new = read_amira_volume(p)[0]
+    fresh = LazyAmiraVolume(p)
+    for k in range(4):
+        assert np.array_equal(fresh[k], new[k]), k
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_ascii_text_that_is_not_a_number_names_the_file(tmp_path, whole):
+    p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7), name="bad.am")
+    raw = Path(p).read_bytes()
+    cut = raw.index(b"@1\n") + 3
+    vals = raw[cut:].split(b" ")
+    vals[100] = b"x"
+    with open(p, "wb") as f:
+        f.write(raw[:cut] + b" ".join(vals))
+    with pytest.raises(AmiraFormatError, match=r"bad\.am"):
+        read_amira_volume(p) if whole else LazyAmiraVolume(p)[0]
+
+
+def test_lazy_ascii_short_lattice_before_a_second_block_names_the_file(tmp_path):
+    p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7), name="short.am")
+    raw = Path(p).read_bytes()
+    with open(p, "wb") as f:
+        f.write(raw[: len(raw) - 40] + b"\n@2\n1 2 3\n")
+    with pytest.raises(AmiraFormatError, match=r"short\.am"):
+        LazyAmiraVolume(p)[0]
 
 
 def test_lazy_volume_truncated_file_fails_on_open(tmp_path):

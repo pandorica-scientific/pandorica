@@ -22,7 +22,7 @@ from pandorica.stitch.transform.solver import (
 def _make_stack(n_sections=4, m=12, seed=0):
     """Serial sections with genuine cross-gap continuity (small known rotations)."""
     rng = np.random.default_rng(seed)
-    gt = [dict(IDENTITY)]
+    gt = [IDENTITY]
     step = make_pose(0.5, 6.0, -3.0, 1.0)
     for _ in range(n_sections - 1):
         gt.append(compose_poses(gt[-1], step))
@@ -44,7 +44,7 @@ def _make_stack(n_sections=4, m=12, seed=0):
 
 
 def test_candidate_c_runs_and_certifies_clean_stack():
-    gt, coords = _make_stack()
+    _gt, coords = _make_stack()
     res = stitcher.stitch_sections(coords)
     assert len(res.poses) == len(coords)
     assert res.poses[0] == IDENTITY
@@ -56,7 +56,7 @@ def test_candidate_c_runs_and_certifies_clean_stack():
 def test_candidate_c_recovers_poses():
     gt, coords = _make_stack(n_sections=5, m=14, seed=2)
     res = stitcher.stitch_sections(coords)
-    assert res.poses[-1]["Angle"] == pytest.approx(gt[-1]["Angle"], abs=1.5)
+    assert res.poses[-1].angle == pytest.approx(gt[-1].angle, abs=1.5)
 
 
 def test_single_section_trivial():

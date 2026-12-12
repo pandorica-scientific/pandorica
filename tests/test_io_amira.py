@@ -65,7 +65,7 @@ def test_signalling_nan_in_an_optional_field_reads_as_nan_without_warning(tmp_pa
     amira.write_spatial_graph(
         path, coords, binary=True, point_float_fields={"thickness": thickness}
     )
-    raw = open(path, "rb").read()
+    raw = Path(path).read_bytes()
     quiet, signalling = np.float32(np.nan).tobytes(), np.uint32(0x7FA00000).tobytes()
     assert raw.count(quiet) == 1
     _write(path, raw.replace(quiet, signalling))
@@ -132,3 +132,113 @@ def test_written_graph_does_not_depend_on_the_hash_seed(tmp_path):
         )
         written.append(path.read_bytes())
     assert written[0] == written[1] == written[2]
+
+
+# --------------------------------------------------------------------------- #
+# binary graph encodings: AmiraMesh and Avizo banners, both byte orders
+# --------------------------------------------------------------------------- #
+def _three_mts():
+    return np.array(
+        [
+            [mt, 100.0 * mt + 1.25 * k, 50.0 - 3.5 * k, 20.0 * k + 0.1 * mt]
+            for mt in range(3)
+            for k in range(4)
+        ]
+    )
+
+
+def _rewrite_graph(src, dst, banner, big):
+    """Copy the binary graph ``src`` to ``dst`` under another banner and byte order."""
+    raw = Path(src).read_bytes()
+    cut = raw.index(amira._DATA_MARKER_BIN) + len(amira._DATA_MARKER_BIN)
+    head = raw[:cut].split(b"\n", 1)[1]
+    _, _, _, blocks = amira._read_blocks(src)
+    with open(dst, "wb") as f:
+        f.write(banner.encode() + b"\n" + head)
+        for n in sorted(blocks):
+            arr = blocks[n]
+            f.write(
+                b"\n@%d\n" % n + arr.astype(arr.dtype.newbyteorder(">" if big else "<")).tobytes()
+            )
+
+
+@pytest.mark.parametrize(
+    "banner, big",
+    [
+        ("# AmiraMesh BINARY 2.1", True),
+        ("# Avizo BINARY-LITTLE-ENDIAN 2.1", False),
+        ("# Avizo BINARY 2.1", True),
+    ],
+)
+def test_binary_graph_encodings_read_equal(tmp_path, banner, big):
+    src = str(tmp_path / "le.am")
+    amira.write_spatial_graph(
+        src,
+        _three_mts(),
+        binary=True,
+        point_float_fields={"t": np.arange(12.0)},
+        edge_int_fields={"k": np.array([1, 2, 3])},
+    )
+    dst = str(tmp_path / "other.am")
+    _rewrite_graph(src, dst, banner, big)
+    a, b = amira.read_spatial_graph(src), amira.read_spatial_graph(dst)
+    np.testing.assert_array_equal(a.point_coordinates, b.point_coordinates)
+    np.testing.assert_array_equal(a.vertices, b.vertices)
+    np.testing.assert_array_equal(a.num_edge_points, b.num_edge_points)
+    np.testing.assert_array_equal(a.point_float_fields["t"], b.point_float_fields["t"])
+    np.testing.assert_array_equal(a.edge_int_fields["k"], b.edge_int_fields["k"])
+    assert b.point_coordinates.dtype.isnative and b.edge_int_fields["k"].dtype.isnative
+
+
+def test_graph_with_unknown_banner_refused(tmp_path):
+    p = tmp_path / "x.am"
+    p.write_bytes(b"# Something else\n\ndefine VERTEX 0\n")
+    with pytest.raises(amira.AmiraFormatError, match="names no ASCII or BINARY encoding"):
+        amira.read_spatial_graph(str(p))
+
+
+# --------------------------------------------------------------------------- #
+# binary and ASCII graphs carry the same content
+# --------------------------------------------------------------------------- #
+def test_binary_and_ascii_graphs_read_back_equal(tmp_path):
+    coords = _three_mts()
+    fields = {
+        "point_int_fields": {"SectionIdx": np.repeat([0, 1, 2], 4)},
+        "point_float_fields": {"JointAngleDeg": np.r_[np.nan, np.linspace(0.1, 33.3, 11)]},
+        "edge_int_fields": {"NJoints": np.array([0, 2, 5])},
+        "edge_float_fields": {"MaxJointAngleDeg": np.array([1.0 / 3.0, np.nan, 12.5])},
+    }
+    a_path, b_path = str(tmp_path / "a.am"), str(tmp_path / "b.am")
+    amira.write_spatial_graph(a_path, coords, **fields)
+    amira.write_spatial_graph(b_path, coords, binary=True, **fields)
+    a, b = amira.read_spatial_graph(a_path), amira.read_spatial_graph(b_path)
+    np.testing.assert_array_equal(a.point_coordinates, b.point_coordinates)
+    np.testing.assert_array_equal(a.vertices, b.vertices)
+    np.testing.assert_array_equal(a.edge_connectivity, b.edge_connectivity)
+    np.testing.assert_array_equal(a.num_edge_points, b.num_edge_points)
+    for kind in ("point_int_fields", "edge_int_fields"):
+        assert getattr(a, kind).keys() == getattr(b, kind).keys()
+        for k in getattr(a, kind):
+            np.testing.assert_array_equal(getattr(a, kind)[k], getattr(b, kind)[k])
+    for kind in ("point_float_fields", "edge_float_fields"):
+        assert getattr(a, kind).keys() == getattr(b, kind).keys()
+        for k in getattr(a, kind):
+            # 32-bit floats in a binary file; assert_array_equal takes NaN as equal to NaN
+            np.testing.assert_array_equal(
+                getattr(a, kind)[k].astype(np.float32), getattr(b, kind)[k].astype(np.float32)
+            )
+
+
+def test_empty_binary_graph_reads_back_empty(tmp_path):  # Review Focus 3
+    p = str(tmp_path / "e.am")
+    amira.write_spatial_graph(p, np.empty((0, 4)), binary=True)
+    assert amira.read_segmented_points(p).shape == (0, 4)
+
+
+def test_binary_graph_layout_matches_amira(tmp_path):
+    """Amira writes ``# Data section follows\\n@1\\n<data>\\n@2\\n ... <data>\\n``."""
+    p = str(tmp_path / "g.am")
+    amira.write_spatial_graph(p, _three_mts(), binary=True)
+    raw = Path(p).read_bytes()
+    assert b"# Data section follows\n@1\n" in raw and raw.endswith(b"\n")
+    assert amira.read_segmented_points(p).shape == (12, 4)

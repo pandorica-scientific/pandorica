@@ -9,7 +9,7 @@
 
 Analytical tools for electron microscopy.
 
-Status (2026-12-09): version 1.10.0 is measured against one curated ground truth, an expert-reviewed
+Status (2026-12-11): version 1.12.0 is measured against one curated ground truth, an expert-reviewed
 five-section Amira stitch: the stitcher finds 98% of its microtubule joins (F1 0.940, up from 0.787 in 1.5.0).
 More curated stacks are needed before the numbers can be called general. A new version is published to
 PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every package with a
@@ -40,8 +40,27 @@ pandorica stitch --input-dir <input_dir>
 
 ```python
 from pandorica.stitch.cli import run_stitch
-run_stitch("path/to/sections")       # writes <input_dir>/stitched_output/
+
+if __name__ == "__main__":  # in a script: each worker process re-runs its top level
+    run_stitch("path/to/sections")  # writes <input_dir>/stitched_output/
 ```
+
+The input folder holds one volume per section, with an optional microtubule graph whose name
+contains the volume's name (`sec01.mrc` and `sec01.mod`, or `sec01.am` and
+`sec01_spatialGraph.am`). Volumes can be Amira (`.am`; 8-bit, 16-bit or float), MRC (`.mrc`,
+`.rec`) or TIFF stacks (`.tif`, `.tiff`); graphs can be Amira spatial graphs or IMOD models
+(`.mod`). The output keeps the input's format and data type: Amira volumes give an Amira volume,
+MRC and TIFF volumes an MRC volume, and each kind of graph gives the same kind back (the Amira
+graph in binary). TIFF files carry no pixel size, so pass `--pixel-size` (Å); for files whose
+recorded pixel size is wrong, `--force-pixel-size` (Å) replaces it. An IMOD model must be drawn
+on the volume it is paired with. An 8-bit MRC output stores signed bytes, as the MRC standard and
+IMOD do; in Fiji open it with Plugins > Bio-Formats > Bio-Formats Importer, because Fiji's
+File > Open reads 8-bit MRC as unsigned and wraps the darker half of the values to the top.
+
+The cuts between sections are aligned and filled side by side in worker processes, the number of
+processor cores minus 2 by default; `--workers N` sets the number. On macOS the result is the
+same, to the last bit, for every number; on Linux and Windows the last digits of a few numbers can
+differ unless `OPENBLAS_NUM_THREADS=1` is set.
 
 Score a stitch against a curated ground truth: an Amira Serial Section Aligner
 `SerialSectionStack` file, or a truth JSON (format in
@@ -63,7 +82,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.10.0},
+  version = {1.12.0},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

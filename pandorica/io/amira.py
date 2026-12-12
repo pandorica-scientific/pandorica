@@ -29,16 +29,17 @@ before the real data marker.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
-from os import listdir
+from os import listdir, stat
 from os import path as _osp
 from os.path import isfile, join, split, splitext
-from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 
 from pandorica._version import version as __version__
+from pandorica.io._raw import PartialFileWriter, RawVolume, copy_slab_files
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -54,7 +55,8 @@ _DATA_MARKER_BIN = b"# Data section follows\n"
 # Field declaration: ``LOCATION { type[K]? Name } @N``, where LOCATION is a declared row set
 # (``VERTEX``, ``EDGE``, ``POINT`` in a spatial graph; ``MATCHINGS`` etc. in a serial-section
 # stack). Every AmiraMesh element type is known, so a binary reader can step over a field it
-# does not use; values are little-endian on the wire.
+# does not use. The types below are little-endian; a binary file's banner gives its byte order
+# (``BINARY-LITTLE-ENDIAN``, or plain ``BINARY`` for big-endian) and the reader adapts them.
 _WIRE_DTYPES = {
     "byte": np.dtype("u1"),
     "short": np.dtype("<i2"),
@@ -99,12 +101,12 @@ class SpatialGraph:
     edge_connectivity: np.ndarray  # (E, 2) int32
     num_edge_points: np.ndarray  # (E,) int32
     point_coordinates: np.ndarray  # (P, 3) float64 — Å
-    vertex_int_fields: Dict[str, np.ndarray] = field(default_factory=dict)
-    vertex_float_fields: Dict[str, np.ndarray] = field(default_factory=dict)
-    edge_int_fields: Dict[str, np.ndarray] = field(default_factory=dict)
-    edge_float_fields: Dict[str, np.ndarray] = field(default_factory=dict)
-    point_int_fields: Dict[str, np.ndarray] = field(default_factory=dict)
-    point_float_fields: Dict[str, np.ndarray] = field(default_factory=dict)
+    vertex_int_fields: dict[str, np.ndarray] = field(default_factory=dict)
+    vertex_float_fields: dict[str, np.ndarray] = field(default_factory=dict)
+    edge_int_fields: dict[str, np.ndarray] = field(default_factory=dict)
+    edge_float_fields: dict[str, np.ndarray] = field(default_factory=dict)
+    point_int_fields: dict[str, np.ndarray] = field(default_factory=dict)
+    point_float_fields: dict[str, np.ndarray] = field(default_factory=dict)
 
     # ----- convenience ------------------------------------------------------
 
@@ -140,7 +142,7 @@ class SpatialGraph:
         return np.column_stack((seg, self.point_coordinates.astype(float)))
 
     @classmethod
-    def from_segmented_points(cls, coords: np.ndarray) -> "SpatialGraph":
+    def from_segmented_points(cls, coords: np.ndarray) -> SpatialGraph:
         """Build a chain-only graph (one polyline per segment) from ``(N, 4)``.
 
         Each unique segment id becomes one edge with degree-1 endpoints
@@ -201,15 +203,15 @@ def _peek_header(p: str, n: int = 16384) -> str:
 
 
 def _parse_header_lines(
-    lines: List[str],
-) -> Tuple[Dict[str, int], "Dict[int, Tuple[str, int, np.dtype, str]]"]:
+    lines: list[str],
+) -> tuple[dict[str, int], dict[int, tuple[str, int, np.dtype, str]]]:
     """Return ``(counts, specs)`` for every ``@N`` block declared in ``lines``.
 
     ``counts`` maps each declared location (``VERTEX``, ``EDGE``, ...) to its row count.
     ``specs[N]`` is ``(location, ncols, dtype, field_name)``.
     """
-    counts: Dict[str, int] = {}
-    specs: Dict[int, Tuple[str, int, np.dtype, str]] = {}
+    counts: dict[str, int] = {}
+    specs: dict[int, tuple[str, int, np.dtype, str]] = {}
     for line in lines:
         m = _DEFINE_RE.match(line)
         if m:
@@ -240,7 +242,7 @@ _UNIT_ALIASES = {
 }
 
 
-def _coordinate_unit(lines: List[str]) -> str:
+def _coordinate_unit(lines: list[str]) -> str:
     """The header's ``Coordinates "<unit>"`` field as ``A``/``nm``/``um``/``m``.
 
     Defaults to ``A`` when absent; an unknown unit is returned unchanged.
@@ -271,14 +273,15 @@ def _scale_to_A(coords: np.ndarray, unit: str) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
-_Blocks = Tuple[
-    List[str], Dict[str, int], Dict[int, Tuple[str, int, np.dtype, str]], Dict[int, np.ndarray]
+_Blocks = tuple[
+    list[str], dict[str, int], dict[int, tuple[str, int, np.dtype, str]], dict[int, np.ndarray]
 ]
 
 
 def _read_ascii_blocks(p: str) -> _Blocks:
     """``(header_lines, counts, specs, blocks)`` of an ASCII AmiraMesh file."""
-    raw = open(p, "r", encoding=_ENC).read()
+    with open(p, encoding=_ENC) as f:
+        raw = f.read()
     try:
         header_end = raw.index(_DATA_MARKER_TXT)
     except ValueError as e:
@@ -291,7 +294,7 @@ def _read_ascii_blocks(p: str) -> _Blocks:
     # block according to the row count its spec implies; a stray "@N"
     # literal in the (already-past) Parameters block can't reach us.
     body_lines = raw[header_end:].splitlines()[1:]
-    blocks: Dict[int, np.ndarray] = {}
+    blocks: dict[int, np.ndarray] = {}
     i = 0
     n_body = len(body_lines)
     while i < n_body:
@@ -362,8 +365,12 @@ def _read_ascii_blocks(p: str) -> _Blocks:
 # ---------------------------------------------------------------------------
 
 
-def _read_binary_blocks(p: str) -> _Blocks:
-    """``(header_lines, counts, specs, blocks)`` of a little-endian binary AmiraMesh file."""
+def _read_binary_blocks(p: str, order: str = "<") -> _Blocks:
+    """``(header_lines, counts, specs, blocks)`` of a binary AmiraMesh or Avizo file.
+
+    ``order`` is the file's byte order (``"<"`` little-endian, ``">"`` big-endian); the blocks
+    come back in this machine's byte order.
+    """
     with open(p, "rb") as f:
         raw = f.read()
     pos = raw.find(_DATA_MARKER_BIN)
@@ -374,7 +381,7 @@ def _read_binary_blocks(p: str) -> _Blocks:
     counts, specs = _parse_header_lines(header_lines)
 
     body = raw[pos + len(_DATA_MARKER_BIN) :]
-    blocks: Dict[int, np.ndarray] = {}
+    blocks: dict[int, np.ndarray] = {}
     p_idx = 0
     n_body = len(body)
     while p_idx < n_body:
@@ -395,6 +402,7 @@ def _read_binary_blocks(p: str) -> _Blocks:
         if spec is None:
             break
         section, ncols, dtype, _name = spec
+        dtype = dtype.newbyteorder(order)
         rows = counts.get(section, 0)
         nbytes = rows * ncols * dtype.itemsize
         if p_idx + nbytes > n_body:
@@ -403,6 +411,8 @@ def _read_binary_blocks(p: str) -> _Blocks:
                 f"(expected {nbytes} bytes, body has {n_body - p_idx})"
             )
         arr = np.frombuffer(body[p_idx : p_idx + nbytes], dtype=dtype)
+        if not dtype.isnative:
+            arr = arr.astype(dtype.newbyteorder("="))
         blocks[n] = arr.reshape(rows, ncols)
         p_idx += nbytes
 
@@ -410,27 +420,24 @@ def _read_binary_blocks(p: str) -> _Blocks:
 
 
 def _read_blocks(p: str) -> _Blocks:
-    """Read any AmiraMesh data file, ASCII or binary, into its declared blocks."""
-    head = _peek_header(p)
-    if "AmiraMesh BINARY-LITTLE-ENDIAN" in head:
-        return _read_binary_blocks(p)
-    if "ASCII" in head.split("\n", 1)[0]:
+    """Read any AmiraMesh or Avizo data file into its declared blocks: ASCII, or binary in
+    either byte order (the encoding comes from the first line, as for volumes)."""
+    is_ascii, order = _banner_encoding(_peek_header(p, n=256).split("\n", 1)[0], p)
+    if is_ascii:
         return _read_ascii_blocks(p)
-    raise AmiraFormatError(
-        f"{_osp.basename(p)}: not a recognised AmiraMesh header (first bytes: {head[:64]!r})"
-    )
+    return _read_binary_blocks(p, order)
 
 
 def _assemble_spatial_graph(
     p: str,
-    header_lines: List[str],
-    counts: Dict[str, int],
-    specs: Dict[int, Tuple[str, int, np.dtype, str]],
-    blocks: Dict[int, np.ndarray],
+    header_lines: list[str],
+    counts: dict[str, int],
+    specs: dict[int, tuple[str, int, np.dtype, str]],
+    blocks: dict[int, np.ndarray],
 ) -> SpatialGraph:
     """Common reducer: extract the four core fields and route everything else."""
 
-    def _pick(name: str) -> Optional[np.ndarray]:
+    def _pick(name: str) -> np.ndarray | None:
         for n, (_sec, _nc, _dt, nm) in specs.items():
             if nm == name and n in blocks:
                 return blocks[n]
@@ -478,12 +485,12 @@ def _assemble_spatial_graph(
     vertices = _scale_to_A(vertices.astype(np.float64), unit)
     pt_coords = _scale_to_A(pt_coords.astype(np.float64), unit)
 
-    vertex_int: Dict[str, np.ndarray] = {}
-    vertex_float: Dict[str, np.ndarray] = {}
-    edge_int: Dict[str, np.ndarray] = {}
-    edge_float: Dict[str, np.ndarray] = {}
-    point_int: Dict[str, np.ndarray] = {}
-    point_float: Dict[str, np.ndarray] = {}
+    vertex_int: dict[str, np.ndarray] = {}
+    vertex_float: dict[str, np.ndarray] = {}
+    edge_int: dict[str, np.ndarray] = {}
+    edge_float: dict[str, np.ndarray] = {}
+    point_int: dict[str, np.ndarray] = {}
+    point_float: dict[str, np.ndarray] = {}
     consumed = {
         "VertexCoordinates",
         "EdgeConnectivity",
@@ -577,9 +584,9 @@ class SerialSectionStack:
       matched automatically, ``2`` unmatched (no partner across this interface).
     """
 
-    matches: List[np.ndarray]
-    match_types: List[np.ndarray]
-    end_states: List[Tuple[np.ndarray, np.ndarray]]
+    matches: list[np.ndarray]
+    match_types: list[np.ndarray]
+    end_states: list[tuple[np.ndarray, np.ndarray]]
 
     UNMATCHED = 2
 
@@ -622,12 +629,42 @@ def read_serial_section_stack(p: str) -> SerialSectionStack:
     )
 
 
+_LATTICE_DECL_RE = re.compile(r"^\s*Lattice\s*\{\s*(\w+)\s+(\w+)\s*\}\s*(?:=\s*)?@(\d+)(.*)$")
+_LATTICE_TYPES = {"byte": "u1", "sbyte": "i1", "short": "i2", "ushort": "u2", "float": "f4"}
+
+
+def _banner_encoding(first_line: str, p: str) -> tuple[bool, str]:
+    """``(is_ascii, byte_order)`` from an AmiraMesh or Avizo banner (the file's first line).
+
+    ``BINARY-LITTLE-ENDIAN`` is little-endian; plain ``BINARY`` is big-endian in Amira.
+    """
+    if "ASCII" in first_line:
+        return True, "<"
+    if "BINARY-LITTLE-ENDIAN" in first_line:
+        return False, "<"
+    if "BINARY" in first_line:
+        return False, ">"
+    raise AmiraFormatError(
+        f"{_osp.basename(p)}: not an AmiraMesh or Avizo file "
+        f"(first line {first_line.strip()[:60]!r} names no ASCII or BINARY encoding)"
+    )
+
+
 def _parse_volume_header(text: str, p: str):
-    lines = text.splitlines()
+    """Header facts of an image lattice, from the text before its data section.
+
+    The data type, with its byte order, comes from the ``Lattice { <type> <name> } @1``
+    declaration and the first line. Label fields, files with more than one lattice and
+    compressed lattices are refused: none of them can be read as one plain volume.
+    """
+    name = _osp.basename(p)
+    cut = text.find("\n@1\n")
+    header = text if cut < 0 else text[:cut]
+    lines = header.splitlines()
+    is_ascii, order = _banner_encoding(lines[0] if lines else "", p)
     nx = ny = nz = None
     bbox = None
-    dtype: Optional[np.dtype] = None
-    is_ascii = "AmiraMesh 3D ASCII" in text
+    decls = []
     for line in lines:
         m = _LATTICE_DEF_RE.match(line)
         if m:
@@ -637,26 +674,38 @@ def _parse_volume_header(text: str, p: str):
         if m:
             bbox = [float(g) for g in m.groups()]
             continue
-        if "Lattice { byte Data }" in line:
-            dtype = np.dtype(np.uint8)
-        elif "Lattice { sbyte Data }" in line:
-            dtype = np.dtype(np.int8)
-        elif "Lattice { float Data }" in line:
-            dtype = np.dtype("<f4")
+        m = _LATTICE_DECL_RE.match(line)
+        if m:
+            decls.append(m)
 
     if nx is None or ny is None or nz is None:
-        raise AmiraFormatError(f"{_osp.basename(p)}: 'define Lattice nx ny nz' not found")
-    if dtype is None:
+        raise AmiraFormatError(f"{name}: 'define Lattice nx ny nz' not found")
+    if not decls:
+        raise AmiraFormatError(f"{name}: no 'Lattice {{ <type> <name> }} @1' declaration found")
+    if len(decls) > 1:
         raise AmiraFormatError(
-            f"{_osp.basename(p)}: unsupported or missing Lattice data type "
-            f"(expected byte, sbyte or float)"
+            f"{name}: more than one Lattice field ({', '.join(d.group(2) for d in decls)}); "
+            "save the image field alone"
         )
+    type_name, field_name, _n, rest = decls[0].groups()
+    if field_name == "Labels" or re.search(r"^\s*Materials\s*\{", header, re.MULTILINE):
+        raise AmiraFormatError(f"{name}: an Amira label field, not an image volume")
+    if rest.strip().startswith("("):
+        raise AmiraFormatError(
+            f"{name}: compressed lattice {rest.strip()}; save it uncompressed in Amira"
+        )
+    if type_name not in _LATTICE_TYPES:
+        raise AmiraFormatError(
+            f"{name}: unsupported Lattice data type {type_name!r} "
+            "(expected byte, sbyte, short, ushort or float)"
+        )
+    dtype = np.dtype(order + _LATTICE_TYPES[type_name])
     return nx, ny, nz, bbox, dtype, _coordinate_unit(lines), is_ascii
 
 
 def _pixel_size_A(
-    nx: int, bbox: Optional[List[float]], unit: str
-) -> Tuple[float, np.ndarray, np.ndarray]:
+    nx: int, bbox: list[float] | None, unit: str
+) -> tuple[float, np.ndarray, np.ndarray]:
     """Return ``(pixel_size_A, physical_size, transformation)``, all in Å.
 
     Pixel size is the X-extent of the BoundingBox divided by ``nx - 1``. Mirrors
@@ -700,10 +749,11 @@ def _volume_layout(p: str):
 
 def read_amira_volume(
     p: str,
-) -> Tuple[np.ndarray, float, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, float, np.ndarray, np.ndarray]:
     """Load an AmiraMesh image lattice from ``p``.
 
-    Supports ASCII and binary ``byte`` / ``sbyte`` / ``float`` lattices.
+    Supports ASCII and binary ``byte`` / ``sbyte`` / ``short`` / ``ushort`` / ``float``
+    lattices in either byte order; the array comes out in this machine's byte order.
     Returns ``(image, pixel_size_A, physical_size, transformation)``; the last two
     are the BoundingBox's upper and lower (origin) corners ``(x, y, z)`` in Å.
     To read only some slices, use :class:`LazyAmiraVolume`.
@@ -714,7 +764,7 @@ def read_amira_volume(
     if is_ascii:
         with open(p, "rb") as f:
             f.seek(offset)
-            img = np.fromfile(f, dtype=dtype, sep=" ", count=voxels)
+            img = _parse_ascii(f, dtype, voxels, p)
     else:
         img = np.fromfile(p, dtype=dtype, offset=offset, count=voxels)
 
@@ -725,11 +775,13 @@ def read_amira_volume(
     img = img[:voxels]
     if dtype == np.int8:
         img = (img.astype(np.uint8) + 128).astype(np.uint8)
+    elif not img.dtype.isnative:
+        img = img.astype(img.dtype.newbyteorder("="))
     img = img.reshape((nz, ny, nx))
     return img, px, physical_size, transformation
 
 
-class LazyAmiraVolume:
+class LazyAmiraVolume(RawVolume):
     """
     A read-only ``[Z, Y, X]`` view of an Amira image lattice that reads only what is asked.
 
@@ -738,110 +790,128 @@ class LazyAmiraVolume:
     or needs only its top and bottom faces, never holds the whole multi-GB lattice.
     ``downscale`` decimates all three axes on read, exactly like
     ``read_amira_volume(p)[0][::d, ::d, ::d]``: Z indices count decimated slices. An
-    ``sbyte`` lattice is shifted to ``uint8`` as :func:`read_amira_volume` does.
-    ``np.asarray(vol)`` reads the whole (decimated) volume.
+    ``sbyte`` lattice is shifted to ``uint8`` as :func:`read_amira_volume` does; other
+    types keep their type, in this machine's byte order. ``np.asarray(vol)`` reads the
+    whole (decimated) volume.
 
-    ASCII lattices cannot be read part-way; they are read whole on first access and kept.
+    An ASCII lattice is read slab by slab too. Numbers in text have different lengths, so on
+    the first read the data section is parsed once, one slice at a time, to record where
+    each slice starts (kept for the file while it is unchanged, so other views of it are
+    not parsed again); a read then parses only the slices asked for.
 
     :param path: the ``.am`` image file.
     :param downscale: integer decimation step for all three axes (``>= 1``).
     :raises AmiraFormatError: a malformed header, or a binary file shorter than its header
-        says (checked on opening, not halfway through a read).
+        says (checked on opening, not halfway through a read). An ASCII file with fewer
+        values than its header says is refused on its first read.
     """
 
-    ndim = 3
+    format = "amira"
 
     def __init__(self, path: str, downscale: int = 1):
-        d = int(downscale)
-        if d < 1:
-            raise ValueError(f"downscale must be >= 1, got {downscale!r}")
         nx, ny, nz, dtype, px, physical_size, origin, is_ascii, offset = _volume_layout(path)
-        self.path = path
-        self.downscale = d
+        self._ascii = is_ascii
+        super().__init__(
+            path,
+            offset,
+            (nz, ny, nx),
+            dtype,
+            downscale=downscale,
+            shift_signed_bytes=np.dtype(dtype) == np.int8,
+            error=AmiraFormatError,
+        )
         self.pixel_size = px  # Å, of the full-resolution lattice
         self.physical_size = physical_size
         self.origin = origin
-        self._dims = (int(nz), int(ny), int(nx))
-        self._file_dtype = np.dtype(dtype)
-        self._ascii = is_ascii
-        self._offset = offset
-        self._whole: Optional[np.ndarray] = None
-        self.dtype = np.dtype(np.uint8) if self._file_dtype == np.int8 else self._file_dtype
-        self.shape = tuple(-(-n // d) for n in self._dims)
-        if not is_ascii:
-            voxels = nz * ny * nx
-            have = (_osp.getsize(path) - offset) // self._file_dtype.itemsize
-            if have < voxels:
-                raise AmiraFormatError(
-                    f"{_osp.basename(path)}: lattice has {max(have, 0)} voxels, expected {voxels}"
-                )
 
-    def __len__(self) -> int:
-        return self.shape[0]
-
-    def __repr__(self) -> str:
-        return (
-            f"LazyAmiraVolume({self.path!r}, downscale={self.downscale}, shape={self.shape}, "
-            f"dtype={self.dtype})"
-        )
-
-    def __getitem__(self, key) -> np.ndarray:
-        n = self.shape[0]
-        if isinstance(key, (int, np.integer)) and not isinstance(key, bool):
-            k = int(key) + (n if int(key) < 0 else 0)
-            if not 0 <= k < n:
-                raise IndexError(f"slice {int(key)} out of range for a volume of {n} slices")
-            return self._read(range(k, k + 1))[0]
-        if isinstance(key, slice):
-            return self._read(range(*key.indices(n)))
-        raise TypeError(
-            f"LazyAmiraVolume takes one Z index or one Z slice, not {type(key).__name__}"
-        )
-
-    def __array__(self, dtype=None, copy=None) -> np.ndarray:
-        arr = self[:]
-        return arr if dtype is None else arr.astype(dtype, copy=False)
+    def _check_size(self) -> None:
+        if not self._ascii:
+            super()._check_size()
 
     def _read(self, ks: range) -> np.ndarray:
         """Decimated slices ``ks`` as one ``[len(ks), Y', X']`` array."""
-        if self._ascii:
-            if self._whole is None:
-                img = read_amira_volume(self.path)[0]
-                d = self.downscale
-                self._whole = np.ascontiguousarray(img[::d, ::d, ::d])
-            return self._whole[np.asarray(ks, dtype=np.intp)]
-        nz, ny, nx = self._dims
+        if not self._ascii:
+            return super()._read(ks)
+        offsets = _ascii_slice_offsets(self.path, self._offset, self._dims, self._file_dtype)
+        _, ny, nx = self._dims
         d = self.downscale
         plane = ny * nx
-        step_bytes = plane * self._file_dtype.itemsize
         with open(self.path, "rb") as f:
             if d == 1 and ks.step == 1 and len(ks) > 0:
-                # One contiguous run of slices: a single read.
-                f.seek(self._offset + ks.start * step_bytes)
-                out = np.fromfile(f, dtype=self._file_dtype, count=len(ks) * plane)
+                # One contiguous run of slices: a single parse.
+                f.seek(int(offsets[ks.start]))
+                out = _parse_ascii(f, self._file_dtype, len(ks) * plane, self.path, ks.start)
                 if out.size != len(ks) * plane:
                     self._short(ks.stop - 1)
                 out = out.reshape(len(ks), ny, nx)
             else:
                 out = np.empty((len(ks), self.shape[1], self.shape[2]), self._file_dtype)
                 for i, k in enumerate(ks):
-                    f.seek(self._offset + k * d * step_bytes)
-                    raw = np.fromfile(f, dtype=self._file_dtype, count=plane)
+                    f.seek(int(offsets[k * d]))
+                    raw = _parse_ascii(f, self._file_dtype, plane, self.path, k * d)
                     if raw.size != plane:
                         self._short(k)
                     out[i] = raw.reshape(ny, nx)[::d, ::d]
-        if self._file_dtype == np.int8:
-            # Same mapping as read_amira_volume: wrap to uint8, then shift by 128.
-            u = out.view(np.uint8)
-            np.add(u, 128, out=u, casting="unsafe")
-            out = u
-        return out
+        return self._native(out)
 
-    def _short(self, k: int) -> None:
+
+# Slice offsets of ASCII lattices, per file while it is unchanged and per layout read from its
+# header: (path, size, mtime, data offset, dimensions, type) -> offsets.
+_ASCII_OFFSETS: dict[tuple, np.ndarray] = {}
+
+
+def _parse_ascii(f, dtype, count: int, path: str, k: int | None = None) -> np.ndarray:
+    """Up to ``count`` values of an ASCII lattice from ``f``'s position (fewer at the end of
+    the file); ``k`` is the first slice read, for the message.
+
+    :raises AmiraFormatError: text that is not a number before ``count`` values were read.
+    """
+    try:
+        return np.fromfile(f, dtype=dtype, sep=" ", count=count)
+    except ValueError as e:  # NumPy: "could not be read to its end due to unmatched data"
+        where = "" if k is None else f" (from slice {k})"
         raise AmiraFormatError(
-            f"{_osp.basename(self.path)}: file changed since it was opened "
-            f"(slice {k} is cut short)"
-        )
+            f"{_osp.basename(path)}: the lattice holds text that is not a number{where}"
+        ) from e
+
+
+def _ascii_slice_offsets(path: str, offset: int, dims: tuple[int, int, int], dtype) -> np.ndarray:
+    """Byte offsets of the slices of an ASCII lattice (see :func:`_scan_ascii_offsets`),
+    scanned once per file and layout, and kept while the file's size and modification time
+    stay the same."""
+    st = stat(path)
+    layout = (int(offset), tuple(int(n) for n in dims), np.dtype(dtype).str)
+    key = (_osp.realpath(path), st.st_size, st.st_mtime_ns, *layout)
+    if key not in _ASCII_OFFSETS:
+        _ASCII_OFFSETS[key] = _scan_ascii_offsets(path, offset, dims, dtype)
+    return _ASCII_OFFSETS[key]
+
+
+def _scan_ascii_offsets(path: str, offset: int, dims: tuple[int, int, int], dtype) -> np.ndarray:
+    """``nz + 1`` byte offsets of an ASCII lattice: where each full-resolution slice's first
+    value starts, then the end of the last value.
+
+    Parses the data section from ``offset`` one slice at a time (one slice of values in
+    memory) and records the file position after each; NumPy's text parser leaves it at the
+    next value. Anything after the last value (another data block) is not read.
+
+    :raises AmiraFormatError: fewer values than ``nz * ny * nx``, or text that is not a number.
+    """
+    nz, ny, nx = (int(n) for n in dims)
+    plane = ny * nx
+    offsets = np.empty(nz + 1, dtype=np.int64)
+    with open(path, "rb") as f:
+        f.seek(offset)
+        offsets[0] = f.tell()
+        for k in range(nz):
+            got = _parse_ascii(f, dtype, plane, path, k).size
+            if got != plane:
+                raise AmiraFormatError(
+                    f"{_osp.basename(path)}: lattice has {k * plane + got} voxels, "
+                    f"expected {nz * plane}"
+                )
+            offsets[k + 1] = f.tell()
+    return offsets
 
 
 def _find_ascii_lattice_offset(p: str) -> int:
@@ -896,7 +966,7 @@ def _drop_single_point_filaments(coord: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
-def _default_sg_banner(binary: bool = False) -> List[str]:
+def _default_sg_banner(binary: bool = False) -> list[str]:
     year = datetime.now().year
     magic = "# AmiraMesh BINARY-LITTLE-ENDIAN 3.0" if binary else "# ASCII Spatial Graph"
     return [
@@ -908,9 +978,9 @@ def _default_sg_banner(binary: bool = False) -> List[str]:
 
 
 def _merge_extra_fields(
-    sg_dict: Dict[str, np.ndarray],
-    extra: Optional[Dict[str, np.ndarray]],
-) -> Dict[str, np.ndarray]:
+    sg_dict: dict[str, np.ndarray],
+    extra: dict[str, np.ndarray] | None,
+) -> dict[str, np.ndarray]:
     """Right-biased merge: ``extra`` overrides ``sg_dict``."""
     out = dict(sg_dict)
     if extra:
@@ -921,14 +991,14 @@ def _merge_extra_fields(
 
 def _validate_field_lengths(
     sg: SpatialGraph,
-    vertex_int: Dict[str, np.ndarray],
-    vertex_float: Dict[str, np.ndarray],
-    edge_int: Dict[str, np.ndarray],
-    edge_float: Dict[str, np.ndarray],
-    point_int: Dict[str, np.ndarray],
-    point_float: Dict[str, np.ndarray],
+    vertex_int: dict[str, np.ndarray],
+    vertex_float: dict[str, np.ndarray],
+    edge_int: dict[str, np.ndarray],
+    edge_float: dict[str, np.ndarray],
+    point_int: dict[str, np.ndarray],
+    point_float: dict[str, np.ndarray],
 ) -> None:
-    def _check(scope: str, expected: int, fields: Dict[str, np.ndarray]) -> None:
+    def _check(scope: str, expected: int, fields: dict[str, np.ndarray]) -> None:
         for name, arr in fields.items():
             if arr.shape[0] != expected:
                 raise ValueError(
@@ -946,16 +1016,16 @@ def _validate_field_lengths(
 
 def write_spatial_graph(
     p: str,
-    data: Union[np.ndarray, SpatialGraph],
+    data: np.ndarray | SpatialGraph,
     *,
     binary: bool = False,
-    history: Optional[List[str]] = None,
-    vertex_int_fields: Optional[Dict[str, np.ndarray]] = None,
-    vertex_float_fields: Optional[Dict[str, np.ndarray]] = None,
-    edge_int_fields: Optional[Dict[str, np.ndarray]] = None,
-    edge_float_fields: Optional[Dict[str, np.ndarray]] = None,
-    point_int_fields: Optional[Dict[str, np.ndarray]] = None,
-    point_float_fields: Optional[Dict[str, np.ndarray]] = None,
+    history: list[str] | None = None,
+    vertex_int_fields: dict[str, np.ndarray] | None = None,
+    vertex_float_fields: dict[str, np.ndarray] | None = None,
+    edge_int_fields: dict[str, np.ndarray] | None = None,
+    edge_float_fields: dict[str, np.ndarray] | None = None,
+    point_int_fields: dict[str, np.ndarray] | None = None,
+    point_float_fields: dict[str, np.ndarray] | None = None,
 ) -> None:
     """Write a spatial-graph ``.am`` file at ``p``.
 
@@ -1085,7 +1155,7 @@ def write_spatial_graph(
 
     # Decl list: (block_id, section, base, name, source_array). Same shape
     # is consumed by both writers below.
-    decl_blocks: List[Tuple[int, str, str, str, np.ndarray]] = []
+    decl_blocks: list[tuple[int, str, str, str, np.ndarray]] = []
     next_id = 5
     for nm, arr in v_int.items():
         decl_blocks.append((next_id, "VERTEX", "int", nm, arr))
@@ -1124,25 +1194,22 @@ def write_spatial_graph(
 
 def _build_sg_header_text(
     sg: SpatialGraph,
-    v_int: Dict[str, np.ndarray],
-    v_flt: Dict[str, np.ndarray],
-    e_int: Dict[str, np.ndarray],
-    e_flt: Dict[str, np.ndarray],
-    p_int: Dict[str, np.ndarray],
-    p_flt: Dict[str, np.ndarray],
-    decl_blocks: List[Tuple[int, str, str, str, np.ndarray]],
+    v_int: dict[str, np.ndarray],
+    v_flt: dict[str, np.ndarray],
+    e_int: dict[str, np.ndarray],
+    e_flt: dict[str, np.ndarray],
+    p_int: dict[str, np.ndarray],
+    p_flt: dict[str, np.ndarray],
+    decl_blocks: list[tuple[int, str, str, str, np.ndarray]],
     binary: bool,
-    history: Optional[List[str]],
+    history: list[str] | None,
 ) -> str:
     """Return the full text header, ending with ``"# Data section follows\\n"``."""
-    out: List[str] = []
-    for line in _default_sg_banner(binary=binary):
-        out.append(line)
+    out = list(_default_sg_banner(binary=binary))
     if history:
         out.append("")
         out.append("# PANDORICA history:")
-        for h in history:
-            out.append("# " + h if not h.startswith("#") else h)
+        out.extend("# " + h if not h.startswith("#") else h for h in history)
     out.append("")
     out.append(f"define VERTEX {sg.n_vertices}")
     out.append(f"define EDGE {sg.n_edges}")
@@ -1187,7 +1254,7 @@ def _build_sg_header_text(
     return "\n".join(out) + "\n"
 
 
-def _append_units_block(out: List[str], kind: str, names: List[str]) -> None:
+def _append_units_block(out: list[str], kind: str, names: list[str]) -> None:
     out.append(f"    SpatialGraphUnits{kind} {{")
     for nm in names:
         out.append(f"        {nm} {{")
@@ -1200,7 +1267,7 @@ def _append_units_block(out: List[str], kind: str, names: List[str]) -> None:
 def _emit_ascii_data_section(
     f,
     sg: SpatialGraph,
-    decl_blocks: List[Tuple[int, str, str, str, np.ndarray]],
+    decl_blocks: list[tuple[int, str, str, str, np.ndarray]],
 ) -> None:
     """Write the ASCII data blocks (text lines, iso-8859-1 bytes)."""
 
@@ -1237,7 +1304,7 @@ def _emit_ascii_data_section(
 def _emit_binary_data_section(
     f,
     sg: SpatialGraph,
-    decl_blocks: List[Tuple[int, str, str, str, np.ndarray]],
+    decl_blocks: list[tuple[int, str, str, str, np.ndarray]],
 ) -> None:
     """Write little-endian binary blocks; each ``@N`` followed by raw bytes.
 
@@ -1248,17 +1315,15 @@ def _emit_binary_data_section(
     """
 
     def block(n: int, arr: np.ndarray, kind: str, ncols: int) -> None:
-        f.write(f"\n@{n}\n".encode(_ENC))
+        f.write((f"@{n}\n" if n == 1 else f"\n@{n}\n").encode(_ENC))
         if kind == "float":
             buf = np.ascontiguousarray(arr.reshape(-1, ncols)).astype("<f4")
         else:
             buf = np.ascontiguousarray(arr.reshape(-1, ncols)).astype("<i4")
         f.write(buf.tobytes())
 
-    # The four core blocks first. The leading "\n" before "@1" in block()
-    # mirrors the separator the parser tolerates between blocks; the bytes
-    # immediately after "# Data section follows\n" are "\n@1\n..." which
-    # matches what `_read_binary_sg` walks.
+    # Amira's own layout: "# Data section follows\n@1\n<data>\n@2\n<data>...\n" (a
+    # newline before each later marker and after the last block).
     block(1, sg.vertices, "float", 3)
     block(2, sg.edge_connectivity, "int", 2)
     block(3, sg.num_edge_points, "int", 1)
@@ -1267,6 +1332,7 @@ def _emit_binary_data_section(
         flat = np.asarray(arr)
         ncols = flat.shape[1] if flat.ndim > 1 else 1
         block(n, flat, base, ncols)
+    f.write(b"\n")
 
 
 # ---------------------------------------------------------------------------
@@ -1274,7 +1340,7 @@ def _emit_binary_data_section(
 # ---------------------------------------------------------------------------
 
 
-def _default_lattice_banner() -> List[str]:
+def _default_lattice_banner() -> list[str]:
     year = datetime.now().year
     return [
         "# AmiraMesh BINARY-LITTLE-ENDIAN 3.0",
@@ -1284,13 +1350,28 @@ def _default_lattice_banner() -> List[str]:
     ]
 
 
+_LATTICE_TYPE_NAMES = {np.dtype(v).newbyteorder("<"): k for k, v in _LATTICE_TYPES.items()}
+
+
+def _lattice_type_name(dtype) -> str:
+    """Amira's name for a data type the writer supports (``byte``, ``short``, ...)."""
+    dt = np.dtype(dtype).newbyteorder("<")
+    if dt not in _LATTICE_TYPE_NAMES or dt == np.int8:
+        raise ValueError(
+            f"Amira volumes are written as byte, short, ushort or float, not {np.dtype(dtype)}"
+        )
+    return _LATTICE_TYPE_NAMES[dt]
+
+
 def _lattice_header_lines(
     nz: int,
     ny: int,
     nx: int,
     pixel_size_A: float,
-    header: Optional[List[str]] = None,
-) -> List[str]:
+    header: list[str] | None = None,
+    dtype=np.uint8,
+) -> list[str]:
+    type_name = _lattice_type_name(dtype)
     xLen = (nx - 1) * pixel_size_A
     yLen = (ny - 1) * pixel_size_A
     zLen = (nz - 1) * pixel_size_A
@@ -1306,13 +1387,17 @@ def _lattice_header_lines(
         "    Units {",
         '        Coordinates "\xc5"',
         "    }",
-        '    DataWindow "0.000000 255.000000",',
-        f'    Content "{nx}x{ny}x{nz} byte, uniform coordinates",',
+    ]
+    if type_name == "byte":
+        # Other types: no display window; Amira computes one from the data.
+        out.append('    DataWindow "0.000000 255.000000",')
+    out += [
+        f'    Content "{nx}x{ny}x{nz} {type_name}, uniform coordinates",',
         f"    BoundingBox 0 {xLen} 0 {yLen} 0 {zLen},",
         '    CoordType "uniform"',
         "}",
         "",
-        "Lattice { byte Data } @1",
+        f"Lattice {{ {type_name} Data }} @1",
         "",
         "# Data section follows",
         "@1",
@@ -1320,35 +1405,56 @@ def _lattice_header_lines(
     return out
 
 
+class AmiraVolumeWriter(PartialFileWriter):
+    """A binary little-endian AmiraMesh lattice, written as its slices come.
+
+    :meth:`write` takes raw C-order little-endian bytes of ``dtype`` (``uint8``, ``int16``,
+    ``uint16`` or ``float32``) in Z order; the file is ``path`` only once all of
+    ``shape`` = ``(nz, ny, nx)`` came (see :class:`~pandorica.io._raw.PartialFileWriter`).
+    The header is written with ``"\\n"`` line ends on every system.
+    """
+
+    def __init__(
+        self,
+        path: str,
+        shape: tuple[int, int, int],
+        pixel_size_A: float,
+        *,
+        dtype=np.uint8,
+        header: list[str] | None = None,
+    ):
+        if not str(path).endswith(".am"):
+            raise ValueError(f"volume path must end in .am: {path!r}")
+        nz, ny, nx = (int(v) for v in shape)
+        self._head = _lattice_header_lines(nz, ny, nx, pixel_size_A, header, dtype=dtype)
+        super().__init__(path, nz * ny * nx * np.dtype(dtype).itemsize)
+
+    def _begin(self, f) -> None:
+        f.write("".join(line + "\n" for line in self._head).encode("utf-8"))
+
+    def _finish(self, f) -> None:
+        f.write(b"\n")
+
+
 def write_amira_volume_streamed(
     p: str,
     slabs: Iterable[str],
-    shape: Tuple[int, int, int],
+    shape: tuple[int, int, int],
     pixel_size_A: float,
     *,
-    header: Optional[List[str]] = None,
+    dtype=np.uint8,
+    header: list[str] | None = None,
 ) -> None:
-    """Write a binary AmiraMesh byte lattice by concatenating raw ``uint8`` slabs.
+    """Write a binary little-endian AmiraMesh lattice by concatenating raw slabs.
 
-    Each path in ``slabs`` is a raw C-order ``uint8`` dump of a contiguous
-    block of Z-slices; concatenated in order they form the ``(nz, ny, nx)``
-    lattice. Peak memory is a small constant — no array is materialised in
-    RAM.
+    Each path in ``slabs`` is a raw C-order little-endian dump of ``dtype`` (``uint8``,
+    ``int16``, ``uint16`` or ``float32``) holding a contiguous block of Z-slices;
+    concatenated in order they form the ``(nz, ny, nx)`` lattice. The header names the
+    type. Peak memory is a small constant — no array is materialised in RAM. Slabs that do
+    not hold exactly the lattice's bytes raise ``ValueError`` (see :class:`AmiraVolumeWriter`).
     """
-    import shutil
-
-    if not p.endswith(".am"):
-        raise ValueError(f"volume path must end in .am: {p!r}")
-    nz, ny, nx = shape
-    head_lines = _lattice_header_lines(nz, ny, nx, pixel_size_A, header)
-    with open(p, "w", encoding="utf-8") as f:
-        for line in head_lines:
-            f.write(line + "\n")
-    with open(p, "ab") as out:
-        for sp in slabs:
-            with open(sp, "rb") as src:
-                shutil.copyfileobj(src, out, length=1 << 20)
-        out.write(b"\n")
+    with AmiraVolumeWriter(p, shape, pixel_size_A, dtype=dtype, header=header) as w:
+        copy_slab_files(slabs, w)
 
 
 # ---------------------------------------------------------------------------
@@ -1356,7 +1462,7 @@ def write_amira_volume_streamed(
 # ---------------------------------------------------------------------------
 
 
-def sort_tomogram_files(path: str) -> Tuple[List[str], List[Optional[str]]]:
+def sort_tomogram_files(path: str) -> tuple[list[str], list[str | None]]:
     """Discover and pair image + spatial-graph files in a folder.
 
     Returns ``(image_paths, coord_paths)`` lists where ``coord_paths[i]`` is
@@ -1368,17 +1474,23 @@ def sort_tomogram_files(path: str) -> Tuple[List[str], List[Optional[str]]]:
     string (which varies — ``AmiraMesh`` / ``Avizo``, BINARY / ASCII, 2.x /
     3.x). A file that defines a ``Lattice`` is treated as an image volume;
     anything that defines ``VERTEX`` / ``EDGE`` / ``HxSpatialGraph`` is
-    treated as a microtubule graph. Non-Amira images (``.tif`` / ``.mrc`` /
-    ``.rec``) and coords (``.csv``) are accepted by extension.
+    treated as a microtubule graph. Other volumes (``.tif`` / ``.tiff`` /
+    ``.mrc`` / ``.rec``) and IMOD models (``.mod``) are accepted by extension,
+    in any letter case.
 
     If the folder has only graphs (no image volumes), the image list comes
     back empty and the caller can fall back to a graph-only mode.
+
+    :raises ValueError: two volumes with the same file-name stem (``sec01.mrc``
+        and ``sec01.rec``): a graph could not tell which one it belongs to; or an IMOD
+        model and another graph that both match one volume (next to an Amira volume, an
+        IMOD model is left out instead, as it cannot pair with one).
     """
     image_exts = {".tif", ".tiff", ".mrc", ".rec", ".am"}
-    coord_exts = {".csv", ".am"}
+    coord_exts = {".mod", ".am"}
 
-    images: List[str] = []
-    coordinates: List[str] = []
+    images: list[str] = []
+    coordinates: list[str] = []
 
     for fname in listdir(path):
         # Skip hidden files, above all macOS AppleDouble companions ("._<name>")
@@ -1406,7 +1518,7 @@ def sort_tomogram_files(path: str) -> Tuple[List[str], List[Optional[str]]]:
         # Handle .am files (Amira/Avizo) — classify by header CONTENT.
         if ext == ".am":
             try:
-                with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                with open(fpath, encoding="utf-8", errors="ignore") as f:
                     head = f.read(8192).lower()
             except OSError:
                 continue  # skip unreadable files
@@ -1422,13 +1534,33 @@ def sort_tomogram_files(path: str) -> Tuple[List[str], List[Optional[str]]]:
     if not images:
         return [], sorted(coordinates)
 
-    img_path_list: List[str] = []
-    coord_path_list: List[Optional[str]] = []
+    by_stem: dict[str, str] = {}
+    for img in sorted(images):
+        stem = splitext(split(img)[-1])[0].lower()
+        if stem in by_stem:
+            raise ValueError(
+                f"two volumes with the same name stem: {split(by_stem[stem])[-1]} and "
+                f"{split(img)[-1]}; keep one per section"
+            )
+        by_stem[stem] = img
+
+    img_path_list: list[str] = []
+    coord_path_list: list[str | None] = []
     for img in sorted(images):
         img_path_list.append(img)
 
         stem = splitext(split(img)[-1])[0].lower()
         matches = [p for p in coordinates if stem in splitext(split(p)[-1])[0].lower()]
+        if any(m.lower().endswith(".mod") for m in matches) and len(matches) > 1:
+            if img.lower().endswith(".am"):
+                # An IMOD model never pairs with an Amira volume (the caller notes it).
+                matches = [m for m in matches if not m.lower().endswith(".mod")] or matches
+            if len(matches) > 1:
+                names = ", ".join(sorted(split(m)[-1] for m in matches))
+                raise ValueError(
+                    f"more than one graph for the volume {split(img)[-1]}: {names}; keep one "
+                    "per section"
+                )
 
         coord_path_list.append(matches[0] if matches else None)
 
@@ -1437,14 +1569,15 @@ def sort_tomogram_files(path: str) -> Tuple[List[str], List[Optional[str]]]:
 
 __all__ = [
     "AmiraFormatError",
-    "SpatialGraph",
+    "AmiraVolumeWriter",
+    "LazyAmiraVolume",
     "SerialSectionStack",
+    "SpatialGraph",
+    "read_amira_volume",
+    "read_segmented_points",
     "read_serial_section_stack",
     "read_spatial_graph",
-    "read_segmented_points",
-    "read_amira_volume",
-    "LazyAmiraVolume",
-    "write_spatial_graph",
-    "write_amira_volume_streamed",
     "sort_tomogram_files",
+    "write_amira_volume_streamed",
+    "write_spatial_graph",
 ]

@@ -7,15 +7,16 @@
 """Scoring a stitch against a curated ground truth (``pandorica score``)."""
 
 import json
+import os
 
 import numpy as np
 import pytest
 from click.testing import CliRunner
 
 from pandorica.cli import main
-from pandorica.io.amira import read_serial_section_stack
+from pandorica.io.amira import read_serial_section_stack, read_spatial_graph
 from pandorica.stitch import score as sc
-from pandorica.stitch.dataset import Dataset, Section
+from pandorica.stitch.dataset import Dataset, Section, load_dataset
 from pandorica.stitch.stitch import export_stitched
 from pandorica.stitch.transform.solver import make_pose
 
@@ -171,9 +172,13 @@ def test_every_category_is_counted_once():
         (0, 12, 1, 13, 0),  # no evidence
     ]
     r = sc.score_joins(predicted, truth)
-    assert {c: r[c] for c in sc.CATEGORIES} == dict(
-        correct=1, ignored=1, wrong_partner=1, unmatched_end=1, no_evidence=1
-    )
+    assert {c: r[c] for c in sc.CATEGORIES} == {
+        "correct": 1,
+        "ignored": 1,
+        "wrong_partner": 1,
+        "unmatched_end": 1,
+        "no_evidence": 1,
+    }
     assert r["missed"] == 2
     assert r["recall"] == pytest.approx(1 / 3) and r["precision"] == pytest.approx(1 / 5)
     assert r["f1"] == pytest.approx(2 * (1 / 3) * (1 / 5) / (1 / 3 + 1 / 5))
@@ -279,7 +284,7 @@ def test_record_keeps_each_interface_its_own_fit_chained_or_not(tmp_path, chain)
         for i, c in enumerate(cs)
     ]
     fit = [{"along_ratio": 2.0, "depth_slope": 0.3}, {"along_ratio": 1.5, "depth_slope": 0.0}]
-    chain_args = dict(interface_id_pairs=[[(0, 0, 0.1)], []], interface_accepted=[True, False])
+    chain_args = {"interface_id_pairs": [[(0, 0, 0.1)], []], "interface_accepted": [True, False]}
     export_stitched(
         Dataset(folder=str(tmp_path), sections=secs),
         [make_pose()] * 3,
@@ -303,6 +308,23 @@ def test_export_rejects_a_join_fit_of_the_wrong_length(tmp_path):
             write_volume=False,
             interface_join_fit=[None, None],
         )
+
+
+def test_export_writes_a_binary_graph_with_its_labels(tmp_path):
+    ds = _two_sections(tmp_path)
+    written = export_stitched(
+        ds,
+        [make_pose(), make_pose(3.0, 10.0, -5.0)],
+        str(tmp_path / "out"),
+        write_volume=False,
+        interface_id_pairs=[[(0, 0, 0.1), (1, 1, 0.2)]],
+        interface_accepted=[True],
+    )
+    with open(written["graph"], "rb") as f:
+        assert f.readline().startswith(b"# AmiraMesh BINARY-LITTLE-ENDIAN")
+    g = read_spatial_graph(written["graph"])
+    assert {"SectionIdx", "AtJoint"} <= set(g.point_int_fields)
+    assert {"ChainLength", "NJoints"} <= set(g.edge_int_fields)
 
 
 def test_unchained_interface_records_no_joins(tmp_path):
@@ -428,11 +450,83 @@ def test_cli_lists_an_interface_without_joins(tmp_path, monkeypatch):
         ),
         tpath,
     )
-    monkeypatch.setattr("pandorica.stitch.dataset.load_dataset", lambda folder: ds)
+    monkeypatch.setattr("pandorica.stitch.dataset.load_dataset", lambda folder, **kw: ds)
     res = CliRunner().invoke(main, ["score", out, tpath, "--data", str(tmp_path)])
     assert res.exit_code == 0, res.output
     row = next(line for line in res.output.splitlines() if line.startswith("sec0->sec1"))
     assert row.split() == ["sec0->sec1", "0", "0", "0", "60"]
+
+
+def test_record_carries_the_loading_options(tmp_path):
+    ds = _two_sections(tmp_path)
+    ds.load_options = {"pixel_size": None, "force_pixel_size": 12.0, "imod_objects": [1, 3]}
+    export_stitched(ds, [make_pose(), make_pose()], str(tmp_path / "out"), write_volume=False)
+    assert sc.load_record(str(tmp_path / "out"))["load_options"] == ds.load_options
+
+
+def test_load_dataset_records_its_options(tmp_path):
+    import cv2
+
+    assert cv2.imwritemulti(str(tmp_path / "sec01.tif"), [np.zeros((8, 8), np.uint8)] * 3)
+    ds = load_dataset(str(tmp_path), pixel_size=9.0)
+    assert ds.load_options == {"pixel_size": 9.0, "force_pixel_size": None, "imod_objects": None}
+    assert Dataset(folder=".", sections=[]).load_options == {
+        "pixel_size": None,
+        "force_pixel_size": None,
+        "imod_objects": None,
+    }
+
+
+def _scored_output(tmp_path, load_options):
+    """A stitch output of two sections, its record given ``load_options`` (or none)."""
+    ds = _two_sections(tmp_path)
+    out = str(tmp_path / "out")
+    export_stitched(
+        ds,
+        [make_pose(), make_pose(0.0, 30.0, 100.0)],
+        out,
+        write_volume=False,
+        interface_id_pairs=[[(0, 0, 0.1)]],
+        interface_accepted=[True],
+    )
+    path = os.path.join(out, "stitch_record.json")
+    with open(path) as f:
+        record = json.load(f)
+    if load_options is None:
+        record.pop("load_options", None)
+    else:
+        record["load_options"] = load_options
+    with open(path, "w") as f:
+        json.dump(record, f)
+    tpath = str(tmp_path / "truth.json")
+    sc.save_truth(sc.Truth(joins={(0, 0, 1, 0, 0)}, poses={}), tpath)
+    return ds, out, tpath
+
+
+def test_cli_score_reloads_with_the_recorded_options(tmp_path, monkeypatch):
+    opts = {"pixel_size": 9.0, "force_pixel_size": None, "imod_objects": [2]}
+    ds, out, tpath = _scored_output(tmp_path, opts)
+    got = {}
+    monkeypatch.setattr(
+        "pandorica.stitch.dataset.load_dataset", lambda folder, **kw: got.update(kw) or ds
+    )
+    res = CliRunner().invoke(main, ["score", out, tpath, "--data", str(tmp_path)])
+    assert res.exit_code == 0, res.output
+    assert got == {"pixel_size": 9.0, "imod_objects": (2,)}
+    assert "--pixel-size 9" in res.output and "--imod-objects 2" in res.output
+    res = CliRunner().invoke(main, ["score", out, tpath, "--data", str(tmp_path), "--json"])
+    assert json.loads(res.output)["load_options"] == opts
+
+
+def test_cli_score_reloads_an_old_record_as_before(tmp_path, monkeypatch):
+    ds, out, tpath = _scored_output(tmp_path, None)
+    got = {}
+    monkeypatch.setattr(
+        "pandorica.stitch.dataset.load_dataset", lambda folder, **kw: got.update(kw) or ds
+    )
+    res = CliRunner().invoke(main, ["score", out, tpath, "--data", str(tmp_path)])
+    assert res.exit_code == 0, res.output
+    assert got == {} and "reloaded with" not in res.output
 
 
 def test_score_rejects_a_truth_for_other_sections(tmp_path):

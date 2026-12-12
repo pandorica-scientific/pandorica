@@ -30,7 +30,7 @@ from pandorica.stitch.transform.solver import (
 def _make_stack(n_sections=4, m=10, seed=0):
     """GT poses + section graphs whose cross-gap endpoints truly correspond."""
     rng = np.random.default_rng(seed)
-    gt = [dict(IDENTITY)]
+    gt = [IDENTITY]
     step = make_pose(0.5, 6.0, -3.0, 1.0)
     for _ in range(n_sections - 1):
         gt.append(compose_poses(gt[-1], step))
@@ -56,7 +56,7 @@ def _make_stack(n_sections=4, m=10, seed=0):
 
 
 def test_pipeline_runs_and_certifies_clean_stack():
-    gt, coords_list = _make_stack()
+    _gt, coords_list = _make_stack()
     result = core.register_section_stack(coords_list, [0.0] * (len(coords_list) - 1))
 
     assert len(result.poses) == len(coords_list)
@@ -71,9 +71,9 @@ def test_pipeline_recovers_ground_truth_poses():
     gt, coords_list = _make_stack(n_sections=5, m=12, seed=2)
     result = core.register_section_stack(coords_list, [0.0] * (len(coords_list) - 1))
     # Gauge-anchored at section 0; far-section pose should match GT.
-    assert result.poses[-1]["Angle"] == pytest.approx(gt[-1]["Angle"], abs=0.2)
-    assert result.poses[-1]["Tx"] == pytest.approx(gt[-1]["Tx"], abs=1.0)
-    assert result.poses[-1]["Ty"] == pytest.approx(gt[-1]["Ty"], abs=1.0)
+    assert result.poses[-1].angle == pytest.approx(gt[-1].angle, abs=0.2)
+    assert result.poses[-1].tx == pytest.approx(gt[-1].tx, abs=1.0)
+    assert result.poses[-1].ty == pytest.approx(gt[-1].ty, abs=1.0)
 
 
 def _rotated_two_section(angle_deg=90.0, m=16, seed=0):
@@ -84,12 +84,10 @@ def _rotated_two_section(angle_deg=90.0, m=16, seed=0):
     R = rotation_matrix(angle_deg)
     rot = (glob - c) @ R.T + c  # section-1 local = section-0 rotated about centroid
 
-    rows0, rows1 = [], []
-    for i, (g, r) in enumerate(zip(glob, rot)):
-        for z in np.linspace(1500.0, 3000.0, 6):  # sec0 top face (high-z)
-            rows0.append([i, g[0], g[1], z])
-        for z in np.linspace(0.0, 1500.0, 6):  # sec1 bottom face (low-z)
-            rows1.append([i, r[0], r[1], z])
+    top_z = np.linspace(1500.0, 3000.0, 6)  # sec0 top face (high-z)
+    bottom_z = np.linspace(0.0, 1500.0, 6)  # sec1 bottom face (low-z)
+    rows0 = [[i, g[0], g[1], z] for i, g in enumerate(glob) for z in top_z]
+    rows1 = [[i, r[0], r[1], z] for i, r in enumerate(rot) for z in bottom_z]
     return [np.array(rows0, float), np.array(rows1, float)]
 
 
@@ -98,7 +96,7 @@ def test_coarse_angle_seed_recovers_large_rotation():
     coords = _rotated_two_section(angle_deg=90.0)
     res = core.register_section_stack(coords, coarse_angles=[-90.0])
     assert res.interfaces[0].confidence["match_fraction"] > 0.8
-    assert res.poses[1]["Angle"] == pytest.approx(-90.0, abs=2.0)
+    assert res.poses[1].angle == pytest.approx(-90.0, abs=2.0)
 
 
 def test_single_section_is_trivial():
@@ -134,4 +132,4 @@ def test_rotation_seed_aligns_section_frames_offset_beyond_the_distance_gate():
     result = core.register_section_stack([np.array(rows0), np.array(rows1)], [0.0])
     rel = compose_poses(invert_pose(result.poses[0]), result.poses[1])
     assert result.interfaces[0].qc.match_fraction > 0.9
-    assert (rel["Tx"], rel["Ty"]) == pytest.approx(tuple(offset), abs=50.0)
+    assert (rel.tx, rel.ty) == pytest.approx(tuple(offset), abs=50.0)

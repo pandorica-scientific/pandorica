@@ -11,6 +11,7 @@ import pytest
 
 from pandorica.stitch.matching import matcher as mt
 from pandorica.stitch.matching.mt_endpoints import face_endpoints
+from tests.ends import ends
 from pandorica.stitch.chain import (
     chain_filaments,
     compute_chain_labels,
@@ -47,7 +48,7 @@ def test_uncrosser_swaps_rung_swap():
     mov = [_ep(10, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), _ep(11, (1.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
     # Start from the X-crossed assignment: (0->11), (1->10).
     crossed = [(0, 1, 0.5), (1, 0, 0.5)]
-    out = mt.uncross_pairs(crossed, ref, mov, rho=1.0, neighbour_rho=5.0)
+    out = mt.uncross_pairs(crossed, ends(ref), ends(mov), rho=1.0, neighbour_rho=5.0)
     # After uncrossing we expect the parallel pairing.
     pairing = {r: c for r, c, _ in out}
     assert pairing[0] == 0
@@ -58,8 +59,29 @@ def test_uncrosser_leaves_good_pairing_alone():
     ref = [_ep(0, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0)), _ep(1, (0.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
     mov = [_ep(10, (1.0, 0.0, 0.0), (1.0, 0.0, 0.0)), _ep(11, (1.0, 2.0, 0.0), (0.0, 1.0, 0.0))]
     parallel = [(0, 0, 0.5), (1, 1, 0.5)]
-    out = mt.uncross_pairs(parallel, ref, mov, rho=1.0)
+    out = mt.uncross_pairs(parallel, ends(ref), ends(mov), rho=1.0)
     assert {(r, c) for r, c, _ in out} == {(0, 0), (1, 1)}
+
+
+def test_uncrosser_never_reuses_a_moving_tip():
+    # Pair 0 swaps with pair 1, then again with pair 2 in the same pass. Before the fix the
+    # second swap handed pair 2 the moving tip pair 0 had already given away, so one moving
+    # tip ended in two pairs and another was lost.
+    up = (0.0, 0.0, 1.0)
+    ref = [
+        _ep(0, (2.0, 3.0, 0.0), up),
+        _ep(1, (-3.0, -2.0, 0.0), up),
+        _ep(2, (-2.0, -2.0, 0.0), up),
+    ]
+    mov = [
+        _ep(10, (-1.0, -3.0, 0.0), up),
+        _ep(11, (3.0, -2.0, 0.0), up),
+        _ep(12, (3.0, 2.0, 0.0), up),
+    ]
+    start = [(0, 0, 0.0), (1, 1, 0.0), (2, 2, 0.0)]
+    out = mt.uncross_pairs(start, ends(ref), ends(mov), rho=1.0, neighbour_rho=10.0)
+    assert sorted(m for _, m, _ in out) == [0, 1, 2]
+    assert sorted(r for r, _, _ in out) == [0, 1, 2]
 
 
 # --------------------------------------------------------------------------- #
@@ -77,7 +99,7 @@ def test_smoothness_drops_kinked_pair():
         _ep(11, (10.0, 0.0, 0.0), (0.0, 1.0, 0.0)),  # 90° kink
     ]
     matches = [(0, 0, 0.1), (1, 1, 0.1)]
-    out = mt.filter_pair_smoothness(matches, ref, mov, max_tangent_deg=30.0)
+    out = mt.filter_pair_smoothness(matches, ends(ref), ends(mov), max_tangent_deg=30.0)
     survivors = {(r, c) for r, c, _ in out}
     assert (0, 0) in survivors
     assert (1, 1) not in survivors
@@ -90,7 +112,7 @@ def test_smoothness_drops_sideways_offset_pair():
     ref = [_ep(0, (0.0, 0.0, 0.0), (1.0, 0.0, 0.0))]
     mov = [_ep(10, (0.0, 5.0, 0.0), (1.0, 0.0, 0.0))]
     matches = [(0, 0, 0.1)]
-    out = mt.filter_pair_smoothness(matches, ref, mov)
+    out = mt.filter_pair_smoothness(matches, ends(ref), ends(mov))
     assert out == []  # chord (+Y) perpendicular to tangents (+X) → rejected
 
 
@@ -104,7 +126,7 @@ def test_smoothness_keeps_gently_curved_pair():
     ref = [_ep(0, (0.0, 0.0, 0.0), (math.cos(ang_a), math.sin(ang_a), 0.0))]
     mov = [_ep(10, (3.0, 0.4, 0.0), (math.cos(ang_b), math.sin(ang_b), 0.0))]
     matches = [(0, 0, 0.1)]
-    out = mt.filter_pair_smoothness(matches, ref, mov)
+    out = mt.filter_pair_smoothness(matches, ends(ref), ends(mov))
     assert out == matches  # curvature within budget → kept
 
 
@@ -115,7 +137,7 @@ def test_smoothness_skips_near_vertical_pair():
     ref = [_ep(0, (0.0, 0.0, 0.0), (0.01, 0.0, 1.0))]  # almost pure Z
     mov = [_ep(10, (0.5, 0.0, 0.0), (0.0, 0.01, 1.0))]  # almost pure Z, different XY
     matches = [(0, 0, 0.1)]
-    out = mt.filter_pair_smoothness(matches, ref, mov, max_tangent_deg=30.0)
+    out = mt.filter_pair_smoothness(matches, ends(ref), ends(mov), max_tangent_deg=30.0)
     assert out == matches  # near-vertical → kept
 
 
@@ -315,10 +337,10 @@ def test_orient_joins_the_tips_face_endpoints_picks_on_flat_pieces(n_sections):
     pieces = pieces[:n_sections]
     coords = np.concatenate(pieces)
     out = orient_chain_blocks(coords, np.repeat(np.arange(n_sections), 2))
-    top = face_endpoints(pieces[0], "top", np.inf)[0]["pos"]
+    top = face_endpoints(pieces[0], "top", np.inf).pos[0]
     assert np.allclose(out[1, 1:4], top)
     for k in range(1, n_sections):
-        bottom = face_endpoints(pieces[k], "bottom", np.inf)[0]["pos"]
+        bottom = face_endpoints(pieces[k], "bottom", np.inf).pos[0]
         assert np.allclose(out[2 * k, 1:4], bottom)
 
 
@@ -407,9 +429,12 @@ def test_labels_local_vs_overall_distinguish():
 def test_matcher_id_pairs_feed_into_chain():
     # Two sections, three MTs each, identity correspondence with small shift.
     ref = [_ep(i, (i * 10.0, 0.0, 0.0)) for i in (101, 102, 103)]
-    mov = [_ep(i, (i_x * 10.0 + 0.5, 0.0, 0.0)) for i, i_x in zip((201, 202, 203), (101, 102, 103))]
+    mov = [
+        _ep(i, (i_x * 10.0 + 0.5, 0.0, 0.0))
+        for i, i_x in zip((201, 202, 203), (101, 102, 103), strict=True)
+    ]
     # Match section 0 → section 1.
-    matches, _, _, conf, id_pairs = mt.match_sections(ref, mov, rho=10.0)
+    matches, _, _, conf, id_pairs = mt.match_sections(ends(ref), ends(mov), rho=10.0)
     assert conf["match_fraction"] > 0
     assert len(id_pairs) == len(matches)
 

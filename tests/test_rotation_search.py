@@ -18,16 +18,19 @@ import pytest
 from pandorica.stitch.coarse import rotation_search as rs
 from pandorica.stitch.geometry import median_nn_spacing
 from pandorica.stitch.transform.solver import rotation_matrix
+from tests.ends import ends
 
 
 def _eps(xy, ids=None):
-    """Build endpoint dicts (zero dir → distance-only matching) from [M,2] xy."""
+    """Ends with zero directions (distance-only matching) from [M,2] xy."""
     xy = np.asarray(xy, float)
     ids = range(len(xy)) if ids is None else ids
-    return [
-        {"id": int(i), "pos": np.array([p[0], p[1], 0.0]), "dir": np.zeros(3)}
-        for i, p in zip(ids, xy)
-    ]
+    return ends(
+        [
+            {"id": int(i), "pos": np.array([p[0], p[1], 0.0]), "dir": np.zeros(3)}
+            for i, p in zip(ids, xy, strict=True)
+        ]
+    )
 
 
 def _rot(xy, deg, about):

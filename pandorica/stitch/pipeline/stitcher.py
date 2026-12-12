@@ -20,21 +20,28 @@ The **CPD coarse rotation** (``cpd_coarse=True``) is decoy-robust and recovers �
 rotations from a cold start, routing the coarse stage through the multi-seed CPD search.
 """
 
+from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional
 
 from pandorica.stitch.coarse.coarse_hybrid import (
     hybrid_coarse,
     HybridCoarseResult,
 )
 from pandorica.stitch.matching.mt_endpoints import FACE_ZONE_A
+from pandorica.stitch.matching.matcher import MatchSettings
 from pandorica.stitch.pipeline.core import (
+    CutSettings,
+    StitchResult,
+    check_section_names,
+    gate_coarse_scale,
     register_section_stack,
     register_warps_to_coarse,
     rescue_coarse_poses,
-    gate_coarse_scale,
-    StitchResult,
+    warp_cuts,
 )
+from pandorica.stitch.pipeline.parallel import CutPool, cut_pool
+from pandorica.stitch.transform.warp import WarpSettings
 from pandorica.stitch.transform.solver import (
     Pose,
     compose_poses,
@@ -46,22 +53,22 @@ from pandorica.stitch.transform.solver import (
 class SerialStitchResult:
     """Stitch result: the base stitch + the hybrid-coarse records."""
 
-    poses: List[dict]
+    poses: list[Pose]
     base: StitchResult
     hybrid: HybridCoarseResult
     accepted: bool = field(default=False)
     # MT rotation rescues (image-coarse path only): per entry
     # ``(k, image_angle, mt_angle, image_match, mt_match)``.
-    rescues: List = field(default_factory=list)
+    rescues: list = field(default_factory=list)
     # MT scale-gates (image-coarse path only): interfaces where the image scale was
     # dropped because rotation-only matched the MTs better. Per entry
     # ``(k, image_det, full_match, rot_match)``.
-    scale_gates: List = field(default_factory=list)
+    scale_gates: list = field(default_factory=list)
 
 
 def stitch_sections(
     coords_list,
-    coarse_poses: Optional[List[Pose]] = None,
+    coarse_poses: list[Pose] | None = None,
     face_zone_A: float = FACE_ZONE_A,
     allow_scale: bool = False,
     lambda_scale: float = 1.0,
@@ -78,7 +85,10 @@ def stitch_sections(
     warp_pad: float = 0.1,
     qc_min_match_fraction: float = 0.3,
     qc_max_shift_incoherence_rho: float = 2.5,
-    progress: Optional[Callable[[str, int, int], None]] = None,
+    progress: Callable[[str, int, int], None] | None = None,
+    workers: int = 1,
+    pool: CutPool | None = None,
+    section_names: Sequence[str] | None = None,
     **match_kwargs,
 ) -> SerialStitchResult:
     """
@@ -100,159 +110,199 @@ def stitch_sections(
         flagged coarse interfaces.
     :param warp_* / qc_*: TPS-warp and per-interface QC thresholds, forwarded to the
         base pipeline.
-    :param progress: optional ``(phase, k, n_interfaces)`` callback, fired once per
-        interface as it is solved. ``phase`` is ``"coarse"`` (rotation search) then
-        ``"register"`` (match + warp); lets a caller stream live progress for a long
-        stack instead of going silent until the whole solve returns.
+    :param progress: optional ``(phase, k, n)`` callback, fired as interface ``k`` is
+        finished; ``n`` is the number of interfaces in the phase. ``phase`` is ``"coarse"``
+        (rotation search) then ``"register"`` (match + warp) without coarse poses, and
+        ``"warp"`` then ``"rescue-warp"`` (the re-warped interfaces) with them. With several
+        workers the interfaces finish in any order. Lets a caller stream live progress for a
+        long stack instead of going silent until the whole solve returns.
+    :param workers: processes that register the interfaces side by side (see
+        :func:`.parallel.cut_pool`); ``1`` registers them one after another, in this process.
+        The results are the same.
+    :param section_names: the names of the sections, so that a cut that fails is named as
+        the log names it (``"a->b"``); by default it is named by its index.
+    :param pool: a pool already open (it overrides ``workers``), so the image fill can share
+        it.
     :param face_zone_A / allow_scale / lambda_scale / match_kwargs: forwarded to the
         coarse + base pipeline.
     :return: a ``SerialStitchResult``. ``accepted`` requires the base pipeline to accept
         and no flagged coarse interface.
     """
-    rescues: List = []
-    scale_gates: List = []
-    if coarse_poses is not None:
-        # Image-coarse mode (the coarse→fine default): the global pose — translation,
-        # rotation, anisotropic scale — is already fixed by the image and applied to
-        # the MTs upstream. Skip the MT point-cloud coarse and the MT pose-solve; the
-        # MTs only drive the fine residual warp here (register_warps_to_coarse). The
-        # "coarse rotation" we report per interface is just the relative image-pose
-        # angle, so interface_rows / continuity logging keep working.
-        warp_kw = dict(
-            face_zone_A=face_zone_A,
-            warp_eps=warp_eps,
-            warp_omega_max=warp_omega_max,
-            warp_grid_n=warp_grid_n,
-            warp_pad=warp_pad,
-            qc_min_match_fraction=qc_min_match_fraction,
-            qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
-            warp_tangent_weight=warp_tangent_weight,
-            cut_vertical_jog_rho=cut_vertical_jog_rho,
-        )
-        base = register_warps_to_coarse(
-            coords_list,
-            coarse_poses,
-            progress=(lambda k, ntot: progress("warp", k, ntot)) if progress else None,
-            **warp_kw,
-            **match_kwargs,
-        )
-        # MT rotation rescue: on any interface where the image coarse rotation failed
-        # (the MT match collapsed below the gate), re-estimate the rotation from the
-        # dense MTs and adopt it only when it confidently beats the gate; then re-warp.
-        rescue_sk = (
-            {"use_cpd": True, "cpd_w": cpd_w, "cpd_seeds": cpd_seeds, "cpd_quantile": cpd_quantile}
-            if cpd_coarse
-            else None
-        )
-        # Trigger the rescue on the UN-bootstrapped single-pass match: the warp
-        # bootstrap can lift a collapsed interface above the gate, which would hide a
-        # grossly wrong rotation from the rescue (and the rescue compares single-pass
-        # MT vs single-pass image, so the signals must match).
-        coarse_poses, rescues = rescue_coarse_poses(
-            coords_list,
-            list(coarse_poses),
-            [
-                it.confidence.get("match_fraction_single", it.qc.match_fraction)
-                for it in base.interfaces
-            ],
-            face_zone_A=face_zone_A,
-            match_gate=qc_min_match_fraction,
-            search_kwargs=rescue_sk,
-            **match_kwargs,
-        )
-        # Scale-gate: drop an image-coarse scale the MTs reject (rotation-only matches
-        # clearly better). The affine refine can overfit a both-axes stretch that the
-        # rotation rescue above never catches — such an interface still matches above the
-        # gate, it just warps the volume corner. Runs on the (possibly rescued) chain;
-        # the two passes target disjoint interfaces.
-        # Reuse the first pass's full-pose match for the scale-gate (the score it would
-        # otherwise re-register); force a fresh score on any rescued interface, whose rel
-        # changed so the first-pass match no longer describes it.
-        rescued_ks = {r[0] for r in rescues}
-        reused_full_mf = [
-            None if k in rescued_ks else base.interfaces[k].confidence.get("match_fraction_search")
-            for k in range(len(base.interfaces))
-        ]
-        coarse_poses, scale_gates = gate_coarse_scale(
-            coords_list,
-            list(coarse_poses),
-            face_zone_A=face_zone_A,
-            match_gate=qc_min_match_fraction,
-            full_match_fractions=reused_full_mf,
-            **match_kwargs,
-        )
-        if rescues or scale_gates:
-            # Only the rescued/gated interfaces changed their relative pose; every other
-            # interface's relative pose — and hence its warp residual — is invariant to the
-            # upstream correction, so re-warp ONLY the changed interfaces and reuse the rest
-            # from the first pass. (The blanket re-pass over all interfaces was the bulk of
-            # the Monopoles 2x: 2 interfaces rescued, all 10 re-warped.)
-            changed = sorted({r[0] for r in rescues} | {g[0] for g in scale_gates})
-            new_ifaces = list(base.interfaces)
-            for j, k in enumerate(changed):
-                if progress is not None:
-                    progress("rescue-warp", j, len(changed))
-                one = register_warps_to_coarse(
-                    coords_list[k : k + 2],
-                    coarse_poses[k : k + 2],
-                    **warp_kw,
-                    **match_kwargs,
-                )
-                if one.interfaces:
-                    new_ifaces[k] = one.interfaces[0]
-            base = StitchResult(
-                poses=[dict(p) for p in coarse_poses],
-                interfaces=new_ifaces,
-                accepted=all(r.qc.accepted for r in new_ifaces),
-            )
-        rels = [
-            compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1])
-            for k in range(len(coarse_poses) - 1)
-        ]
-        hybrid = HybridCoarseResult(angles=[float(r["Angle"]) for r in rels], records=[])
-    else:
-        search_kwargs = None
-        if cpd_coarse:
-            search_kwargs = {
-                "use_cpd": True,
-                "cpd_w": cpd_w,
-                "cpd_seeds": cpd_seeds,
-                "cpd_quantile": cpd_quantile,
+    check_section_names(section_names, len(coords_list))
+    with nullcontext(pool) if pool is not None else cut_pool(workers) as pool:
+        rescues: list = []
+        scale_gates: list = []
+        if coarse_poses is not None:
+            # Image-coarse mode (the coarse→fine default): the global pose — translation,
+            # rotation, anisotropic scale — is already fixed by the image and applied to
+            # the MTs upstream. Skip the MT point-cloud coarse and the MT pose-solve; the
+            # MTs only drive the fine residual warp here (register_warps_to_coarse). The
+            # "coarse rotation" we report per interface is just the relative image-pose
+            # angle, so interface_rows / continuity logging keep working.
+            # How a cut is matched and warped: the main pass, the rotation rescue and the
+            # scale check all warp with these, so the checks judge a pose as it will be used.
+            warp_kw = {
+                "face_zone_A": face_zone_A,
+                "warp_eps": warp_eps,
+                "warp_omega_max": warp_omega_max,
+                "warp_grid_n": warp_grid_n,
+                "warp_pad": warp_pad,
+                "warp_tangent_weight": warp_tangent_weight,
+                "cut_vertical_jog_rho": cut_vertical_jog_rho,
             }
-        hybrid = hybrid_coarse(
-            coords_list,
-            face_zone_A=face_zone_A,
-            continuity_tol=continuity_tol,
-            search_kwargs=search_kwargs,
-            progress=((lambda k, ntot, ang: progress("coarse", k, ntot)) if progress else None),
-        )
-        base = register_section_stack(
-            coords_list,
-            coarse_angles=hybrid.angles,
-            face_zone_A=face_zone_A,
-            allow_scale=allow_scale,
-            lambda_scale=lambda_scale,
-            warp_eps=warp_eps,
-            warp_omega_max=warp_omega_max,
-            warp_tangent_weight=warp_tangent_weight,
-            cut_vertical_jog_rho=cut_vertical_jog_rho,
-            warp_grid_n=warp_grid_n,
-            warp_pad=warp_pad,
-            qc_min_match_fraction=qc_min_match_fraction,
-            qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
-            progress=((lambda k, ntot: progress("register", k, ntot)) if progress else None),
-            **match_kwargs,
-        )
+            base = register_warps_to_coarse(
+                coords_list,
+                coarse_poses,
+                progress=(lambda k, ntot: progress("warp", k, ntot)) if progress else None,
+                pool=pool,
+                section_names=section_names,
+                qc_min_match_fraction=qc_min_match_fraction,
+                qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
+                **warp_kw,
+                **match_kwargs,
+            )
+            # MT rotation rescue: on any interface where the image coarse rotation failed
+            # (the MT match collapsed below the gate), re-estimate the rotation from the
+            # dense MTs and adopt it only when it confidently beats the gate; then re-warp.
+            rescue_sk = (
+                {
+                    "use_cpd": True,
+                    "cpd_w": cpd_w,
+                    "cpd_seeds": cpd_seeds,
+                    "cpd_quantile": cpd_quantile,
+                }
+                if cpd_coarse
+                else None
+            )
+            # Trigger the rescue on the UN-bootstrapped single-pass match: the warp
+            # bootstrap can lift a collapsed interface above the gate, which would hide a
+            # grossly wrong rotation from the rescue (and the rescue compares single-pass
+            # MT vs single-pass image, so the signals must match).
+            coarse_poses, rescues = rescue_coarse_poses(
+                coords_list,
+                list(coarse_poses),
+                [
+                    it.confidence.get("match_fraction_single", it.qc.match_fraction)
+                    for it in base.interfaces
+                ],
+                match_gate=qc_min_match_fraction,
+                search_kwargs=rescue_sk,
+                pool=pool,
+                section_names=section_names,
+                **warp_kw,
+                **match_kwargs,
+            )
+            # Scale-gate: drop an image-coarse scale the MTs reject (rotation-only matches
+            # clearly better). The affine refine can overfit a both-axes stretch that the
+            # rotation rescue above never catches — such an interface still matches above the
+            # gate, it just warps the volume corner. Runs on the (possibly rescued) chain;
+            # the two passes target disjoint interfaces.
+            # Reuse the first pass's full-pose match for the scale-gate (the score it would
+            # otherwise re-register); force a fresh score on any rescued interface, whose rel
+            # changed so the first-pass match no longer describes it.
+            rescued_ks = {r[0] for r in rescues}
+            reused_full_mf = [
+                (
+                    None
+                    if k in rescued_ks
+                    else base.interfaces[k].confidence.get("match_fraction_search")
+                )
+                for k in range(len(base.interfaces))
+            ]
+            coarse_poses, scale_gates = gate_coarse_scale(
+                coords_list,
+                list(coarse_poses),
+                match_gate=qc_min_match_fraction,
+                full_match_fractions=reused_full_mf,
+                pool=pool,
+                section_names=section_names,
+                **warp_kw,
+                **match_kwargs,
+            )
+            if rescues or scale_gates:
+                # Only the rescued/gated interfaces changed their relative pose; every other
+                # interface's relative pose — and hence its warp residual — is invariant to the
+                # upstream correction, so re-warp ONLY the changed interfaces and reuse the rest
+                # from the first pass. (The blanket re-pass over all interfaces was the bulk of
+                # the Monopoles 2x: 2 interfaces rescued, all 10 re-warped.)
+                changed = sorted({r[0] for r in rescues} | {g[0] for g in scale_gates})
+                cut = CutSettings(
+                    face_zone_A=face_zone_A,
+                    match=MatchSettings(**match_kwargs),
+                    warp=WarpSettings(
+                        warp_eps, warp_omega_max, warp_grid_n, warp_pad, warp_tangent_weight
+                    ),
+                    qc_min_match_fraction=qc_min_match_fraction,
+                    qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
+                    cut_vertical_jog_rho=cut_vertical_jog_rho,
+                )
+                redone = warp_cuts(
+                    coords_list,
+                    coarse_poses,
+                    changed,
+                    cut,
+                    pool,
+                    (lambda k, ntot: progress("rescue-warp", k, ntot)) if progress else None,
+                    section_names,
+                )
+                new_ifaces = list(base.interfaces)
+                for k, interface in zip(changed, redone, strict=True):
+                    new_ifaces[k] = interface
+                base = StitchResult(
+                    poses=list(coarse_poses),
+                    interfaces=new_ifaces,
+                    accepted=all(r.qc.accepted for r in new_ifaces),
+                )
+            rels = [
+                compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1])
+                for k in range(len(coarse_poses) - 1)
+            ]
+            hybrid = HybridCoarseResult(angles=[float(r.angle) for r in rels], records=[])
+        else:
+            search_kwargs = None
+            if cpd_coarse:
+                search_kwargs = {
+                    "use_cpd": True,
+                    "cpd_w": cpd_w,
+                    "cpd_seeds": cpd_seeds,
+                    "cpd_quantile": cpd_quantile,
+                }
+            hybrid = hybrid_coarse(
+                coords_list,
+                face_zone_A=face_zone_A,
+                continuity_tol=continuity_tol,
+                search_kwargs=search_kwargs,
+                progress=((lambda k, ntot, ang: progress("coarse", k, ntot)) if progress else None),
+            )
+            base = register_section_stack(
+                coords_list,
+                coarse_angles=hybrid.angles,
+                face_zone_A=face_zone_A,
+                allow_scale=allow_scale,
+                lambda_scale=lambda_scale,
+                warp_eps=warp_eps,
+                warp_omega_max=warp_omega_max,
+                warp_tangent_weight=warp_tangent_weight,
+                cut_vertical_jog_rho=cut_vertical_jog_rho,
+                warp_grid_n=warp_grid_n,
+                warp_pad=warp_pad,
+                qc_min_match_fraction=qc_min_match_fraction,
+                qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
+                progress=((lambda k, ntot: progress("register", k, ntot)) if progress else None),
+                pool=pool,
+                section_names=section_names,
+                **match_kwargs,
+            )
 
-    # A flagged coarse interface = the rotation is not trustworthy (ambiguous /
-    # unresolved by continuity). Do not silently accept it.
-    coarse_ok = not any(rec.flagged for rec in hybrid.records)
-    accepted = base.accepted and coarse_ok
-    return SerialStitchResult(
-        poses=base.poses,
-        base=base,
-        hybrid=hybrid,
-        accepted=accepted,
-        rescues=rescues,
-        scale_gates=scale_gates,
-    )
+        # A flagged coarse interface = the rotation is not trustworthy (ambiguous /
+        # unresolved by continuity). Do not silently accept it.
+        coarse_ok = not any(rec.flagged for rec in hybrid.records)
+        accepted = base.accepted and coarse_ok
+        return SerialStitchResult(
+            poses=base.poses,
+            base=base,
+            hybrid=hybrid,
+            accepted=accepted,
+            rescues=rescues,
+            scale_gates=scale_gates,
+        )

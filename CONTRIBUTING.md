@@ -73,8 +73,11 @@ merging.
 4. **Add or update tests.** The test suite must run without the large
    datasets (`@pytest.mark.data` covers data-dependent tests). Run
    `pytest` locally before pushing.
-5. **Follow the existing style.** Run `black` and `flake8` (configured in
-   `pyproject.toml` / `setup.cfg`) before committing.
+5. **Follow the existing style.** Run `black`, `flake8` and `ruff check` on
+   `pandorica`, `tests` and `scripts` before committing (configured in
+   `pyproject.toml` and `.flake8`; the CI runs all three). Ruff checks for
+   older syntax, needless copies, unsafe `zip` calls and similar slips; give
+   each `zip` an explicit `strict=`.
 6. **Sign off every commit** as described above.
 7. **Open a pull request** against `main` with a clear description of what
    changed and why.

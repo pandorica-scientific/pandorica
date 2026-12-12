@@ -32,7 +32,8 @@ the multiplicative scale drift greedy accumulates. A unit-scale chain satisfies 
 exactly, so clean data is still recovered without bias.
 """
 
-from typing import Dict, List, Sequence, Tuple
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -41,25 +42,7 @@ from pandorica.stitch.matching.mt_transform import (
     fit_rigid_transform_2d,
 )
 
-Pose = Dict[str, float]  # {Angle (deg), Tx, Ty, Scale} + optional linear part L00..L11
-Interface = Tuple[np.ndarray, np.ndarray]  # (A_k on section k, B_k on section k+1)
-
-# The 2x2 linear part L = [[L00, L01], [L10, L11]] (so x' = L @ x + t) is the SOURCE OF
-# TRUTH for apply/compose/invert: it composes EXACTLY (matrix multiply) and carries
-# anisotropy + shear, neither of which a single scalar Scale can. Angle and Scale are the
-# derived polar-decomposition VIEW (Angle = polar rotation, Scale = sqrt|det|) for logging
-# and rotation comparisons. Build poses with make_pose / pose_from_matrix, which keep both
-# in step.
-IDENTITY: Pose = {
-    "Angle": 0.0,
-    "Tx": 0.0,
-    "Ty": 0.0,
-    "Scale": 1.0,
-    "L00": 1.0,
-    "L01": 0.0,
-    "L10": 0.0,
-    "L11": 1.0,
-}
+Interface = tuple[np.ndarray, np.ndarray]  # (A_k on section k, B_k on section k+1)
 
 
 def rotation_matrix(angle_deg: float) -> np.ndarray:
@@ -69,16 +52,11 @@ def rotation_matrix(angle_deg: float) -> np.ndarray:
     return np.array([[c, -s], [s, c]])
 
 
-def linear_part(pose: Pose) -> np.ndarray:
-    """The 2x2 linear map ``L`` (``x' = L @ x + t``)."""
-    return np.array([[pose["L00"], pose["L01"]], [pose["L10"], pose["L11"]]], float)
-
-
-def _polar_angle_scale(L: np.ndarray) -> Tuple[float, float]:
+def _polar_angle_scale(L: np.ndarray) -> tuple[float, float]:
     """Derived similarity VIEW of a 2x2: ``(polar-rotation angle deg, sqrt|det| scale)``.
 
     Lossy by design — anisotropy/shear cannot be captured by one angle + one scale; the
-    full geometry lives in the ``L*`` keys. This view gives logging and rotation
+    full geometry lives in the linear part. This view gives logging and rotation
     comparisons a representative rotation and magnitude.
     """
     U, _s, Vt = np.linalg.svd(L)
@@ -88,66 +66,152 @@ def _polar_angle_scale(L: np.ndarray) -> Tuple[float, float]:
     return angle, scale
 
 
-def pose_from_matrix(L: np.ndarray, t: np.ndarray) -> Pose:
-    """Build a Pose from a 2x2 linear map ``L`` and translation ``t`` (the affine truth).
+@dataclass(frozen=True)
+class Pose:
+    """A 2-D affine pose ``x' = L @ x + t``, in Å unless said otherwise.
 
-    ``Angle``/``Scale`` are filled as the derived similarity view.
+    The 2x2 linear part ``L = [[l00, l01], [l10, l11]]`` is the SOURCE OF TRUTH for apply,
+    compose and inverse: it composes EXACTLY (matrix multiply) and carries anisotropy and
+    shear, neither of which a single scalar scale can. ``angle`` (degrees) and ``scale`` are
+    the derived polar-decomposition VIEW (polar rotation, ``sqrt|det L|``) for logging and
+    rotation comparisons, filled when the pose is made. Make poses with :meth:`from_matrix`
+    or :func:`make_pose`, which keep the two in step.
+
+    A pose is written to the stitch record as the dictionary of :meth:`to_dict`, with the
+    keys ``Angle, Tx, Ty, Scale, L00, L01, L10, L11``.
     """
-    L = np.asarray(L, float)
-    t = np.asarray(t, float)
-    angle, scale = _polar_angle_scale(L)
-    return {
-        "Angle": angle,
-        "Tx": float(t[0]),
-        "Ty": float(t[1]),
-        "Scale": scale,
-        "L00": float(L[0, 0]),
-        "L01": float(L[0, 1]),
-        "L10": float(L[1, 0]),
-        "L11": float(L[1, 1]),
-    }
+
+    angle: float = 0.0
+    tx: float = 0.0
+    ty: float = 0.0
+    scale: float = 1.0
+    l00: float = 1.0
+    l01: float = 0.0
+    l10: float = 0.0
+    l11: float = 1.0
+
+    @classmethod
+    def from_matrix(cls, L: np.ndarray, t: np.ndarray) -> "Pose":
+        """The pose of a 2x2 linear map ``L`` and a shift ``t``; the angle and scale are
+        derived from ``L``."""
+        L = np.asarray(L, float)
+        t = np.asarray(t, float)
+        angle, scale = _polar_angle_scale(L)
+        return cls(
+            angle,
+            float(t[0]),
+            float(t[1]),
+            scale,
+            float(L[0, 0]),
+            float(L[0, 1]),
+            float(L[1, 0]),
+            float(L[1, 1]),
+        )
+
+    @classmethod
+    def from_dict(cls, d: Mapping[str, float]) -> "Pose":
+        """The pose of a record's dictionary. A dictionary without the linear part (a
+        similarity: ``Angle, Tx, Ty, Scale``) is rebuilt with :func:`make_pose`."""
+        if "L00" not in d:
+            return make_pose(d.get("Angle", 0.0), d["Tx"], d["Ty"], d.get("Scale", 1.0))
+        return cls(
+            *(float(d[k]) for k in ("Angle", "Tx", "Ty", "Scale", "L00", "L01", "L10", "L11"))
+        )
+
+    def to_dict(self) -> dict[str, float]:
+        """The record's dictionary: ``Angle, Tx, Ty, Scale, L00, L01, L10, L11``."""
+        return {
+            "Angle": self.angle,
+            "Tx": self.tx,
+            "Ty": self.ty,
+            "Scale": self.scale,
+            "L00": self.l00,
+            "L01": self.l01,
+            "L10": self.l10,
+            "L11": self.l11,
+        }
+
+    @property
+    def matrix(self) -> np.ndarray:
+        """The 2x2 linear part ``L``."""
+        return np.array([[self.l00, self.l01], [self.l10, self.l11]], float)
+
+    @property
+    def shift(self) -> np.ndarray:
+        """The translation ``t``."""
+        return np.array([self.tx, self.ty])
+
+    def apply(self, xy: np.ndarray) -> np.ndarray:
+        """Map ``[m, 2]`` points through the pose: ``L @ x + t``."""
+        return np.asarray(xy, float) @ self.matrix.T + self.shift
+
+    def compose(self, inner: "Pose") -> "Pose":
+        """The pose of applying ``inner`` first, then this one (exact: ``L @ L_inner``)."""
+        L = self.matrix
+        return Pose.from_matrix(L @ inner.matrix, L @ inner.shift + self.shift)
+
+    def inverse(self) -> "Pose":
+        """The analytic inverse (``x = P⁻¹(P(x))``)."""
+        Li = np.linalg.inv(self.matrix)
+        return Pose.from_matrix(Li, -Li @ self.shift)
+
+    def shifted(self, dx: float, dy: float) -> "Pose":
+        """The same pose with ``(dx, dy)`` added to its translation."""
+        return replace(self, tx=self.tx + dx, ty=self.ty + dy)
+
+    def to_pixel(self, pixel_size: float) -> "Pose":
+        """The pose in pixels of ``pixel_size`` Å. Only the translation has length units, so
+        only it is divided; the linear part (rotation, isotropic or anisotropic scale,
+        shear) is invariant under uniform pixel scaling and carried through untouched."""
+        return replace(self, tx=self.tx / pixel_size, ty=self.ty / pixel_size)
+
+
+IDENTITY = Pose()
+
+
+def pose_from_matrix(L: np.ndarray, t: np.ndarray) -> Pose:
+    """:meth:`Pose.from_matrix`."""
+    return Pose.from_matrix(L, t)
 
 
 def make_pose(angle: float = 0.0, tx: float = 0.0, ty: float = 0.0, scale: float = 1.0) -> Pose:
     """Construct a similarity Pose (rotation + isotropic scale + translation)."""
-    return pose_from_matrix(scale * rotation_matrix(angle), np.array([tx, ty], float))
+    return Pose.from_matrix(scale * rotation_matrix(angle), np.array([tx, ty], float))
+
+
+def linear_part(pose: Pose) -> np.ndarray:
+    """The 2x2 linear map ``L`` (``x' = L @ x + t``): :attr:`Pose.matrix`."""
+    return pose.matrix
 
 
 def apply_pose(pose: Pose, xy: np.ndarray) -> np.ndarray:
-    """Map ``[m, 2]`` points through a pose: ``L @ x + t``."""
-    L = linear_part(pose)
-    return np.asarray(xy, float) @ L.T + np.array([pose["Tx"], pose["Ty"]])
+    """Map ``[m, 2]`` points through a pose: :meth:`Pose.apply`."""
+    return pose.apply(xy)
 
 
 def compose_poses(outer: Pose, inner: Pose) -> Pose:
-    """Pose equivalent to applying ``inner`` then ``outer`` (exact: ``L_o @ L_i``)."""
-    L_o, L_i = linear_part(outer), linear_part(inner)
-    t_i = np.array([inner["Tx"], inner["Ty"]])
-    t = L_o @ t_i + np.array([outer["Tx"], outer["Ty"]])
-    return pose_from_matrix(L_o @ L_i, t)
+    """Pose equivalent to applying ``inner`` then ``outer``: :meth:`Pose.compose`."""
+    return outer.compose(inner)
 
 
 def invert_pose(pose: Pose) -> Pose:
-    """Analytic inverse of an affine pose (``x = P⁻¹(P(x))``)."""
-    L = linear_part(pose)
-    Li = np.linalg.inv(L)
-    t = -Li @ np.array([pose["Tx"], pose["Ty"]])
-    return pose_from_matrix(Li, t)
+    """Analytic inverse of an affine pose: :meth:`Pose.inverse`."""
+    return pose.inverse()
 
 
-def greedy_chain(interfaces: Sequence[Interface], allow_scale: bool = False) -> List[Pose]:
+def greedy_chain(interfaces: Sequence[Interface], allow_scale: bool = False) -> list[Pose]:
     """
     Greedy baseline: chain per-interface rigid fits. Each interface fits
     ``B_k -> A_k`` and composes onto the running pose. This is the drift-prone
     starting point the global solve refines.
     """
-    poses = [dict(IDENTITY)]
+    poses = [IDENTITY]
     for A, B in interfaces:
         if len(A) >= 2:
             ang, tx, ty, sc = fit_rigid_transform_2d(A, B, allow_scale=allow_scale)
             rel = make_pose(ang, tx, ty, sc)
         else:
-            rel = dict(IDENTITY)
+            rel = IDENTITY
         poses.append(compose_poses(poses[-1], rel))
     return poses
 
@@ -161,17 +225,17 @@ def _pack(poses: Sequence[Pose], allow_scale: bool) -> np.ndarray:
     """Flatten poses 1..n-1 into an optimiser vector (section 0 is the gauge)."""
     rows = []
     for p in poses[1:]:
-        row = [np.deg2rad(p["Angle"]), p["Tx"], p["Ty"]]
+        row = [np.deg2rad(p.angle), p.tx, p.ty]
         if allow_scale:
-            row.append(np.log(p["Scale"]))
+            row.append(np.log(p.scale))
         rows.append(row)
     return np.array(rows, dtype=float).ravel()
 
 
-def _unpack(vec: np.ndarray, n_sections: int, allow_scale: bool) -> List[Pose]:
+def _unpack(vec: np.ndarray, n_sections: int, allow_scale: bool) -> list[Pose]:
     """Inverse of ``_pack`` — rebuild the pose list with section 0 = identity."""
     width = _param_width(allow_scale)
-    poses = [dict(IDENTITY)]
+    poses = [IDENTITY]
     for k in range(n_sections - 1):
         seg = vec[k * width : (k + 1) * width]
         scale = float(np.exp(seg[3])) if allow_scale else 1.0
@@ -183,8 +247,8 @@ def global_pose_refine(
     interfaces: Sequence[Interface],
     allow_scale: bool = False,
     lambda_scale: float = 1.0,
-    weights: Sequence[float] = None,
-) -> List[Pose]:
+    weights: Sequence[float] | None = None,
+) -> list[Pose]:
     """
     Jointly refine absolute section poses from matched cross-interface endpoints,
     starting from the greedy chain (see module docstring).
@@ -201,7 +265,7 @@ def global_pose_refine(
     """
     n_sections = len(interfaces) + 1
     if n_sections < 2:
-        return [dict(IDENTITY)] * n_sections
+        return [IDENTITY] * n_sections
 
     p0 = _pack(greedy_chain(interfaces, allow_scale=allow_scale), allow_scale)
     width = _param_width(allow_scale)

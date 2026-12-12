@@ -28,8 +28,9 @@ Each deformation is an analytic map, so the field diagnostics can sample its
 Jacobian/curl on a grid.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Optional
 
 import numpy as np
 from pandorica.stitch.transform.solver import rotation_matrix
@@ -50,7 +51,7 @@ class Deformation:
     """
 
     kind: str
-    params: Dict
+    params: dict
     fn: Callable[[np.ndarray], np.ndarray] = field(repr=False)
 
     def apply_xy(self, xy: np.ndarray) -> np.ndarray:
@@ -182,7 +183,7 @@ def apply_smooth_nonrigid(
     rng: np.random.Generator,
     n_bumps: int = 6,
     amplitude: float = 1.0,
-    sigma: Optional[float] = None,
+    sigma: float | None = None,
 ):
     """
     Inject a random (seeded) smooth diffeomorphic deformation.
@@ -212,7 +213,7 @@ def _angle_diff_deg(a: float, b: float) -> float:
     return abs(d)
 
 
-def recovery_error(estimated: Dict, ground_truth: Dict, rho: float = 1.0) -> Dict[str, float]:
+def recovery_error(estimated: dict, ground_truth: dict, rho: float = 1.0) -> dict[str, float]:
     """
     Compare a recovered rigid(+scale) transform to the known truth.
 
@@ -222,7 +223,7 @@ def recovery_error(estimated: Dict, ground_truth: Dict, rho: float = 1.0) -> Dic
     :return: ``{'rot_deg', 'trans_rho', 'scale_err'}`` (keys present only for
         parameters supplied in ``ground_truth``).
     """
-    out: Dict[str, float] = {}
+    out: dict[str, float] = {}
     if "angle" in ground_truth:
         out["rot_deg"] = _angle_diff_deg(
             float(estimated.get("angle", 0.0)), float(ground_truth["angle"])
@@ -249,7 +250,7 @@ class SyntheticCase:
     deformation: Deformation
 
     @property
-    def ground_truth(self) -> Dict:
+    def ground_truth(self) -> dict:
         """The known parameters that produced ``perturbed`` from ``clean``."""
         return self.deformation.params
 
@@ -260,7 +261,7 @@ def amplitude_sweep(
     rigid_angles=(2.0, 5.0, 15.0),
     rigid_shift: float = 1.0,
     vortex_strengths=(0.05, 0.2),
-) -> List[SyntheticCase]:
+) -> list[SyntheticCase]:
     """
     A small labelled benchmark suite over rigid magnitudes and vortex strengths.
 
@@ -273,7 +274,7 @@ def amplitude_sweep(
     extent = float(np.linalg.norm(hi - lo))
     center = tuple((lo + hi) / 2.0)
 
-    cases: List[SyntheticCase] = []
+    cases: list[SyntheticCase] = []
     for ang in rigid_angles:
         shift = rng.uniform(-1, 1, size=2) * rigid_shift
         perturbed, d = apply_rigid(clean, ang, shift)

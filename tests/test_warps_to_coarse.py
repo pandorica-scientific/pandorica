@@ -20,13 +20,17 @@ The contract under test, which encodes the architecture decision:
     not failed.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from pandorica.stitch import geometry as geo
 from pandorica.stitch.matching.mt_endpoints import face_endpoints
+from tests.ends import ends
 from pandorica.stitch.pipeline import core
 from pandorica.stitch.pipeline.stitcher import stitch_sections
+from pandorica.stitch.transform.diagnostics import FieldCertificate
 from pandorica.stitch.transform.solver import (
     IDENTITY,
     apply_pose,
@@ -36,12 +40,16 @@ from pandorica.stitch.transform.solver import (
     pose_from_matrix,
     linear_part,
 )
+from pandorica.stitch.transform import warp as wp
+from pandorica.stitch.transform.warp import GuardedWarp, WarpSettings
+from pandorica.stitch.matching import matcher as mt
+from pandorica.stitch.matching.matcher import MatchResult, MatchSettings
 
 _STEP = make_pose(0.5, 6.0, -3.0, 1.0)
 
 
 def _coarse_chain(n_sections):
-    gt = [dict(IDENTITY)]
+    gt = [IDENTITY]
     for _ in range(n_sections - 1):
         gt.append(compose_poses(gt[-1], _STEP))
     return gt
@@ -82,13 +90,13 @@ def _stack(gt, m=14, seed=0, residual=None, spread=(40.0, 40.0)):
 
 
 def _poses_match(got, want):
-    for p, g in zip(got, want):
+    for p, g in zip(got, want, strict=True):
         for key in ("Angle", "Tx", "Ty", "Scale"):
-            assert p[key] == pytest.approx(g[key], abs=1e-9), key
+            assert getattr(p, key.lower()) == pytest.approx(getattr(g, key.lower()), abs=1e-9), key
 
 
 def _ref_xy(coords_k):
-    return geo.endpoints_xy(face_endpoints(coords_k, "top"))
+    return face_endpoints(coords_k, "top").xy
 
 
 # --------------------------------------------------------------------------- #
@@ -189,7 +197,7 @@ def test_rescue_corrects_a_wrong_coarse_rotation():
     # test is the rescue's own MT rotation search, which runs on the true coords.
     gt = _coarse_chain(2)
     coords = _stack(gt, m=40, seed=7)  # vertical fibres -> confident MT search
-    bad = [dict(gt[0]), compose_poses(gt[1], make_pose(90.0))]
+    bad = [gt[0], compose_poses(gt[1], make_pose(90.0))]
 
     fixed, rescues = core.rescue_coarse_poses(
         coords,
@@ -200,7 +208,7 @@ def test_rescue_corrects_a_wrong_coarse_rotation():
     )
     assert len(rescues) == 1 and rescues[0][0] == 0
     # the MTs re-estimate the true relative rotation, not the 90°-off image guess
-    assert abs(fixed[1]["Angle"] - gt[1]["Angle"]) < 5.0
+    assert abs(fixed[1].angle - gt[1].angle) < 5.0
     # and the corrected pose actually matches the MTs
     base = core.register_warps_to_coarse(coords, fixed)
     assert base.interfaces[0].qc.match_fraction >= 0.3
@@ -266,10 +274,10 @@ def test_incremental_rewarp_equals_full_repass_after_correction():
     gt = _coarse_chain(4)
     coords = _stack(gt, m=45, seed=5, spread=(60.0, 60.0))
     # An overfit anisotropic scale on section 2, far-centered, that the MTs reject.
-    R, t = linear_part(gt[2]), np.array([gt[2]["Tx"], gt[2]["Ty"]])
+    R, t = linear_part(gt[2]), np.array([gt[2].tx, gt[2].ty])
     S, c0 = np.diag([1.16, 0.97]), np.array([5000.0, 0.0])
     bad2 = pose_from_matrix(R @ S, R @ ((np.eye(2) - S) @ c0) + t)
-    bad = [dict(gt[0]), dict(gt[1]), bad2, dict(gt[3])]
+    bad = [gt[0], gt[1], bad2, gt[3]]
 
     res = stitch_sections(coords, coarse_poses=bad)
     assert res.scale_gates or res.rescues  # a correction fired -> incremental block ran
@@ -278,7 +286,7 @@ def test_incremental_rewarp_equals_full_repass_after_correction():
     assert len(full.interfaces) == len(res.base.interfaces)
     g = np.linspace(-50, 50, 12)
     XY = np.column_stack([np.repeat(g, 12), np.tile(g, 12)])
-    for fi, si in zip(full.interfaces, res.base.interfaces):
+    for fi, si in zip(full.interfaces, res.base.interfaces, strict=True):
         assert si.warp.accepted == fi.warp.accepted
         np.testing.assert_allclose(si.warp.displacement(XY), fi.warp.displacement(XY), atol=1e-4)
 
@@ -296,11 +304,11 @@ def test_scale_gate_drops_an_overfit_image_scale():
     # An anisotropic scale about a center FAR from the cloud (as on real data, where the
     # section centre is tens of thousands of Å from the origin): it both stretches AND
     # mis-maps the whole cloud, collapsing the match — exactly what the MTs reject.
-    R1, t1 = linear_part(gt[1]), np.array([gt[1]["Tx"], gt[1]["Ty"]])
+    R1, t1 = linear_part(gt[1]), np.array([gt[1].tx, gt[1].ty])
     S, c0 = np.diag([1.16, 0.97]), np.array([5000.0, 0.0])  # det(S) ~1.125
     bad = pose_from_matrix(R1 @ S, R1 @ ((np.eye(2) - S) @ c0) + t1)
 
-    new_poses, gated = core.gate_coarse_scale(coords, [dict(gt[0]), bad])
+    new_poses, gated = core.gate_coarse_scale(coords, [gt[0], bad])
 
     assert len(gated) == 1 and gated[0][0] == 0
     assert gated[0][3] > gated[0][2]  # rot-only beat the full scale
@@ -313,7 +321,7 @@ def test_scale_gate_keeps_a_genuine_aniso():
     # The MTs correspond under a genuine ANISO gt, so the full pose (with that scale)
     # matches best — the gate must NOT drop it (the knife-compression case that HELPS).
     L = np.diag([1.12, 0.96]) @ linear_part(make_pose(0.6))
-    gt = [dict(IDENTITY), pose_from_matrix(L, np.array([6.0, -3.0]))]
+    gt = [IDENTITY, pose_from_matrix(L, np.array([6.0, -3.0]))]
     coords = _stack(gt, m=45, seed=6, spread=(60.0, 60.0))
 
     new_poses, gated = core.gate_coarse_scale(coords, gt)
@@ -327,21 +335,105 @@ def test_gate_scale_reuse_matches_recompute():
     # must give the IDENTICAL decision as recomputing it: same gated set, same chain.
     gt = _coarse_chain(2)
     coords = _stack(gt, m=45, seed=5, spread=(60.0, 60.0))
-    R, t = linear_part(gt[1]), np.array([gt[1]["Tx"], gt[1]["Ty"]])
+    R, t = linear_part(gt[1]), np.array([gt[1].tx, gt[1].ty])
     S, c0 = np.diag([1.16, 0.97]), np.array([5000.0, 0.0])
-    bad = [dict(gt[0]), pose_from_matrix(R @ S, R @ ((np.eye(2) - S) @ c0) + t)]
+    bad = [gt[0], pose_from_matrix(R @ S, R @ ((np.eye(2) - S) @ c0) + t)]
 
     first = core.register_warps_to_coarse(coords, bad)
     mf = [it.confidence.get("match_fraction_search") for it in first.interfaces]
 
-    p_recompute, g_recompute = core.gate_coarse_scale(coords, [dict(p) for p in bad])
-    p_reuse, g_reuse = core.gate_coarse_scale(
-        coords, [dict(p) for p in bad], full_match_fractions=mf
-    )
+    p_recompute, g_recompute = core.gate_coarse_scale(coords, list(bad))
+    p_reuse, g_reuse = core.gate_coarse_scale(coords, list(bad), full_match_fractions=mf)
 
     assert g_recompute  # the gate actually fired here
     assert [x[0] for x in g_reuse] == [x[0] for x in g_recompute]  # same gated interfaces
     _poses_match(p_reuse, p_recompute)  # same corrected chain
+
+
+# The command line's warp settings, which differ from the library defaults.
+_RUN_WARP = {"warp_omega_max": 0.3, "warp_tangent_weight": 0.4, "cut_vertical_jog_rho": 1.5}
+
+
+def _search_score(result) -> float:
+    return result.interfaces[0].confidence["match_fraction_search"]
+
+
+def test_the_scale_check_scores_with_the_main_pass_s_warp():
+    # On this wavy stack the rotation-only score depends on the warp (1.0 with the defaults,
+    # about 0.8 with the run's settings), so the scores show which warp the check used.
+    coords, bad = _overfit_stretch(residual=_wavy, seed=6)
+    first = core.register_warps_to_coarse(coords, bad, **_RUN_WARP)
+    fixed, gated = core.gate_coarse_scale(coords, list(bad), **_RUN_WARP)
+    _, gated_reusing = core.gate_coarse_scale(
+        coords, list(bad), full_match_fractions=[_search_score(first)], **_RUN_WARP
+    )
+    rotation_only = core.register_warps_to_coarse(coords, fixed, **_RUN_WARP)
+
+    ((_k, _det, full_score, rotation_score),) = gated
+    assert full_score == _search_score(first)
+    assert rotation_score == _search_score(rotation_only)
+    assert rotation_score != _search_score(core.register_warps_to_coarse(coords, fixed))
+    assert gated_reusing == gated  # the reused score is the one it would compute
+
+
+def _overfit_stretch(residual=None, seed=5):
+    """Two sections that match under a rigid pose, and an image pose with a stretch on top."""
+    gt = _coarse_chain(2)
+    coords = _stack(gt, m=45, seed=seed, residual=residual, spread=(60.0, 60.0))
+    R, t = linear_part(gt[1]), np.array([gt[1].tx, gt[1].ty])
+    S, c0 = np.diag([1.16, 0.97]), np.array([5000.0, 0.0])
+    return coords, [gt[0], pose_from_matrix(R @ S, R @ ((np.eye(2) - S) @ c0) + t)]
+
+
+def _spun_with_a_stretch():
+    """Two sections with a real stretch, the image rotation 90° off."""
+    L = np.diag([1.12, 0.96]) @ linear_part(make_pose(0.6))
+    gt = [IDENTITY, pose_from_matrix(L, np.array([6.0, -3.0]))]
+    return _stack(gt, m=45, seed=6, spread=(60.0, 60.0)), [
+        gt[0],
+        compose_poses(gt[1], make_pose(90.0)),
+    ]
+
+
+def _real_stretch():
+    """Two sections that match under a pose with a real stretch (the scale check keeps it)."""
+    L = np.diag([1.12, 0.96]) @ linear_part(make_pose(0.6))
+    gt = [IDENTITY, pose_from_matrix(L, np.array([6.0, -3.0]))]
+    return _stack(gt, m=45, seed=6, spread=(60.0, 60.0)), gt
+
+
+@pytest.mark.parametrize(
+    "stage", ["stitch with a rescue", "stitch with a stretch", "rescue", "scale check"]
+)
+def test_every_warp_uses_the_run_s_settings(monkeypatch, stage):
+    # The rescue and the scale check judge a pose by warping with it; they warp as the main
+    # pass and the re-warp do, with the run's settings.
+    seen = set()
+    real = core._warp_cut
+
+    def spy(ref_eps, mov_eps, rel, cut):
+        seen.add((cut.warp, cut.cut_vertical_jog_rho))
+        return real(ref_eps, mov_eps, rel, cut)
+
+    monkeypatch.setattr(core, "_warp_cut", spy)
+    if stage == "stitch with a rescue":
+        coords, bad = _overfit_stretch()
+        assert stitch_sections(coords, coarse_poses=bad, workers=1, **_RUN_WARP).rescues
+    elif stage == "stitch with a stretch":
+        # The scale check scores rotation alone with a fresh warp, and keeps the stretch.
+        coords, poses = _real_stretch()
+        result = stitch_sections(coords, coarse_poses=poses, workers=1, **_RUN_WARP)
+        assert not result.rescues and not result.scale_gates
+    elif stage == "rescue":
+        coords, bad = _spun_with_a_stretch()
+        _, rescues = core.rescue_coarse_poses(
+            coords, bad, [0.0], match_gate=0.3, search_kwargs={"use_cpd": True}, **_RUN_WARP
+        )
+        assert rescues
+    else:
+        coords, bad = _overfit_stretch()
+        assert core.gate_coarse_scale(coords, bad, **_RUN_WARP)[1]
+    assert seen == {(WarpSettings(omega_max=0.3, tangent_weight=0.4), 1.5)}
 
 
 def test_rescue_recovers_anisotropy_when_image_failed():
@@ -349,9 +441,9 @@ def test_rescue_recovers_anisotropy_when_image_failed():
     # genuine ANISOTROPIC gt. The rescue must recover BOTH the rotation and the anisotropy,
     # so the gap a rigid-only rescue would leave is closed in the COARSE pose.
     L = np.diag([1.12, 0.96]) @ linear_part(make_pose(0.6))
-    gt = [dict(IDENTITY), pose_from_matrix(L, np.array([6.0, -3.0]))]
+    gt = [IDENTITY, pose_from_matrix(L, np.array([6.0, -3.0]))]
     coords = _stack(gt, m=45, seed=6, spread=(60.0, 60.0))
-    bad = [dict(gt[0]), compose_poses(gt[1], make_pose(90.0))]
+    bad = [gt[0], compose_poses(gt[1], make_pose(90.0))]
 
     fixed, rescues = core.rescue_coarse_poses(
         coords,
@@ -374,9 +466,9 @@ def test_rescue_recovers_no_anisotropy_when_isotropic():
     # Isotropic gt: the rescue fixes the rotation but must NOT invent anisotropy (gate safety).
     gt = _coarse_chain(2)
     coords = _stack(gt, m=40, seed=7)
-    bad = [dict(gt[0]), compose_poses(gt[1], make_pose(90.0))]
+    bad = [gt[0], compose_poses(gt[1], make_pose(90.0))]
 
-    fixed, rescues = core.rescue_coarse_poses(
+    _fixed, rescues = core.rescue_coarse_poses(
         coords,
         bad,
         [0.0],
@@ -422,19 +514,19 @@ def test_evaluate_seed_fit_false_keeps_seed_as_rel():
     ref_eps = face_endpoints(coords[0], "top")
     mov_eps = face_endpoints(coords[1], "bottom")
     rho = geo.endpoint_rho(ref_eps)
-    out = core._evaluate_seed(rel, ref_eps, mov_eps, rho, False, {}, fit=False)
+    out = core._evaluate_seed(rel, ref_eps, mov_eps, rho, False, MatchSettings(), fit=False)
     assert out is not None
     for key in ("Angle", "Tx", "Ty", "Scale"):
-        assert out["rel"][key] == pytest.approx(rel[key], abs=1e-9)
+        assert getattr(out.rel, key.lower()) == pytest.approx(getattr(rel, key.lower()), abs=1e-9)
 
 
 def test_pose_maps_directions_through_its_linear_part_as_unit_vectors():
     d = np.array([np.sin(np.radians(45.0)), 0.0, np.cos(np.radians(45.0))])
-    ep = [{"id": 0, "pos": np.array([100.0, 0.0, 0.0]), "dir": d, "zgap": 0.0}]
+    ep = ends([{"id": 0, "pos": np.array([100.0, 0.0, 0.0]), "dir": d}])
     stretched = pose_from_matrix(
         np.diag([1.1, 0.95]) @ linear_part(make_pose(90.0)), np.array([5.0, 7.0])
     )
-    out = geo.transform_endpoints(ep, stretched)[0]["dir"]
+    out = ep.moved(stretched).dir[0]
     assert np.linalg.norm(out) == pytest.approx(1.0)
     want = np.array([0.0, 0.95 * d[0], d[2]])  # rotated to +y, then stretched
     assert out == pytest.approx(want / np.linalg.norm(want))
@@ -446,7 +538,7 @@ def test_a_rotated_coarse_pose_leaves_continuing_directions_continuous():
     rel = make_pose(30.0, 0.0, 0.0)
     inv = invert_pose(rel)
     d = np.array([0.5, 0.0, np.sqrt(0.75)])
-    d_mov = np.r_[apply_pose({**inv, "Tx": 0.0, "Ty": 0.0}, d[None, :2])[0], d[2]]
+    d_mov = np.r_[apply_pose(replace(inv, tx=0.0, ty=0.0), d[None, :2])[0], d[2]]
     top, bottom = [], []
     for k, (a, b) in enumerate((a, b) for a in range(8) for b in range(8)):
         g = np.array([a, b], float) * 800.0
@@ -463,7 +555,277 @@ def test_a_rotated_coarse_pose_leaves_continuing_directions_continuous():
                 [np.full(len(z_bot), k), g_mov + np.outer(z_bot / d[2], d_mov[:2]), z_bot]
             )
         )
-    r = core.register_warps_to_coarse([np.vstack(top), np.vstack(bottom)], [dict(IDENTITY), rel])
+    r = core.register_warps_to_coarse([np.vstack(top), np.vstack(bottom)], [IDENTITY, rel])
     it = r.interfaces[0]
     assert len(it.id_pairs) >= 60
     assert it.qc.tangent_discontinuity_deg < 2.0
+
+
+# --------------------------------------------------------------------------- #
+# one warp at a time: every warp is fitted from the unwarped ends, never on a warp
+# --------------------------------------------------------------------------- #
+_WARP = WarpSettings()
+
+
+def _wavy(glob):  # smooth residual of several ρ: one search pass does not find every pair
+    return 34.0 * np.column_stack([np.sin(glob[:, 1] / 80.0), np.cos(glob[:, 0] / 80.0)])
+
+
+def _record_warp_sources(monkeypatch):
+    """Every ``src_xy`` that the stitch hands to ``fit_guarded_warp`` (the fit itself is real)."""
+    sources, real = [], wp.fit_guarded_warp
+
+    def fit(src_xy, dst_xy, **kwargs):
+        sources.append(np.array(src_xy, dtype=float))
+        return real(src_xy, dst_xy, **kwargs)
+
+    monkeypatch.setattr(wp, "fit_guarded_warp", fit)
+    return sources
+
+
+def _rows(xy):
+    return {tuple(np.round(p, 6)) for p in np.asarray(xy, dtype=float).reshape(-1, 2)}
+
+
+def test_find_joins_fits_every_warp_from_the_unwarped_ends(monkeypatch):
+    gt = _coarse_chain(2)
+    coords = _stack(gt, m=45, seed=5, residual=_wavy, spread=(60.0, 60.0))
+    ref_eps = face_endpoints(coords[0], "top")
+    mov_c0 = face_endpoints(coords[1], "bottom").moved(_STEP)
+    sources = _record_warp_sources(monkeypatch)
+
+    core._find_joins(ref_eps, mov_c0, geo.endpoint_rho(ref_eps), MatchSettings(), _WARP)
+
+    unwarped = _rows(mov_c0.xy)
+    assert len(sources) >= 3  # the search refits, and so does the decision
+    for src in sources:
+        assert _rows(src) <= unwarped  # a warped position here means a warp went on a warp
+
+
+def test_graph_only_path_fits_every_warp_from_the_posed_ends(monkeypatch):
+    gt = _coarse_chain(2)
+    coords = _stack(gt, m=45, seed=5, residual=_wavy, spread=(60.0, 60.0))
+    sources = _record_warp_sources(monkeypatch)
+
+    res = core.register_section_stack(coords, [0.0])
+
+    rel = res.interfaces[0].relative
+    posed = _rows(face_endpoints(coords[1], "bottom").moved(rel).xy)
+    assert len(sources) >= 4  # after the rigid fit, in the search, in the decision, for the export
+    for src in sources:
+        assert _rows(src) <= posed
+
+
+def _end(i, x, y):
+    return {
+        "id": i,
+        "end": 0,
+        "pos": np.array([x, y, 0.0]),
+        "dir": np.array([0.0, 0.0, 1.0]),
+        "zgap": 0.0,
+    }
+
+
+# Four ends on a square, and spare ends 10, 11, ... for join sets that never repeat.
+_ENDS = ends(
+    [_end(0, 0.0, 0.0), _end(1, 50.0, 0.0), _end(2, 0.0, 50.0), _end(3, 50.0, 50.0)]
+    + [_end(10 + k, 25.0, 60.0 + k) for k in range(40)]
+)
+_SQUARE = _ENDS.take(np.arange(4))
+_STRAIGHT = ((0, 0), (1, 1), (2, 2), (3, 3))
+_OTHER = ((0, 0), (1, 1), (2, 2), (3, 10))
+
+
+def _xy(ends):
+    return {int(i): xy.copy() for i, xy in zip(ends.ids, ends.xy, strict=True)}
+
+
+def _fake_decisions(monkeypatch, join_sets, shifts=()):
+    """``decide_joins`` returning the given join sets in turn (the last one for ever).
+
+    Decision ``k`` reports each partner ``shifts[k]`` away from where its moving end STARTED
+    (no shift when none is given), so the warp refitted on its joins is that shift and is
+    always safe. Returns the list of frames the decisions ran in: ``{id: xy}`` of the moving
+    ends, one entry per decision made.
+    """
+    at = _xy(_ENDS)
+    frames = []
+
+    def decide(ref_eps, mov_eps, rho):
+        k = len(frames)
+        joins = join_sets[min(k, len(join_sets) - 1)]
+        shift = np.array(shifts[k] if k < len(shifts) else (0.0, 0.0))
+        frames.append(_xy(mov_eps))
+        ref_xy = np.array([at[b] + shift for _, b in joins])
+        mov_xy = np.array([frames[-1][b] for _, b in joins])
+        return MatchResult([], ref_xy, mov_xy, {}, [(a, b, 0.0) for a, b in joins])
+
+    monkeypatch.setattr(core, "decide_joins", decide)
+    return frames
+
+
+def _moved(ends, shift):
+    return {i: xy + np.array(shift) for i, xy in _xy(ends).items()}
+
+
+def _same_frame(got, want):
+    return got.keys() == want.keys() and all(np.allclose(got[i], want[i], atol=1e-6) for i in want)
+
+
+def test_each_decision_runs_in_the_start_frame_moved_by_the_one_refitted_warp(monkeypatch):
+    # The joins of decision 1 ask for a shift of 5 Å, those of decision 2 for 9 Å. Decision 2
+    # then runs with the ends 5 Å from where they started and decision 3 with them 9 Å from
+    # there: not 14 Å, which a warp on top of a warp would give.
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT, _OTHER], shifts=[(5.0, 0.0), (9.0, 0.0)])
+
+    core._decide_in_frame(_SQUARE, _ENDS, _ENDS, 50.0, _WARP)
+
+    assert len(frames) == 3
+    assert _same_frame(frames[0], _moved(_ENDS, (0.0, 0.0)))
+    assert _same_frame(frames[1], _moved(_ENDS, (5.0, 0.0)))
+    assert _same_frame(frames[2], _moved(_ENDS, (9.0, 0.0)))
+
+
+def test_decision_does_not_refit_a_warp_on_fewer_than_four_joins(monkeypatch):
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT[:3], _STRAIGHT])
+    sources = _record_warp_sources(monkeypatch)
+
+    out = core._decide_in_frame(_SQUARE, _ENDS, _ENDS, 50.0, _WARP)
+
+    assert len(frames) == 1  # three joins cannot pin a warp: the first decision stands
+    assert sources == []
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (1, "few joins")
+
+
+def test_decision_stops_when_the_refitted_warp_is_refused(monkeypatch):
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT, _OTHER], shifts=[(5.0, 0.0)])
+    refused = GuardedWarp(
+        FieldCertificate(-1.0, 0.0, 0.0, 0.05, 1.0, passed=False), 0.0, False, None
+    )
+    monkeypatch.setattr(wp, "fit_guarded_warp", lambda src, dst, **kwargs: refused)
+
+    out = core._decide_in_frame(_SQUARE, _ENDS, _ENDS, 50.0, _WARP)
+
+    assert len(frames) == 1  # an unsafe warp is never applied, so no decision follows it
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (1, "warp refused")
+
+
+def _fake_search(monkeypatch, fractions, shifts):
+    """``match_sections`` whose pass ``k`` pairs ``fractions[k]`` of the ends and reports each
+    partner ``shifts[k]`` away from where its moving end started. Returns the frames the
+    passes ran in, as :func:`_fake_decisions` does."""
+    at = _xy(_ENDS)
+    frames = []
+
+    def match(ref_eps, mov_eps, rho, **kwargs):
+        k = len(frames)
+        frames.append(_xy(mov_eps))
+        ref_xy = np.array([at[b] + np.array(shifts[k]) for _, b in _STRAIGHT])
+        mov_xy = np.array([frames[-1][b] for _, b in _STRAIGHT])
+        conf = {"match_fraction": fractions[k]}
+        return MatchResult([], ref_xy, mov_xy, conf, [(a, b, 0.0) for a, b in _STRAIGHT])
+
+    monkeypatch.setattr(mt, "match_sections", match)
+    return frames
+
+
+def test_each_search_pass_runs_in_the_start_frame_moved_by_the_one_refitted_warp(monkeypatch):
+    # Pass 1 asks for 5 Å, pass 2 for 9 Å: pass 3 runs 9 Å from the start, not 14 Å.
+    passes = _fake_search(monkeypatch, [0.5, 0.8, 0.7], [(5.0, 0.0), (9.0, 0.0), (13.0, 0.0)])
+    _fake_decisions(monkeypatch, [_STRAIGHT])
+
+    core._find_joins(_SQUARE, _ENDS, 50.0, MatchSettings(), _WARP)
+
+    assert len(passes) == 3  # the third pass pairs fewer ends, so the search ends there
+    assert _same_frame(passes[0], _moved(_ENDS, (0.0, 0.0)))
+    assert _same_frame(passes[1], _moved(_ENDS, (5.0, 0.0)))
+    assert _same_frame(passes[2], _moved(_ENDS, (9.0, 0.0)))
+
+
+def test_decision_starts_in_the_frame_of_the_best_search_pass(monkeypatch):
+    # Pass 2 paired the most ends, and it ran 5 Å from the start. The last pass ran 9 Å from it.
+    _fake_search(monkeypatch, [0.5, 0.8, 0.7], [(5.0, 0.0), (9.0, 0.0), (13.0, 0.0)])
+    decisions = _fake_decisions(monkeypatch, [_STRAIGHT])
+
+    found = core._find_joins(_SQUARE, _ENDS, 50.0, MatchSettings(), _WARP)
+    first_frac, best_frac = found.first_fraction, found.best_fraction
+
+    assert _same_frame(decisions[0], _moved(_ENDS, (5.0, 0.0)))
+    assert (first_frac, best_frac) == (0.5, 0.8)
+
+
+def test_decision_stops_as_soon_as_the_joins_repeat(monkeypatch):
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT])
+
+    out = core._decide_in_frame(_SQUARE, _ENDS, _ENDS, 50.0, _WARP)
+
+    assert len(frames) == 2  # decide, refit the warp, decide again: nothing changed
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (2, "repeat")
+
+
+def test_decision_stops_when_the_joins_return_to_an_earlier_set(monkeypatch):
+    frames = _fake_decisions(monkeypatch, [_STRAIGHT, _OTHER, _STRAIGHT, _OTHER])
+
+    out = core._decide_in_frame(_SQUARE, _ENDS, _ENDS, 50.0, _WARP)
+
+    assert len(frames) == 3  # the third decision is the first one again: a loop, not progress
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (3, "repeat")
+
+
+def test_decision_gives_up_at_the_round_limit(monkeypatch):
+    never_twice = [((0, 0), (1, 1), (2, 2), (3, 10 + k)) for k in range(40)]
+    frames = _fake_decisions(monkeypatch, never_twice)
+    monkeypatch.setattr(core, "_JOIN_MAX_ROUNDS", 7)
+
+    out = core._decide_in_frame(_SQUARE, _ENDS, _ENDS, 50.0, _WARP)
+
+    assert len(frames) == 7  # the eighth decision never happens
+    assert (out[3]["join_rounds"], out[3]["join_stop"]) == (7, "limit")
+
+
+def test_registration_reports_the_decision_rounds_of_each_interface():
+    gt = _coarse_chain(3)
+    res = core.register_warps_to_coarse(_stack(gt, m=16, seed=1), gt)
+
+    # A clean stack: the second decision repeats the first, so the loop ends there.
+    assert [iface.confidence["join_rounds"] for iface in res.interfaces] == [2, 2]
+    assert [iface.confidence["join_stop"] for iface in res.interfaces] == ["repeat", "repeat"]
+
+
+def test_graph_only_path_searches_the_warp_before_it_decides():
+    # A residual of several ρ: the warp from one search pass leaves half the ends out of the
+    # decision's reach, and it joins many of them to a neighbour. Refitting the warp and
+    # searching again finds them, as on the image-coarse path. Section 0 holds microtubules
+    # 0..59, section 1 their continuations 60..119 in the same order.
+    def field(glob):
+        return 48.0 * np.column_stack([np.sin(glob[:, 1] / 80.0), np.cos(glob[:, 0] / 80.0)])
+
+    coords = _stack(_coarse_chain(2), m=60, seed=5, residual=field, spread=(80.0, 80.0))
+
+    # The jog cut after the decision is off: it is a separate filter and not under test.
+    res = core.register_section_stack(coords, [0.0], cut_vertical_jog_rho=0.0)
+
+    joins = {(a, b) for a, b, _ in res.interfaces[0].id_pairs}
+    assert joins == {(i, i + 60) for i in range(60)}
+
+
+def test_graph_only_warp_is_the_warp_of_the_decided_joins():
+    # The warp that is stored for the export and the QC is refitted on the decided joins, from
+    # the posed ends: after it, joined ends meet. A warp left over from the first search pass,
+    # which paired only part of them, leaves most joins more than 1 ρ apart on this stack.
+    def field(glob):
+        return 48.0 * np.column_stack([np.sin(glob[:, 1] / 80.0), np.cos(glob[:, 0] / 80.0)])
+
+    coords = _stack(_coarse_chain(2), m=60, seed=5, residual=field, spread=(80.0, 80.0))
+
+    it = core.register_section_stack(coords, [0.0], cut_vertical_jog_rho=0.0).interfaces[0]
+
+    ref_eps = face_endpoints(coords[0], "top")
+    ref = _xy(ref_eps)
+    mov = _xy(face_endpoints(coords[1], "bottom").moved(it.relative))
+    src = np.array([mov[b] for _, b, _ in it.id_pairs])
+    dst = np.array([ref[a] for a, _, _ in it.id_pairs])
+    apart = np.linalg.norm(src + it.warp.displacement(src) - dst, axis=1)
+    assert len(it.id_pairs) == 60
+    assert it.warp.accepted
+    assert apart.max() < 0.1 * geo.endpoint_rho(ref_eps)

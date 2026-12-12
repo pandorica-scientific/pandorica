@@ -1,0 +1,1071 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pandorica Stitch Workflow</title>
+<meta name="claude:search" content="A step-by-step explainer of how the Pandorica 1.12.0 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows ten numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Schibsted+Grotesk:wght@600;700;800&display=swap">
+<style>
+/* Layout: a sticky list of the ten steps on the left, one reading column on the right.
+   Each step is a white panel whose left edge and number say where the step gets its evidence:
+   blue = the image, green = the microtubules, orange = a check, grey = reading or writing.
+   The drawings are inline SVG coloured from these tokens, so they follow both themes. */
+:root {
+  --bg: #eef2f4;
+  --panel: #ffffff;
+  --ink: #14202b;
+  --muted: #56687a;
+  --line: #c9d4db;
+  --soft: #e3eaee;
+  --band: #f5f8fa;
+  --img: #2a78d6;  --img-fill: #e1edfb;
+  --mt: #1baf7a;   --mt-fill: #dcf3e9;
+  --chk: #eb6834;  --chk-fill: #fde8dd;
+  --io: #8a9aa8;   --io-fill: #e9eef1;
+  --link: #1c5cab;
+  --display: "Schibsted Grotesk", "Helvetica Neue", Arial, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1418; --panel: #151d23; --ink: #e2e9ee; --muted: #93a4b1; --line: #2c3943;
+    --soft: #1c262d; --band: #19222a;
+    --img: #3987e5; --img-fill: #14283f;
+    --mt: #199e70;  --mt-fill: #0f2e25;
+    --chk: #d95926; --chk-fill: #3a2015;
+    --io: #5f7282;  --io-fill: #1c262d;
+    --link: #86b6ef;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1418; --panel: #151d23; --ink: #e2e9ee; --muted: #93a4b1; --line: #2c3943;
+  --soft: #1c262d; --band: #19222a;
+  --img: #3987e5; --img-fill: #14283f;
+  --mt: #199e70;  --mt-fill: #0f2e25;
+  --chk: #d95926; --chk-fill: #3a2015;
+  --io: #5f7282;  --io-fill: #1c262d;
+  --link: #86b6ef;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 16.5px;
+  line-height: 1.6;
+}
+.page { max-width: 1180px; margin: 0 auto; padding: 0 20px 80px; }
+h1, h2, h3 { font-family: var(--display); line-height: 1.18; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2rem, 4.6vw, 3.1rem); font-weight: 800; letter-spacing: -0.02em; }
+h2 { font-size: clamp(1.35rem, 2.6vw, 1.7rem); font-weight: 700; letter-spacing: -0.01em; }
+h3 { font-size: 1rem; font-weight: 700; }
+p { margin: 0; max-width: 68ch; }
+a { color: var(--link); text-underline-offset: 2px; }
+a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 3px; }
+code { font-family: var(--mono); font-size: 0.86em; overflow-wrap: anywhere; }
+strong { font-weight: 600; }
+.muted { color: var(--muted); }
+.small { font-size: 0.9rem; }
+
+header.top { padding: 44px 0 30px; display: grid; gap: 14px; }
+.version { font-family: var(--display); font-weight: 600; color: var(--muted); font-size: 1rem; }
+.lede { font-size: 1.15rem; max-width: 62ch; }
+
+.layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 44px; align-items: start; }
+main { display: grid; gap: 30px; min-width: 0; }
+
+/* The step list */
+nav.rail { position: sticky; top: 14px; max-height: calc(100vh - 28px); overflow-y: auto; padding-bottom: 8px; }
+nav.rail p.group { font-size: 0.8rem; color: var(--muted); margin: 14px 0 4px 13px; }
+nav.rail p.group:first-child { margin-top: 0; }
+nav.rail ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+nav.rail a {
+  display: flex; gap: 9px; align-items: baseline; padding: 4px 10px; border-radius: 0 6px 6px 0;
+  border-left: 3px solid transparent; color: var(--ink); text-decoration: none;
+  font-size: 0.91rem; line-height: 1.35;
+}
+nav.rail a:hover { background: var(--soft); }
+nav.rail a[aria-current="true"] { background: var(--panel); border-left-color: var(--ink); font-weight: 600; }
+nav.rail .n { font-family: var(--mono); font-size: 0.78rem; color: var(--muted); min-width: 1.5em; text-align: right; flex: none; }
+
+/* Plain sections and step panels */
+section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; scroll-margin-top: 14px; min-width: 0; }
+section.plain { padding-top: 6px; }
+.step {
+  background: var(--panel); border: 1px solid var(--line); border-left: 5px solid var(--io);
+  border-radius: 10px; padding: 22px 24px 22px 22px;
+}
+.step[data-role="img"] { border-left-color: var(--img); }
+.step[data-role="mt"] { border-left-color: var(--mt); }
+.step[data-role="chk"] { border-left-color: var(--chk); }
+.step-head { display: flex; gap: 14px; align-items: flex-start; }
+.num {
+  flex: none; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center;
+  font-family: var(--display); font-weight: 800; font-size: 1.15rem;
+  background: var(--io-fill); border: 2px solid var(--io); color: var(--ink);
+}
+[data-role="img"] .num { background: var(--img-fill); border-color: var(--img); }
+[data-role="mt"] .num { background: var(--mt-fill); border-color: var(--mt); }
+[data-role="chk"] .num { background: var(--chk-fill); border-color: var(--chk); }
+.step-head > div { display: grid; gap: 4px; padding-top: 3px; }
+.short { font-size: 1.12rem; line-height: 1.5; max-width: 60ch; }
+.block { display: grid; gap: 8px; }
+.step ol, .step ul, .plain ol.list, .plain ul.list { margin: 0; padding-left: 1.25em; display: grid; gap: 8px; max-width: 72ch; }
+.step li::marker { color: var(--muted); }
+.codeline { font-size: 0.86rem; color: var(--muted); max-width: none; }
+
+/* Keys: a swatch plus words, so colour is never the only signal */
+.page ul.key { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; margin: 0; padding: 0; font-size: 0.88rem; color: var(--muted); max-width: none; }
+.page ul.key li { display: flex; align-items: center; gap: 7px; }
+p.key { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; font-size: 0.88rem; color: var(--muted); }
+p.key .sw { margin-top: 0.32em; }
+.sw { flex: none; width: 13px; height: 13px; border-radius: 3px; background: var(--io-fill); border: 2px solid var(--io); }
+.sw.img { background: var(--img-fill); border-color: var(--img); }
+.sw.mt { background: var(--mt-fill); border-color: var(--mt); }
+.sw.chk { background: var(--chk-fill); border-color: var(--chk); }
+.sw.band { background: var(--img); border: 0; opacity: 0.4; height: 7px; width: 20px; border-radius: 0; }
+.sw.low { border-radius: 50%; background: var(--mt); border-color: var(--mt); }
+.sw.up { border-radius: 50%; background: var(--panel); border-color: var(--mt); }
+.sw.none { border-radius: 50%; background: var(--panel); border: 1.5px dashed var(--muted); }
+.sw.dashline { width: 22px; height: 0; border: 0; border-top: 2px dashed var(--muted); border-radius: 0; background: none; }
+.sw.link { width: 22px; height: 0; border: 0; border-top: 2.5px solid var(--ink); border-radius: 0; background: none; }
+.sw.cap { width: 26px; height: 13px; border-radius: 7px; background: var(--mt-fill); border: 1.5px solid var(--mt); }
+
+/* The run at a glance */
+ol.route { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 10px; }
+ol.route a {
+  display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; height: 100%; padding: 10px 12px;
+  background: var(--panel); border: 1px solid var(--line); border-left: 5px solid var(--io);
+  border-radius: 8px; color: var(--ink); text-decoration: none;
+}
+ol.route a:hover { border-color: var(--muted); }
+ol.route li[data-role="img"] a { border-left-color: var(--img); }
+ol.route li[data-role="mt"] a { border-left-color: var(--mt); }
+ol.route li[data-role="chk"] a { border-left-color: var(--chk); }
+ol.route .rn { font-family: var(--display); font-weight: 800; font-size: 1.05rem; grid-row: span 2; min-width: 1.3em; }
+ol.route .rt { font-weight: 600; line-height: 1.3; }
+ol.route .rd { font-size: 0.86rem; color: var(--muted); line-height: 1.4; }
+.loop { border-left: 3px solid var(--chk); background: var(--soft); border-radius: 0 6px 6px 0; padding: 9px 14px; font-size: 0.95rem; max-width: 74ch; }
+
+/* Two columns that stack on a phone */
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
+.card { background: var(--band); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 8px; align-content: start; min-width: 0; }
+.plain .card { background: var(--panel); }
+.card ul { padding-left: 1.15em; margin: 0; display: grid; gap: 6px; }
+
+/* Figures */
+figure { margin: 0; display: grid; gap: 10px; background: var(--band); border: 1px solid var(--line); border-radius: 8px; padding: 14px 14px 12px; min-width: 0; }
+.plain figure { background: var(--panel); }
+.figscroll { overflow-x: auto; }
+figure svg { display: block; width: 100%; height: auto; min-width: 560px; max-width: 800px; margin: 0 auto; }
+figcaption { font-size: 0.9rem; color: var(--muted); max-width: 76ch; }
+svg text { font-family: var(--body); font-size: 13px; fill: var(--ink); }
+svg .t-s { font-size: 12px; }
+svg .t-m { fill: var(--muted); }
+svg .t-b { font-weight: 600; font-size: 13.5px; }
+svg .tnum { font-variant-numeric: tabular-nums; }
+.ln { stroke: var(--ink); stroke-width: 1.5; fill: none; }
+.ln.w2 { stroke-width: 2.25; }
+.ln-m { stroke: var(--muted); stroke-width: 1.25; fill: none; }
+.ln-soft { stroke: var(--line); stroke-width: 1.25; fill: none; }
+.ln-g { stroke: var(--muted); stroke-width: 1; fill: none; }
+.ln-g.g-img { stroke: var(--img); }
+.ln-g.g-mt { stroke: var(--mt); }
+.io-f { fill: var(--panel); stroke: var(--io); stroke-width: 1.25; }
+.band-f { fill: var(--panel); stroke: var(--line); }
+.img-f { fill: var(--img-fill); stroke: var(--img); stroke-width: 1.25; }
+.img-s { stroke: var(--img); stroke-width: 1.5; fill: none; }
+.img-band { fill: var(--img); opacity: 0.35; }
+.cell-off { fill: none; stroke: var(--line); }
+.mt-s { stroke: var(--mt); stroke-width: 2; fill: none; stroke-linecap: round; }
+.mt-s.w3 { stroke-width: 3; }
+.mt-f { fill: var(--mt-fill); stroke: var(--mt); stroke-width: 1.25; }
+.tip-low { fill: var(--mt); stroke: var(--panel); stroke-width: 2; }
+.tip-low.small { stroke-width: 1; }
+.tip-up { fill: var(--panel); stroke: var(--mt); stroke-width: 2.25; }
+.tip-none { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 3 2.5; }
+.pairlink { stroke: var(--ink); stroke-width: 2; }
+.cap-o { stroke: var(--mt); stroke-width: 21; stroke-linecap: round; }
+.cap-i { stroke: var(--mt-fill); stroke-width: 18.5; stroke-linecap: round; }
+.dirwin { stroke: var(--ink); stroke-width: 6.5; stroke-linecap: round; opacity: 0.5; }
+.plot-line { stroke: var(--img); stroke-width: 2; fill: none; stroke-linejoin: round; }
+.plot-area { fill: var(--img-fill); stroke: none; }
+.plot-dot { fill: var(--img); stroke: var(--panel); stroke-width: 2; }
+.mk { fill: var(--ink); } .mk-m { fill: var(--muted); } .mk-img { fill: var(--img); } .mk-mt { fill: var(--mt); }
+.ic-ok { stroke: var(--mt); stroke-width: 2.5; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.ic-no { stroke: var(--chk); stroke-width: 2.5; fill: none; stroke-linecap: round; }
+.dash { stroke-dasharray: 5 4; }
+.thin { stroke-width: 1; }
+.nofill { fill: none; }
+
+/* Tables */
+.scroll { overflow-x: auto; }
+.scroll table { min-width: 540px; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; vertical-align: top; padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; color: var(--muted); font-size: 0.84rem; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.v, th.v { white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.nums td:first-child { font-family: var(--mono); font-size: 0.82rem; }
+table.nums td.p { font-family: var(--body); font-size: 0.9rem; }
+tr.now td { font-weight: 600; }
+pre {
+  font-family: var(--mono); font-size: 0.84rem; line-height: 1.65; background: var(--soft);
+  border-radius: 6px; padding: 12px 14px; margin: 0; overflow-x: auto;
+}
+.step pre { background: var(--band); border: 1px solid var(--line); }
+dl.words { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 28px; }
+dl.words div { display: grid; gap: 2px; align-content: start; }
+dl.words dt { font-weight: 600; }
+dl.words dd { margin: 0; font-size: 0.93rem; color: var(--muted); }
+footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 0.88rem; color: var(--muted); display: grid; gap: 6px; }
+
+@media (max-width: 920px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  nav.rail { position: static; max-height: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 10px; }
+  nav.rail ol { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+  .step { padding: 18px 16px; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="top">
+  <p class="version">Pandorica 1.12.0, the stitcher</p>
+  <h1>The stitching workflow, step by step</h1>
+  <p class="lede">Pandorica takes a stack of serial-section tomograms and returns one volume and one microtubule network. This page follows one run of <code>pandorica stitch</code> from the input folder to the output files. For every step it says what we do, how we do it and which numbers we use.</p>
+  <p class="small muted">Describes version 1.12.0 of 11 December 2026 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
+</header>
+
+<div class="layout">
+
+<nav class="rail" aria-label="On this page">
+  <p class="group">Before the steps</p>
+  <ol>
+    <li><a href="#job"><span class="n"></span>The job in one picture</a></li>
+    <li><a href="#distortion"><span class="n"></span>Two kinds of distortion</a></li>
+    <li><a href="#route"><span class="n"></span>The run at a glance</a></li>
+  </ol>
+  <p class="group">The ten steps</p>
+  <ol>
+    <li><a href="#step-1"><span class="n">1</span>Load the stack</a></li>
+    <li><a href="#step-2"><span class="n">2</span>Read the two faces of every cut</a></li>
+    <li><a href="#step-3"><span class="n">3</span>Find the whole-section move</a></li>
+    <li><a href="#step-4"><span class="n">4</span>Search for the warp</a></li>
+    <li><a href="#step-5"><span class="n">5</span>Decide which tips join</a></li>
+    <li><a href="#step-6"><span class="n">6</span>Fit the guarded warp</a></li>
+    <li><a href="#step-7"><span class="n">7</span>Check the cut</a></li>
+    <li><a href="#step-8"><span class="n">8</span>Take a second look at weak cuts</a></li>
+    <li><a href="#step-9"><span class="n">9</span>Fill where there are no microtubules</a></li>
+    <li><a href="#step-10"><span class="n">10</span>Export</a></li>
+  </ol>
+  <p class="group">After the steps</p>
+  <ol>
+    <li><a href="#outputs"><span class="n"></span>What you get</a></li>
+    <li><a href="#measure"><span class="n"></span>How we measure the result</a></li>
+    <li><a href="#paths"><span class="n"></span>Two other ways to run</a></li>
+    <li><a href="#limits"><span class="n"></span>Known limits</a></li>
+    <li><a href="#words"><span class="n"></span>Words used here</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<!-- ================================================================== -->
+<section class="plain" id="job">
+  <h2>The job in one picture</h2>
+  <p>A sample that is too thick to image in one piece is cut into thin sections. Each section is imaged on its own, as a small 3D picture called a tomogram. Along the way every section is turned, shifted and distorted by an amount that nobody recorded. Each microtubule that ran through the sample is now cut into one piece per section.</p>
+  <p>The stitcher works out how each section was moved and distorted, undoes it, and joins the microtubule pieces back into whole filaments. Nobody places landmarks by hand.</p>
+  <figure>
+    <div class="figscroll"><svg viewBox="0 0 750 290" role="img" aria-label="A thick sample is cut into four sections that come back turned, shifted and distorted; the stitcher returns one volume with whole microtubules."><defs><marker id="fj-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker><marker id="fj-mut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-m"/></marker><marker id="fj-img" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker><marker id="fj-mt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-mt"/></marker><marker id="fj-imgs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker></defs><rect x="30" y="70" width="140" height="200" rx="3" class="io-f"/><line x1="30" y1="120" x2="170" y2="120" class="ln-m dash"/><line x1="30" y1="170" x2="170" y2="170" class="ln-m dash"/><line x1="30" y1="220" x2="170" y2="220" class="ln-m dash"/><line x1="70" y1="266" x2="96" y2="74" class="mt-s w3"/><line x1="112" y1="266" x2="104" y2="74" class="mt-s w3"/><line x1="150" y1="266" x2="162" y2="74" class="mt-s w3"/><text x="100.0" y="30.0" class="t-b" text-anchor="middle">The sample</text><text x="100.0" y="48.0" class="t-s t-m" text-anchor="middle">too thick to image whole</text><line x1="186" y1="170" x2="262" y2="170" class="ln" marker-end="url(#fj-ink)"/><text x="224.0" y="160.0" class="t-s t-m" text-anchor="middle">cut, image</text><g transform="translate(321 70) rotate(5 70 20) translate(70 0) scale(0.93 1) translate(-70 0)"><rect x="0" y="0" width="140" height="40" rx="3" class="io-f"/><line x1="59.5" y1="37" x2="66.0" y2="3" class="mt-s w3"/><line x1="76.0" y1="37" x2="74.0" y2="3" class="mt-s w3"/><line x1="129.0" y1="37" x2="132.0" y2="3" class="mt-s w3"/></g><g transform="translate(291 123) rotate(-6 70 20) translate(70 0) scale(1.05 1) translate(-70 0)"><rect x="0" y="0" width="140" height="40" rx="3" class="io-f"/><line x1="53.0" y1="37" x2="59.5" y2="3" class="mt-s w3"/><line x1="78.0" y1="37" x2="76.0" y2="3" class="mt-s w3"/><line x1="126.0" y1="37" x2="129.0" y2="3" class="mt-s w3"/></g><g transform="translate(317 176) rotate(4 70 20) translate(70 0) scale(0.97 1) translate(-70 0)"><rect x="0" y="0" width="140" height="40" rx="3" class="io-f"/><line x1="46.5" y1="37" x2="53.0" y2="3" class="mt-s w3"/><line x1="80.0" y1="37" x2="78.0" y2="3" class="mt-s w3"/><line x1="123.0" y1="37" x2="126.0" y2="3" class="mt-s w3"/></g><g transform="translate(297 229) rotate(-3 70 20) translate(70 0) scale(1.0 1) translate(-70 0)"><rect x="0" y="0" width="140" height="40" rx="3" class="io-f"/><line x1="40.0" y1="37" x2="46.5" y2="3" class="mt-s w3"/><line x1="82.0" y1="37" x2="80.0" y2="3" class="mt-s w3"/><line x1="120.0" y1="37" x2="123.0" y2="3" class="mt-s w3"/></g><text x="375.0" y="30.0" class="t-b" text-anchor="middle">What the microscope gives</text><text x="375.0" y="48.0" class="t-s t-m" text-anchor="middle">sections turned, shifted, distorted</text><line x1="488" y1="170" x2="564" y2="170" class="ln" marker-end="url(#fj-ink)"/><text x="526.0" y="160.0" class="t-s t-m" text-anchor="middle">stitch</text><rect x="580" y="70" width="140" height="200" rx="3" class="io-f"/><line x1="580" y1="120" x2="720" y2="120" class="ln-soft"/><line x1="580" y1="170" x2="720" y2="170" class="ln-soft"/><line x1="580" y1="220" x2="720" y2="220" class="ln-soft"/><line x1="620" y1="266" x2="646" y2="74" class="mt-s w3"/><circle cx="639.5" cy="120" r="3.4" class="tip-low"/><circle cx="633.0" cy="170" r="3.4" class="tip-low"/><circle cx="626.5" cy="220" r="3.4" class="tip-low"/><line x1="662" y1="266" x2="654" y2="74" class="mt-s w3"/><circle cx="656.0" cy="120" r="3.4" class="tip-low"/><circle cx="658.0" cy="170" r="3.4" class="tip-low"/><circle cx="660.0" cy="220" r="3.4" class="tip-low"/><line x1="700" y1="266" x2="712" y2="74" class="mt-s w3"/><circle cx="709.0" cy="120" r="3.4" class="tip-low"/><circle cx="706.0" cy="170" r="3.4" class="tip-low"/><circle cx="703.0" cy="220" r="3.4" class="tip-low"/><text x="650.0" y="30.0" class="t-b" text-anchor="middle">What the stitcher returns</text><text x="650.0" y="48.0" class="t-s t-m" text-anchor="middle">one volume, whole microtubules</text></svg></div>
+    <figcaption>Seen from the side. The green lines are microtubules. In the result each green dot marks a place where two pieces were joined across a cut.</figcaption>
+  </figure>
+</section>
+
+<!-- ================================================================== -->
+<section class="plain" id="distortion">
+  <h2>Two kinds of distortion, two kinds of fix</h2>
+  <p>A section is distorted in two different ways. Each way needs its own fix, and that is why the workflow has a coarse part and a fine part.</p>
+  <div class="cols">
+    <div class="card">
+      <h3>The knife squeezes the whole section</h3>
+      <p>As the diamond knife cuts, it compresses the section along the cutting direction. Every part is squeezed by the same amount. One stretch for the whole section, different along x and along y, undoes it.</p>
+      <p class="key"><span class="sw img"></span>The coarse part, step 3. Read from the image, because the image shows the whole section at once.</p>
+    </div>
+    <div class="card">
+      <h3>The beam shrinks it unevenly</h3>
+      <p>The electron beam shrinks the plastic, more in some places than in others. Every spot moves a little differently, so no single stretch can describe it. It takes a warp: a smooth, local bend.</p>
+      <p class="key"><span class="sw mt"></span>The fine part, steps 4 to 6 and 9. Read from the microtubule tips, which act as thousands of small markers, and from the image where there are no microtubules.</p>
+    </div>
+  </div>
+  <figure>
+    <div class="figscroll"><svg viewBox="0 0 720 290" role="img" aria-label="Left: the knife squeezes the whole section by the same amount. Right: the beam shrinks it unevenly, differently at every spot."><defs><marker id="fd-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker><marker id="fd-mut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-m"/></marker><marker id="fd-img" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker><marker id="fd-mt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-mt"/></marker><marker id="fd-imgs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker></defs><rect x="95" y="67" width="170" height="170" class="ln-m dash"/><polyline class="ln-g g-img" points="89.0,84.0 89.0,88.2 89.0,92.5 89.0,96.8 89.0,101.0 89.0,105.2 89.0,109.5 89.0,113.8 89.0,118.0 89.0,122.2 89.0,126.5 89.0,130.8 89.0,135.0 89.0,139.2 89.0,143.5 89.0,147.8 89.0,152.0 89.0,156.2 89.0,160.5 89.0,164.8 89.0,169.0 89.0,173.2 89.0,177.5 89.0,181.8 89.0,186.0 89.0,190.2 89.0,194.5 89.0,198.8 89.0,203.0 89.0,207.2 89.0,211.5 89.0,215.8 89.0,220.0"/><polyline class="ln-g g-img" points="89.0,84.0 94.7,84.0 100.4,84.0 106.1,84.0 111.8,84.0 117.5,84.0 123.2,84.0 128.8,84.0 134.5,84.0 140.2,84.0 145.9,84.0 151.6,84.0 157.3,84.0 162.9,84.0 168.6,84.0 174.3,84.0 180.0,84.0 185.7,84.0 191.4,84.0 197.1,84.0 202.7,84.0 208.4,84.0 214.1,84.0 219.8,84.0 225.5,84.0 231.2,84.0 236.8,84.0 242.5,84.0 248.2,84.0 253.9,84.0 259.6,84.0 265.3,84.0 270.9,84.0"/><polyline class="ln-g g-img" points="111.8,84.0 111.8,88.2 111.8,92.5 111.8,96.8 111.8,101.0 111.8,105.2 111.8,109.5 111.8,113.8 111.8,118.0 111.8,122.2 111.8,126.5 111.8,130.8 111.8,135.0 111.8,139.2 111.8,143.5 111.8,147.8 111.8,152.0 111.8,156.2 111.8,160.5 111.8,164.8 111.8,169.0 111.8,173.2 111.8,177.5 111.8,181.8 111.8,186.0 111.8,190.2 111.8,194.5 111.8,198.8 111.8,203.0 111.8,207.2 111.8,211.5 111.8,215.8 111.8,220.0"/><polyline class="ln-g g-img" points="89.0,101.0 94.7,101.0 100.4,101.0 106.1,101.0 111.8,101.0 117.5,101.0 123.2,101.0 128.8,101.0 134.5,101.0 140.2,101.0 145.9,101.0 151.6,101.0 157.3,101.0 162.9,101.0 168.6,101.0 174.3,101.0 180.0,101.0 185.7,101.0 191.4,101.0 197.1,101.0 202.7,101.0 208.4,101.0 214.1,101.0 219.8,101.0 225.5,101.0 231.2,101.0 236.8,101.0 242.5,101.0 248.2,101.0 253.9,101.0 259.6,101.0 265.3,101.0 270.9,101.0"/><polyline class="ln-g g-img" points="134.5,84.0 134.5,88.2 134.5,92.5 134.5,96.8 134.5,101.0 134.5,105.2 134.5,109.5 134.5,113.8 134.5,118.0 134.5,122.2 134.5,126.5 134.5,130.8 134.5,135.0 134.5,139.2 134.5,143.5 134.5,147.8 134.5,152.0 134.5,156.2 134.5,160.5 134.5,164.8 134.5,169.0 134.5,173.2 134.5,177.5 134.5,181.8 134.5,186.0 134.5,190.2 134.5,194.5 134.5,198.8 134.5,203.0 134.5,207.2 134.5,211.5 134.5,215.8 134.5,220.0"/><polyline class="ln-g g-img" points="89.0,118.0 94.7,118.0 100.4,118.0 106.1,118.0 111.8,118.0 117.5,118.0 123.2,118.0 128.8,118.0 134.5,118.0 140.2,118.0 145.9,118.0 151.6,118.0 157.3,118.0 162.9,118.0 168.6,118.0 174.3,118.0 180.0,118.0 185.7,118.0 191.4,118.0 197.1,118.0 202.7,118.0 208.4,118.0 214.1,118.0 219.8,118.0 225.5,118.0 231.2,118.0 236.8,118.0 242.5,118.0 248.2,118.0 253.9,118.0 259.6,118.0 265.3,118.0 270.9,118.0"/><polyline class="ln-g g-img" points="157.3,84.0 157.3,88.2 157.3,92.5 157.3,96.8 157.3,101.0 157.3,105.2 157.3,109.5 157.3,113.8 157.3,118.0 157.3,122.2 157.3,126.5 157.3,130.8 157.3,135.0 157.3,139.2 157.3,143.5 157.3,147.8 157.3,152.0 157.3,156.2 157.3,160.5 157.3,164.8 157.3,169.0 157.3,173.2 157.3,177.5 157.3,181.8 157.3,186.0 157.3,190.2 157.3,194.5 157.3,198.8 157.3,203.0 157.3,207.2 157.3,211.5 157.3,215.8 157.3,220.0"/><polyline class="ln-g g-img" points="89.0,135.0 94.7,135.0 100.4,135.0 106.1,135.0 111.8,135.0 117.5,135.0 123.2,135.0 128.8,135.0 134.5,135.0 140.2,135.0 145.9,135.0 151.6,135.0 157.3,135.0 162.9,135.0 168.6,135.0 174.3,135.0 180.0,135.0 185.7,135.0 191.4,135.0 197.1,135.0 202.7,135.0 208.4,135.0 214.1,135.0 219.8,135.0 225.5,135.0 231.2,135.0 236.8,135.0 242.5,135.0 248.2,135.0 253.9,135.0 259.6,135.0 265.3,135.0 270.9,135.0"/><polyline class="ln-g g-img" points="180.0,84.0 180.0,88.2 180.0,92.5 180.0,96.8 180.0,101.0 180.0,105.2 180.0,109.5 180.0,113.8 180.0,118.0 180.0,122.2 180.0,126.5 180.0,130.8 180.0,135.0 180.0,139.2 180.0,143.5 180.0,147.8 180.0,152.0 180.0,156.2 180.0,160.5 180.0,164.8 180.0,169.0 180.0,173.2 180.0,177.5 180.0,181.8 180.0,186.0 180.0,190.2 180.0,194.5 180.0,198.8 180.0,203.0 180.0,207.2 180.0,211.5 180.0,215.8 180.0,220.0"/><polyline class="ln-g g-img" points="89.0,152.0 94.7,152.0 100.4,152.0 106.1,152.0 111.8,152.0 117.5,152.0 123.2,152.0 128.8,152.0 134.5,152.0 140.2,152.0 145.9,152.0 151.6,152.0 157.3,152.0 162.9,152.0 168.6,152.0 174.3,152.0 180.0,152.0 185.7,152.0 191.4,152.0 197.1,152.0 202.7,152.0 208.4,152.0 214.1,152.0 219.8,152.0 225.5,152.0 231.2,152.0 236.8,152.0 242.5,152.0 248.2,152.0 253.9,152.0 259.6,152.0 265.3,152.0 270.9,152.0"/><polyline class="ln-g g-img" points="202.7,84.0 202.7,88.2 202.7,92.5 202.7,96.8 202.7,101.0 202.7,105.2 202.7,109.5 202.7,113.8 202.7,118.0 202.7,122.2 202.7,126.5 202.7,130.8 202.7,135.0 202.7,139.2 202.7,143.5 202.7,147.8 202.7,152.0 202.7,156.2 202.7,160.5 202.7,164.8 202.7,169.0 202.7,173.2 202.7,177.5 202.7,181.8 202.7,186.0 202.7,190.2 202.7,194.5 202.7,198.8 202.7,203.0 202.7,207.2 202.7,211.5 202.7,215.8 202.7,220.0"/><polyline class="ln-g g-img" points="89.0,169.0 94.7,169.0 100.4,169.0 106.1,169.0 111.8,169.0 117.5,169.0 123.2,169.0 128.8,169.0 134.5,169.0 140.2,169.0 145.9,169.0 151.6,169.0 157.3,169.0 162.9,169.0 168.6,169.0 174.3,169.0 180.0,169.0 185.7,169.0 191.4,169.0 197.1,169.0 202.7,169.0 208.4,169.0 214.1,169.0 219.8,169.0 225.5,169.0 231.2,169.0 236.8,169.0 242.5,169.0 248.2,169.0 253.9,169.0 259.6,169.0 265.3,169.0 270.9,169.0"/><polyline class="ln-g g-img" points="225.5,84.0 225.5,88.2 225.5,92.5 225.5,96.8 225.5,101.0 225.5,105.2 225.5,109.5 225.5,113.8 225.5,118.0 225.5,122.2 225.5,126.5 225.5,130.8 225.5,135.0 225.5,139.2 225.5,143.5 225.5,147.8 225.5,152.0 225.5,156.2 225.5,160.5 225.5,164.8 225.5,169.0 225.5,173.2 225.5,177.5 225.5,181.8 225.5,186.0 225.5,190.2 225.5,194.5 225.5,198.8 225.5,203.0 225.5,207.2 225.5,211.5 225.5,215.8 225.5,220.0"/><polyline class="ln-g g-img" points="89.0,186.0 94.7,186.0 100.4,186.0 106.1,186.0 111.8,186.0 117.5,186.0 123.2,186.0 128.8,186.0 134.5,186.0 140.2,186.0 145.9,186.0 151.6,186.0 157.3,186.0 162.9,186.0 168.6,186.0 174.3,186.0 180.0,186.0 185.7,186.0 191.4,186.0 197.1,186.0 202.7,186.0 208.4,186.0 214.1,186.0 219.8,186.0 225.5,186.0 231.2,186.0 236.8,186.0 242.5,186.0 248.2,186.0 253.9,186.0 259.6,186.0 265.3,186.0 270.9,186.0"/><polyline class="ln-g g-img" points="248.2,84.0 248.2,88.2 248.2,92.5 248.2,96.8 248.2,101.0 248.2,105.2 248.2,109.5 248.2,113.8 248.2,118.0 248.2,122.2 248.2,126.5 248.2,130.8 248.2,135.0 248.2,139.2 248.2,143.5 248.2,147.8 248.2,152.0 248.2,156.2 248.2,160.5 248.2,164.8 248.2,169.0 248.2,173.2 248.2,177.5 248.2,181.8 248.2,186.0 248.2,190.2 248.2,194.5 248.2,198.8 248.2,203.0 248.2,207.2 248.2,211.5 248.2,215.8 248.2,220.0"/><polyline class="ln-g g-img" points="89.0,203.0 94.7,203.0 100.4,203.0 106.1,203.0 111.8,203.0 117.5,203.0 123.2,203.0 128.8,203.0 134.5,203.0 140.2,203.0 145.9,203.0 151.6,203.0 157.3,203.0 162.9,203.0 168.6,203.0 174.3,203.0 180.0,203.0 185.7,203.0 191.4,203.0 197.1,203.0 202.7,203.0 208.4,203.0 214.1,203.0 219.8,203.0 225.5,203.0 231.2,203.0 236.8,203.0 242.5,203.0 248.2,203.0 253.9,203.0 259.6,203.0 265.3,203.0 270.9,203.0"/><polyline class="ln-g g-img" points="270.9,84.0 270.9,88.2 270.9,92.5 270.9,96.8 270.9,101.0 270.9,105.2 270.9,109.5 270.9,113.8 270.9,118.0 270.9,122.2 270.9,126.5 270.9,130.8 270.9,135.0 270.9,139.2 270.9,143.5 270.9,147.8 270.9,152.0 270.9,156.2 270.9,160.5 270.9,164.8 270.9,169.0 270.9,173.2 270.9,177.5 270.9,181.8 270.9,186.0 270.9,190.2 270.9,194.5 270.9,198.8 270.9,203.0 270.9,207.2 270.9,211.5 270.9,215.8 270.9,220.0"/><polyline class="ln-g g-img" points="89.0,220.0 94.7,220.0 100.4,220.0 106.1,220.0 111.8,220.0 117.5,220.0 123.2,220.0 128.8,220.0 134.5,220.0 140.2,220.0 145.9,220.0 151.6,220.0 157.3,220.0 162.9,220.0 168.6,220.0 174.3,220.0 180.0,220.0 185.7,220.0 191.4,220.0 197.1,220.0 202.7,220.0 208.4,220.0 214.1,220.0 219.8,220.0 225.5,220.0 231.2,220.0 236.8,220.0 242.5,220.0 248.2,220.0 253.9,220.0 259.6,220.0 265.3,220.0 270.9,220.0"/><line x1="180" y1="44" x2="180" y2="80" class="ln" marker-end="url(#fd-ink)"/><line x1="180" y1="260" x2="180" y2="224" class="ln" marker-end="url(#fd-ink)"/><text x="180.0" y="26.0" class="t-b" text-anchor="middle">The knife: one squeeze for the whole section</text><text x="180.0" y="282.0" class="t-s t-m" text-anchor="middle">undone by one stretch (step 3)</text><rect x="455" y="67" width="170" height="170" class="ln-m dash"/><polyline class="ln-g g-mt" points="458.0,69.8 458.7,75.4 459.4,80.8 460.1,86.2 460.9,91.4 461.6,96.5 462.2,101.4 462.7,106.1 463.1,110.7 463.2,115.2 463.2,119.6 463.0,124.1 462.6,128.6 462.0,133.2 461.2,137.8 460.3,142.7 459.2,147.6 458.1,152.8 457.0,158.1 455.9,163.6 454.8,169.2 453.8,175.0 453.0,180.9 452.3,186.9 451.9,193.0 451.6,199.0 451.5,205.0 451.6,210.9 451.8,216.6 452.1,222.3 452.5,227.7 453.0,233.1 453.4,238.3"/><polyline class="ln-g g-mt" points="458.0,69.8 463.7,70.5 469.3,71.2 474.8,72.0 480.1,72.8 485.3,73.7 490.3,74.4 495.1,75.1 499.7,75.6 504.1,76.0 508.5,76.2 512.9,76.2 517.3,75.9 521.8,75.5 526.4,75.0 531.2,74.3 536.2,73.5 541.4,72.7 546.8,71.9 552.3,71.1 557.9,70.3 563.6,69.7 569.4,69.1 575.1,68.6 580.8,68.2 586.5,67.9 592.1,67.7 597.7,67.5 603.2,67.3 608.7,67.2 614.1,67.2 619.5,67.1 624.9,67.1"/><polyline class="ln-g g-mt" points="480.1,72.8 481.0,78.7 481.9,84.4 482.9,89.8 483.9,94.9 484.8,99.7 485.6,104.1 486.3,108.2 486.7,112.0 486.9,115.6 486.9,119.0 486.6,122.5 486.1,126.0 485.3,129.7 484.3,133.7 483.1,137.9 481.7,142.4 480.3,147.3 478.8,152.6 477.3,158.2 476.0,164.2 474.7,170.6 473.6,177.2 472.7,184.1 472.1,191.1 471.7,198.1 471.6,205.0 471.7,211.7 472.0,218.1 472.4,224.1 473.0,229.8 473.5,235.2 474.1,240.3"/><polyline class="ln-g g-mt" points="460.9,91.4 466.9,92.2 472.8,93.1 478.5,94.0 483.9,94.9 488.9,95.8 493.5,96.7 497.8,97.5 501.7,98.1 505.4,98.5 508.9,98.7 512.3,98.7 515.9,98.5 519.6,98.0 523.6,97.4 527.9,96.7 532.6,95.8 537.7,94.9 543.2,94.0 548.9,93.1 554.8,92.3 560.9,91.6 567.0,90.9 573.1,90.4 579.2,89.9 585.2,89.6 591.1,89.3 596.9,89.0 602.6,88.8 608.2,88.7 613.8,88.6 619.3,88.5 624.7,88.4"/><polyline class="ln-g g-mt" points="499.7,75.6 500.1,81.8 500.7,87.6 501.2,93.1 501.7,98.1 502.2,102.6 502.7,106.6 503.1,110.1 503.4,113.2 503.5,116.0 503.6,118.6 503.5,121.2 503.2,123.9 502.9,126.9 502.5,130.2 502.0,133.9 501.5,138.1 501.0,142.8 500.5,148.1 499.9,153.9 499.4,160.2 499.0,167.0 498.6,174.2 498.2,181.8 498.0,189.5 497.7,197.2 497.6,204.8 497.5,212.1 497.4,218.9 497.4,225.3 497.3,231.1 497.4,236.5 497.4,241.6"/><polyline class="ln-g g-mt" points="463.1,110.7 469.4,111.0 475.5,111.3 481.3,111.6 486.7,112.0 491.6,112.3 496.0,112.6 499.9,112.9 503.4,113.2 506.4,113.4 509.3,113.5 512.1,113.6 515.0,113.5 518.1,113.5 521.6,113.3 525.7,113.2 530.2,113.0 535.2,112.8 540.7,112.6 546.5,112.4 552.7,112.2 559.0,112.1 565.3,111.9 571.7,111.8 578.0,111.6 584.2,111.5 590.2,111.3 596.1,111.1 601.9,110.9 607.6,110.7 613.3,110.5 618.8,110.4 624.3,110.2"/><polyline class="ln-g g-mt" points="517.3,75.9 516.9,82.1 516.6,88.0 516.2,93.5 515.9,98.5 515.5,103.0 515.3,107.0 515.1,110.5 515.0,113.5 515.0,116.3 515.1,119.0 515.4,121.7 515.9,124.5 516.6,127.6 517.4,131.1 518.3,135.0 519.4,139.3 520.6,144.2 521.8,149.5 523.0,155.2 524.2,161.4 525.2,168.0 526.0,174.9 526.6,182.1 526.9,189.4 526.9,196.6 526.7,203.8 526.2,210.7 525.5,217.3 524.7,223.5 523.8,229.3 522.9,234.8 522.1,240.0"/><polyline class="ln-g g-mt" points="462.6,128.6 468.8,128.0 474.9,127.4 480.7,126.7 486.1,126.0 491.1,125.4 495.6,124.8 499.6,124.3 503.2,123.9 506.6,123.8 509.7,123.8 512.7,124.0 515.9,124.5 519.3,125.1 523.1,126.0 527.3,126.9 531.9,128.0 537.0,129.1 542.5,130.3 548.2,131.4 554.2,132.4 560.2,133.3 566.3,134.0 572.3,134.5 578.2,134.9 584.0,135.0 589.7,135.0 595.3,134.8 600.9,134.5 606.5,134.1 612.1,133.7 617.6,133.2 623.2,132.8"/><polyline class="ln-g g-mt" points="536.2,73.5 535.4,79.5 534.5,85.2 533.5,90.7 532.6,95.8 531.8,100.6 531.1,105.0 530.5,109.1 530.2,113.0 530.1,116.7 530.4,120.4 531.0,124.1 531.9,128.0 533.2,132.2 534.8,136.6 536.6,141.3 538.7,146.3 540.9,151.5 543.1,156.8 545.3,162.3 547.3,167.9 549.0,173.5 550.4,179.1 551.4,184.7 552.0,190.4 552.0,196.1 551.7,201.9 550.9,207.6 549.9,213.3 548.7,219.0 547.4,224.7 546.1,230.3 544.9,235.9"/><polyline class="ln-g g-mt" points="459.2,147.6 465.0,146.5 470.7,145.2 476.3,143.8 481.7,142.4 487.0,141.1 492.0,139.8 496.9,138.8 501.5,138.1 506.1,137.8 510.5,137.9 514.9,138.4 519.4,139.3 524.0,140.6 528.7,142.3 533.6,144.2 538.7,146.3 543.9,148.4 549.2,150.6 554.6,152.6 559.8,154.5 565.0,156.1 570.0,157.4 574.9,158.4 579.7,159.1 584.4,159.4 589.2,159.3 594.0,159.0 599.0,158.5 604.2,157.8 609.5,157.1 615.1,156.3 620.8,155.5"/><polyline class="ln-g g-mt" points="557.9,70.3 557.2,76.0 556.4,81.6 555.6,87.0 554.8,92.3 554.1,97.4 553.4,102.5 553.0,107.4 552.7,112.2 552.6,117.1 552.9,122.1 553.4,127.2 554.2,132.4 555.3,137.8 556.6,143.3 558.1,148.9 559.8,154.5 561.6,160.0 563.4,165.3 565.2,170.3 566.7,174.9 568.1,179.3 569.1,183.5 569.9,187.5 570.2,191.4 570.2,195.5 569.9,199.7 569.4,204.2 568.6,209.1 567.7,214.3 566.7,219.8 565.8,225.6 564.9,231.6"/><polyline class="ln-g g-mt" points="454.8,169.2 460.0,168.1 465.2,166.9 470.5,165.6 476.0,164.2 481.6,162.9 487.4,161.8 493.3,160.8 499.4,160.2 505.6,159.9 511.9,160.0 518.0,160.5 524.2,161.4 530.2,162.7 536.0,164.2 541.8,166.0 547.3,167.9 552.6,169.8 557.6,171.6 562.3,173.4 566.7,174.9 570.8,176.3 574.5,177.4 578.0,178.2 581.4,178.7 584.9,179.0 588.5,179.0 592.4,178.7 596.6,178.3 601.3,177.8 606.5,177.2 612.0,176.6 617.9,176.0"/><polyline class="ln-g g-mt" points="580.8,68.2 580.4,73.7 580.0,79.1 579.6,84.5 579.2,89.9 578.8,95.3 578.5,100.7 578.2,106.1 578.0,111.6 577.9,117.2 577.9,123.0 578.0,128.8 578.2,134.9 578.4,141.0 578.8,147.1 579.2,153.2 579.7,159.1 580.1,164.6 580.6,169.8 581.0,174.5 581.4,178.7 581.8,182.5 582.1,185.8 582.4,189.0 582.5,192.1 582.7,195.3 582.8,198.9 582.8,202.8 582.8,207.3 582.8,212.3 582.8,217.7 582.7,223.6 582.7,229.7"/><polyline class="ln-g g-mt" points="451.9,193.0 456.6,192.6 461.5,192.1 466.6,191.6 472.1,191.1 477.9,190.6 484.2,190.2 490.9,189.8 498.0,189.5 505.2,189.3 512.5,189.2 519.8,189.2 526.9,189.4 533.7,189.6 540.2,189.8 546.3,190.1 552.0,190.4 557.2,190.7 562.0,191.0 566.3,191.2 570.2,191.4 573.7,191.6 576.8,191.8 579.7,191.9 582.5,192.1 585.4,192.2 588.5,192.4 592.0,192.6 596.0,192.8 600.5,193.1 605.6,193.3 611.1,193.5 617.0,193.7"/><polyline class="ln-g g-mt" points="603.2,67.3 603.1,72.7 602.9,78.1 602.8,83.4 602.6,88.8 602.5,94.3 602.3,99.7 602.1,105.3 601.9,110.9 601.7,116.7 601.5,122.5 601.2,128.5 600.9,134.5 600.5,140.6 600.1,146.7 599.6,152.7 599.0,158.5 598.4,164.1 597.7,169.2 597.2,174.0 596.6,178.3 596.2,182.3 596.0,185.9 595.9,189.4 596.0,192.8 596.3,196.4 596.8,200.2 597.4,204.4 598.1,209.0 598.9,214.0 599.7,219.4 600.4,225.1 601.1,231.1"/><polyline class="ln-g g-mt" points="451.8,216.6 456.6,216.9 461.5,217.3 466.6,217.7 472.0,218.1 477.8,218.4 484.0,218.7 490.5,218.9 497.4,218.9 504.4,218.8 511.6,218.5 518.6,218.0 525.5,217.3 532.1,216.4 538.4,215.5 544.4,214.4 549.9,213.3 555.1,212.2 560.0,211.1 564.5,210.0 568.6,209.1 572.4,208.3 576.0,207.8 579.5,207.4 582.8,207.3 586.3,207.4 589.9,207.7 593.8,208.3 598.1,209.0 602.8,209.7 607.9,210.6 613.4,211.4 619.1,212.2"/><polyline class="ln-g g-mt" points="624.9,67.1 624.8,72.4 624.8,77.7 624.8,83.1 624.7,88.4 624.6,93.8 624.6,99.2 624.5,104.7 624.3,110.2 624.1,115.8 623.9,121.4 623.6,127.1 623.2,132.8 622.7,138.5 622.2,144.3 621.5,149.9 620.8,155.5 620.0,161.0 619.3,166.2 618.5,171.2 617.9,176.0 617.4,180.6 617.1,185.0 616.9,189.4 617.0,193.7 617.3,198.1 617.7,202.6 618.4,207.3 619.1,212.2 619.9,217.4 620.7,222.7 621.5,228.2 622.2,233.9"/><polyline class="ln-g g-mt" points="453.4,238.3 458.4,238.7 463.5,239.2 468.7,239.7 474.1,240.3 479.6,240.8 485.4,241.2 491.3,241.5 497.4,241.6 503.6,241.5 509.8,241.2 516.0,240.7 522.1,240.0 528.0,239.1 533.8,238.1 539.5,237.0 544.9,235.9 550.2,234.7 555.2,233.6 560.1,232.5 564.9,231.6 569.5,230.8 573.9,230.2 578.3,229.8 582.7,229.7 587.1,229.8 591.6,230.0 596.2,230.5 601.1,231.1 606.1,231.7 611.3,232.5 616.7,233.2 622.2,233.9"/><text x="540.0" y="26.0" class="t-b" text-anchor="middle">The beam: uneven shrink, spot by spot</text><text x="540.0" y="282.0" class="t-s t-m" text-anchor="middle">undone by a warp (steps 4 to 6 and 9)</text></svg></div>
+    <figcaption>The dashed square is the section before the damage. Left, every grid cell changes in the same way. Right, each cell changes differently.</figcaption>
+  </figure>
+</section>
+
+<!-- ================================================================== -->
+<section class="plain" id="route">
+  <h2>The run at a glance</h2>
+  <p>A plain run does ten things in this order. The colour of a step says where it gets its evidence.</p>
+  <ul class="key">
+    <li><span class="sw img"></span>Read from the image</li>
+    <li><span class="sw mt"></span>Read from the microtubules</li>
+    <li><span class="sw chk"></span>A check</li>
+    <li><span class="sw"></span>Reading or writing, nothing is estimated</li>
+  </ul>
+  <ol class="route">
+    <li><a href="#step-1"><span class="rn">1</span><span class="rt">Load the stack</span><span class="rd">Pair each image with its graph and pick the path.</span></a></li>
+    <li><a href="#step-2"><span class="rn">2</span><span class="rt">Read the two faces of every cut</span><span class="rd">A picture of each face, and the microtubule tips near it.</span></a></li>
+    <li data-role="img"><a href="#step-3"><span class="rn">3</span><span class="rt">Find the whole-section move</span><span class="rd">Rotation, shift and stretch, from the picture.</span></a></li>
+    <li data-role="mt"><a href="#step-4"><span class="rn">4</span><span class="rt">Search for the warp</span><span class="rd">Pair many tips, warp, pair again.</span></a></li>
+    <li data-role="mt"><a href="#step-5"><span class="rn">5</span><span class="rt">Decide which tips join</span><span class="rd">One microtubule, or an unrelated tip nearby?</span></a></li>
+    <li data-role="mt"><a href="#step-6"><span class="rn">6</span><span class="rt">Fit the guarded warp</span><span class="rd">A smooth bend that may neither fold nor swirl.</span></a></li>
+    <li data-role="chk"><a href="#step-7"><span class="rn">7</span><span class="rt">Check the cut</span><span class="rd">Accept it or flag it, and say why.</span></a></li>
+    <li data-role="chk"><a href="#step-8"><span class="rn">8</span><span class="rt">Take a second look at weak cuts</span><span class="rd">The microtubules correct a wrong rotation or stretch.</span></a></li>
+    <li data-role="img"><a href="#step-9"><span class="rn">9</span><span class="rt">Fill where there are no microtubules</span><span class="rd">Image patches pin the corners.</span></a></li>
+    <li><a href="#step-10"><span class="rn">10</span><span class="rt">Export</span><span class="rd">Write the volume and the joined graph, in the input's format.</span></a></li>
+  </ol>
+  <p class="loop">Steps 4 to 7 run once for every cut between two sections. Step 8 then goes back to the cuts that look wrong and repeats steps 4 to 7 for those cuts only. The cuts are independent, so steps 4 to 9 work on several cuts at once, one per worker process; on macOS the result is the same, to the last bit, with one worker or many.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-1">
+  <div class="step-head">
+    <span class="num">1</span>
+    <div><h2>Load the stack</h2><p class="key"><span class="sw"></span>Preparation</p></div>
+  </div>
+  <p class="short">Read the input folder, pair each image with its microtubule graph, and decide which path to run.</p>
+  <div class="block">
+    <h3>What we do</h3>
+    <p>The input is one folder. Each section has an image volume and, usually, a graph of traced microtubules, paired by name: the graph's name contains the volume's. A volume can be an Amira file (8-bit, 16-bit or decimal values, saved as binary or as text), an MRC file (<code>.mrc</code>, <code>.rec</code>) or a TIFF stack (<code>.tif</code>, one page per slice). A graph can be an Amira spatial graph or an IMOD model (<code>.mod</code>), in which every open line is one microtubule. One stack uses one volume format and one kind of value.</p>
+<pre>my_stack/
+  cell_sec01.am                 image volume of section 1
+  cell_sec01_spatialGraph.am    traced microtubules of section 1
+  cell_sec02.am
+  cell_sec02_spatialGraph.am
+  ...
+
+my_stack/                       the same with MRC and IMOD
+  cell_sec01.mrc
+  cell_sec01.mod
+  ...</pre>
+  </div>
+  <div class="block">
+    <h3>How we do it</h3>
+    <ul>
+      <li><strong>The graphs are loaded at once.</strong> A graph is a table with one row per traced point: the number of its microtubule and the point's x, y and z in ångström (Å; 10 Å are 1 nm). IMOD models count in pixels and are turned into ångström with the pixel size.</li>
+      <li><strong>The pixel size must be known.</strong> Amira files and most MRC files record it. A TIFF stack does not, so it is given with <code>--pixel-size</code>. A file that records a value more than 1% away from the one given stops the run. A file whose recorded value is wrong can be overruled with <code>--force-pixel-size</code>, which replaces the value of every file; the graphs of Amira files are already in ångström and are not changed.</li>
+      <li><strong>Each graph must belong to its volume.</strong> With an MRC or TIFF volume, a point more than one voxel outside in x or y, or more than a quarter of the thickness above or below it, stops the run. Points a little above or below are kept and noted: traced lines often run past a trimmed volume. An IMOD model is also compared with what it records about its image (pixel size, rotation, cut-out offset, flip), and a model drawn on another image stops the run with the IMOD command that converts it.</li>
+      <li><strong>The volumes are not loaded here.</strong> Each later step reads only the slices it needs and lets them go again, so the run needs little memory.</li>
+      <li><strong>The stack must be stored with z pointing up.</strong> The files, sorted by name, must go up through the sample, and inside every file z must rise the same way. Then the top face of one section meets the bottom face of the next. The run does not check this (see Known limits).</li>
+      <li><strong>The files decide the path.</strong> Microtubules are used only if every section has a graph, and the image only if every section has a volume.</li>
+    </ul>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>What the folder holds</th><th>Path</th><th>What runs</th></tr></thead>
+      <tbody>
+        <tr><td>An image and a graph for every section</td><td class="v">Default</td><td>All ten steps. The rest of this page describes this path.</td></tr>
+        <tr><td>A graph for every section, but not every image</td><td class="v">Graphs only</td><td>The poses come from the tips instead of the image. No fill and no stitched volume. See <a href="#paths">Two other ways to run</a>.</td></tr>
+        <tr><td>An image for every section, but not every graph</td><td class="v">Images only</td><td>Step 3, then step 9 over the whole face as the only warp, then the export.</td></tr>
+        <tr><td>Neither complete</td><td class="v">None</td><td>The run stops and says what is missing.</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>A mistyped or empty folder stops the run before anything is written, and so does a stack that mixes formats or kinds of value. Volumes saved as text (Amira ASCII) are scanned once, as slowly as reading the whole file, and afterwards each step reads only the slices it needs. Text is still about 200 times slower to read than binary, so the run warns about such volumes and suggests saving them as binary.</p>
+  </div>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>pixel_size</td><td class="v">from the files</td><td>Pixel size in Å for files that do not record one. A flag.</td></tr>
+        <tr><td>imod_objects</td><td class="v">every open object</td><td>Which objects of the IMOD models are microtubules, for example <code>1,3</code>. A flag.</td></tr>
+        <tr><td>beyond a face</td><td class="v">¼ of the thickness</td><td>How far above or below its volume a traced point may lie before the run stops.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>load_dataset</code> in <code>pandorica/stitch/dataset.py</code>, <code>run_stitch</code> in <code>pandorica/stitch/cli.py</code>; the readers in <code>pandorica/io/</code> (<code>amira.py</code>, <code>mrc.py</code>, <code>tiff.py</code>, <code>imod.py</code>).</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-2">
+  <div class="step-head">
+    <span class="num">2</span>
+    <div><h2>Read the two faces of every cut</h2><p class="key"><span class="sw"></span>Preparation</p></div>
+  </div>
+  <p class="short">For every cut, collect the two surfaces that used to touch: once as pictures, once as microtubule tips.</p>
+  <div class="block">
+    <h3>What we do</h3>
+    <p>A cut is the place where two neighbouring sections meet. The code and the log call it an interface, and the change log sometimes a gap. A stack of n sections has n − 1 cuts. At each cut the top face of the lower section once touched the bottom face of the upper section. We read both faces in two ways.</p>
+  </div>
+  <div class="block">
+    <h3>How we do it</h3>
+    <ul>
+      <li><strong>As a picture.</strong> Take the 10 outermost slices of the volume at that face and keep the brightest value at each pixel. Step 3 reads the volume at half resolution along all three axes, so there it is 5 slices.</li>
+      <li><strong>As tips.</strong> Each microtubule is a traced line of points. Its tip at a face is the end of that line that lies nearer the face. Taking the single point nearest the face would be wrong for a wavy microtubule: a bend in the middle can come closer to the face than either end.</li>
+      <li><strong>Only tips near the face count.</strong> A tip counts for this cut if it lies within 100 nm of the face, measured from the highest (or lowest) traced point of the section. An end that lies deeper belongs to a microtubule that stopped inside the section.</li>
+      <li><strong>Each tip gets a direction.</strong> It is the straight line between two points of the traced path: the point 15 nm behind the tip and the point 115 nm behind it, both measured along the path. The traced points in between are not used, so the direction does not see how the microtubule bends inside this stretch or further back. The last 15 nm are skipped, because a hand-traced line often bends at its very end.</li>
+      <li><strong>Each tip gets a depth.</strong> We keep how far below the face it lies. Step 5 uses it.</li>
+      <li><strong>Each cut gets a ruler, ρ (rho).</strong> ρ is the typical distance from one tip to its nearest neighbour on the lower section's top face (the median). Several limits in step 4 are multiples of ρ, so the same settings fit sparse and dense samples.</li>
+    </ul>
+  </div>
+  <figure>
+    <div class="figscroll"><svg viewBox="0 0 720 320" role="img" aria-label="Side view of one cut: the top face of the lower section and the bottom face of the upper section, with the microtubule tips that lie within 100 nanometres of them."><defs><marker id="ff-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker><marker id="ff-mut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-m"/></marker><marker id="ff-img" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker><marker id="ff-mt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-mt"/></marker><marker id="ff-imgs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker></defs><rect x="120" y="40" width="480" height="100" class="io-f"/><rect x="120" y="200" width="480" height="100" class="io-f"/><rect x="120" y="130" width="480" height="10" class="img-band"/><rect x="120" y="200" width="480" height="10" class="img-band"/><line x1="120" y1="110" x2="600" y2="110" class="ln-m dash"/><line x1="120" y1="230" x2="600" y2="230" class="ln-m dash"/><line x1="614" y1="110" x2="614" y2="140" class="ln-m"/><line x1="609" y1="110" x2="619" y2="110" class="ln-m"/><line x1="609" y1="140" x2="619" y2="140" class="ln-m"/><text x="624.0" y="129.0" class="t-s t-m">100 nm</text><line x1="614" y1="200" x2="614" y2="230" class="ln-m"/><line x1="609" y1="200" x2="619" y2="200" class="ln-m"/><line x1="609" y1="230" x2="619" y2="230" class="ln-m"/><text x="624.0" y="219.0" class="t-s t-m">100 nm</text><text x="108.0" y="70.0" class="t-b" text-anchor="end">Upper</text><text x="108.0" y="87.0" class="t-b" text-anchor="end">section</text><text x="108.0" y="139.0" class="t-s t-m" text-anchor="end">its bottom face</text><text x="108.0" y="174.0" class="t-s t-m" text-anchor="end">the cut</text><text x="108.0" y="209.0" class="t-s t-m" text-anchor="end">its top face</text><text x="108.0" y="262.0" class="t-b" text-anchor="end">Lower</text><text x="108.0" y="279.0" class="t-b" text-anchor="end">section</text><line x1="175" y1="296" x2="205" y2="206" class="mt-s w3"/><line x1="209.3" y1="133" x2="239" y2="44" class="mt-s w3"/><line x1="205" y1="206" x2="209.3" y2="133" class="ln-m dash thin"/><line x1="300" y1="296" x2="362" y2="214" class="mt-s w3"/><line x1="381.7" y1="128" x2="445.2" y2="44" class="mt-s w3"/><line x1="362" y1="214" x2="381.7" y2="128" class="ln-m dash thin"/><line x1="359.3" y1="217.6" x2="341.2" y2="241.5" class="dirwin"/><line x1="352" y1="232" x2="372" y2="262" class="ln-m thin"/><text x="376.0" y="268.0" class="t-s">direction is read here,</text><text x="376.0" y="284.0" class="t-s">15 to 115 nm behind the tip</text><line x1="556" y1="296" x2="568" y2="262" class="mt-s w3"/><text x="558.0" y="252.0" class="t-s t-m" text-anchor="end">ends inside the section</text><polyline class="mt-s w3" points="486,46 498,80 512,108 530,127 548,112 562,86 574,58"/><text x="596.0" y="157.0" class="t-s t-m" text-anchor="end">a bend near the face is not a tip</text><circle cx="205.0" cy="206.0" r="5" class="tip-low"/><circle cx="362.0" cy="214.0" r="5" class="tip-low"/><circle cx="209.3" cy="133.0" r="5" class="tip-up"/><circle cx="381.7" cy="128.0" r="5" class="tip-up"/><circle cx="568.0" cy="262.0" r="5" class="tip-none"/><circle cx="574.0" cy="58.0" r="5" class="tip-none"/></svg></div>
+    <ul class="key">
+      <li><span class="sw band"></span>Outer slices used for the picture of a face</li>
+      <li><span class="sw dashline"></span>100 nm limit</li>
+      <li><span class="sw low"></span>Tip of the lower section that counts</li>
+      <li><span class="sw up"></span>Tip of the upper section that counts</li>
+      <li><span class="sw none"></span>End that does not count for this cut</li>
+    </ul>
+    <figcaption>One cut seen from the side. The two sections are drawn apart so that both faces are visible. In the sample they touched.</figcaption>
+  </figure>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>face_zone_A</td><td class="v">1,000 Å (100 nm)</td><td>Deepest a tip may lie below the face and still count.</td></tr>
+        <tr><td>DIR_SKIP_A, DIR_LEN_A</td><td class="v">150 Å, 1,000 Å</td><td>Skip this much behind the tip, then read the direction over this length.</td></tr>
+        <tr><td>n_slices, load_downscale</td><td class="v">10, 2</td><td>Slices in the face picture and the resolution step for step 3.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>face_endpoints</code> in <code>matching/mt_endpoints.py</code>; <code>face_slab</code> and <code>endpoint_rho</code> in <code>geometry.py</code> (paths from here on are inside <code>pandorica/stitch/</code>).</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-3" data-role="img">
+  <div class="step-head">
+    <span class="num">3</span>
+    <div><h2>Find the whole-section move from the image</h2><p class="key"><span class="sw img"></span>Read from the image</p></div>
+  </div>
+  <p class="short">For each cut, find the one move of the whole upper section that puts its bottom face onto the face below: a rotation, a shift and, where needed, a stretch.</p>
+  <div class="block">
+    <h3>What we do</h3>
+    <p>This is the coarse part. It uses only the pictures of the two faces. The result is one pose per section: where the section sits, how it is turned, and how it is stretched along x and y. The stretch is the part that undoes the squeeze of the knife.</p>
+  </div>
+  <div class="block">
+    <h3>How we do it</h3>
+    <ol>
+      <li><strong>Try every rotation.</strong> Turn the upper face to a test angle. Lay a grid of 12 × 12 cells over it and, for each cell, find where the same content shows up on the lower face. The comparison is a normalised cross-correlation, a standard way to compare two image patches. Each match gets a confidence: how sharp its correlation peak is. The number of cells is fixed. The window of a cell grows with the face: it is one eighth of the face wide, and at least 128 pixels.</li>
+      <li><strong>Count the agreement.</strong> At the right angle, many cells report the same rigid move (the same rotation and shift). We find that common move by random sample consensus (RANSAC): take two matches, work out the move they imply, add up the confidence of all cells that fit it, repeat many times, and keep the best. The angle with the highest total wins.</li>
+      <li><strong>Do it in two passes.</strong> A quick pass on smaller pictures ranks all angles in steps of 15°. A second pass on the full pictures tests steps of 3° within 15° of the best angle, and also the best angle on the opposite side, about 180° away. The final angle is not limited to these steps. The common move fitted at the winning test angle has a small turn of its own, and that turn is added. The steps only have to be fine enough for the cells to find their partners.</li>
+      <li><strong>Take the shift from the same fit.</strong> The common move that won already holds the shift.</li>
+      <li><strong>Measure the stretch.</strong> With the angle fixed, match again with a small window and fit a full linear map, again by RANSAC, now with three matches at a time. On a larger face this fit uses more cells: 12 per side on a face of 1,024 pixels, 24 on one of 2,048. The stretch has a lower and an upper limit. It is kept only if one axis is stretched more than 2% beyond the other and at least 12 cells support it. It is refused, and the cut marked for review, if it lies outside 0.75 to 1.33 along one axis or in area. In both cases the plain rotation and shift stand.</li>
+      <li><strong>Chain the cuts.</strong> Each cut gives the move of one section relative to the section below. Putting them one after another gives one pose per section. The first section stays where it is.</li>
+      <li><strong>Move the microtubules too.</strong> The tips of the upper section are moved by the same pose, so image and microtubules now share one frame. On this path no pose is ever fitted from the microtubules.</li>
+    </ol>
+    <p>Why count agreement instead of comparing shapes? A round or symmetric section looks almost the same after a turn of 180°, so a comparison of overall shape can pick the wrong turn. With the wrong turn only a few cells still agree on one move, so it loses the count.</p>
+  </div>
+  <figure>
+    <div class="figscroll"><svg viewBox="0 0 720 260" role="img" aria-label="At a wrong test angle few image cells agree on one move; at the right angle most do. Plotted over all angles, the agreement has one clear peak."><defs><marker id="fr-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker><marker id="fr-mut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-m"/></marker><marker id="fr-img" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker><marker id="fr-mt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-mt"/></marker><marker id="fr-imgs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker></defs><rect x="31.5" y="75.5" width="19" height="19" rx="2" class="cell-off"/><rect x="53.5" y="75.5" width="19" height="19" rx="2" class="cell-off"/><rect x="75.5" y="75.5" width="19" height="19" rx="2" class="cell-off"/><rect x="97.5" y="75.5" width="19" height="19" rx="2" class="cell-off"/><rect x="119.5" y="75.5" width="19" height="19" rx="2" class="img-f"/><rect x="141.5" y="75.5" width="19" height="19" rx="2" class="cell-off"/><rect x="31.5" y="97.5" width="19" height="19" rx="2" class="cell-off"/><rect x="53.5" y="97.5" width="19" height="19" rx="2" class="cell-off"/><rect x="75.5" y="97.5" width="19" height="19" rx="2" class="cell-off"/><rect x="97.5" y="97.5" width="19" height="19" rx="2" class="cell-off"/><rect x="119.5" y="97.5" width="19" height="19" rx="2" class="cell-off"/><rect x="141.5" y="97.5" width="19" height="19" rx="2" class="cell-off"/><rect x="31.5" y="119.5" width="19" height="19" rx="2" class="cell-off"/><rect x="53.5" y="119.5" width="19" height="19" rx="2" class="img-f"/><rect x="75.5" y="119.5" width="19" height="19" rx="2" class="cell-off"/><rect x="97.5" y="119.5" width="19" height="19" rx="2" class="cell-off"/><rect x="119.5" y="119.5" width="19" height="19" rx="2" class="cell-off"/><rect x="141.5" y="119.5" width="19" height="19" rx="2" class="cell-off"/><rect x="31.5" y="141.5" width="19" height="19" rx="2" class="cell-off"/><rect x="53.5" y="141.5" width="19" height="19" rx="2" class="cell-off"/><rect x="75.5" y="141.5" width="19" height="19" rx="2" class="cell-off"/><rect x="97.5" y="141.5" width="19" height="19" rx="2" class="cell-off"/><rect x="119.5" y="141.5" width="19" height="19" rx="2" class="cell-off"/><rect x="141.5" y="141.5" width="19" height="19" rx="2" class="img-f"/><rect x="31.5" y="163.5" width="19" height="19" rx="2" class="cell-off"/><rect x="53.5" y="163.5" width="19" height="19" rx="2" class="cell-off"/><rect x="75.5" y="163.5" width="19" height="19" rx="2" class="img-f"/><rect x="97.5" y="163.5" width="19" height="19" rx="2" class="cell-off"/><rect x="119.5" y="163.5" width="19" height="19" rx="2" class="cell-off"/><rect x="141.5" y="163.5" width="19" height="19" rx="2" class="cell-off"/><rect x="31.5" y="185.5" width="19" height="19" rx="2" class="img-f"/><rect x="53.5" y="185.5" width="19" height="19" rx="2" class="cell-off"/><rect x="75.5" y="185.5" width="19" height="19" rx="2" class="cell-off"/><rect x="97.5" y="185.5" width="19" height="19" rx="2" class="cell-off"/><rect x="119.5" y="185.5" width="19" height="19" rx="2" class="cell-off"/><rect x="141.5" y="185.5" width="19" height="19" rx="2" class="cell-off"/><text x="96.0" y="62.0" class="t-s t-m" text-anchor="middle">a wrong angle</text><text x="96.0" y="228.0" class="t-s" text-anchor="middle">5 of 36 cells agree</text><rect x="201.5" y="75.5" width="19" height="19" rx="2" class="cell-off"/><rect x="223.5" y="75.5" width="19" height="19" rx="2" class="img-f"/><rect x="245.5" y="75.5" width="19" height="19" rx="2" class="cell-off"/><rect x="267.5" y="75.5" width="19" height="19" rx="2" class="img-f"/><rect x="289.5" y="75.5" width="19" height="19" rx="2" class="img-f"/><rect x="311.5" y="75.5" width="19" height="19" rx="2" class="cell-off"/><rect x="201.5" y="97.5" width="19" height="19" rx="2" class="img-f"/><rect x="223.5" y="97.5" width="19" height="19" rx="2" class="cell-off"/><rect x="245.5" y="97.5" width="19" height="19" rx="2" class="img-f"/><rect x="267.5" y="97.5" width="19" height="19" rx="2" class="cell-off"/><rect x="289.5" y="97.5" width="19" height="19" rx="2" class="img-f"/><rect x="311.5" y="97.5" width="19" height="19" rx="2" class="img-f"/><rect x="201.5" y="119.5" width="19" height="19" rx="2" class="cell-off"/><rect x="223.5" y="119.5" width="19" height="19" rx="2" class="img-f"/><rect x="245.5" y="119.5" width="19" height="19" rx="2" class="img-f"/><rect x="267.5" y="119.5" width="19" height="19" rx="2" class="img-f"/><rect x="289.5" y="119.5" width="19" height="19" rx="2" class="img-f"/><rect x="311.5" y="119.5" width="19" height="19" rx="2" class="cell-off"/><rect x="201.5" y="141.5" width="19" height="19" rx="2" class="img-f"/><rect x="223.5" y="141.5" width="19" height="19" rx="2" class="cell-off"/><rect x="245.5" y="141.5" width="19" height="19" rx="2" class="img-f"/><rect x="267.5" y="141.5" width="19" height="19" rx="2" class="img-f"/><rect x="289.5" y="141.5" width="19" height="19" rx="2" class="cell-off"/><rect x="311.5" y="141.5" width="19" height="19" rx="2" class="img-f"/><rect x="201.5" y="163.5" width="19" height="19" rx="2" class="img-f"/><rect x="223.5" y="163.5" width="19" height="19" rx="2" class="cell-off"/><rect x="245.5" y="163.5" width="19" height="19" rx="2" class="img-f"/><rect x="267.5" y="163.5" width="19" height="19" rx="2" class="img-f"/><rect x="289.5" y="163.5" width="19" height="19" rx="2" class="cell-off"/><rect x="311.5" y="163.5" width="19" height="19" rx="2" class="img-f"/><rect x="201.5" y="185.5" width="19" height="19" rx="2" class="img-f"/><rect x="223.5" y="185.5" width="19" height="19" rx="2" class="img-f"/><rect x="245.5" y="185.5" width="19" height="19" rx="2" class="cell-off"/><rect x="267.5" y="185.5" width="19" height="19" rx="2" class="img-f"/><rect x="289.5" y="185.5" width="19" height="19" rx="2" class="img-f"/><rect x="311.5" y="185.5" width="19" height="19" rx="2" class="cell-off"/><text x="266.0" y="62.0" class="t-s t-m" text-anchor="middle">the right angle</text><text x="266.0" y="228.0" class="t-s" text-anchor="middle">23 of 36 cells agree</text><text x="30.0" y="30.0" class="t-b">Cells that agree on one move</text><text x="410.0" y="30.0" class="t-b">Agreement at every test angle</text><polygon class="plot-area" points="410.0,200.0 410.0,192.7 411.6,192.5 413.1,192.2 414.7,191.9 416.2,191.4 417.8,190.9 419.3,190.3 420.9,189.5 422.4,188.5 424.0,187.3 425.6,185.8 427.1,184.0 428.7,181.9 430.2,179.5 431.8,176.9 433.3,174.2 434.9,171.7 436.4,169.5 438.0,167.8 439.6,166.9 441.1,166.7 442.7,167.5 444.2,169.1 445.8,171.3 447.3,173.9 448.9,176.8 450.4,179.7 452.0,182.4 453.6,184.8 455.1,186.7 456.7,188.2 458.2,189.2 459.8,189.9 461.3,190.2 462.9,190.4 464.4,190.4 466.0,190.3 467.6,190.1 469.1,190.0 470.7,189.9 472.2,189.8 473.8,189.8 475.3,189.9 476.9,190.1 478.4,190.3 480.0,190.5 481.6,190.8 483.1,191.1 484.7,191.5 486.2,191.8 487.8,192.1 489.3,192.3 490.9,192.6 492.4,192.7 494.0,192.8 495.6,192.8 497.1,192.7 498.7,192.6 500.2,192.4 501.8,192.2 503.3,191.9 504.9,191.6 506.4,191.2 508.0,190.9 509.6,190.6 511.1,190.3 512.7,190.1 514.2,189.9 515.8,189.9 517.3,189.8 518.9,189.9 520.4,190.0 522.0,190.2 523.6,190.4 525.1,190.7 526.7,191.0 528.2,191.4 529.8,191.7 531.3,192.0 532.9,192.3 534.4,192.5 536.0,192.7 537.6,192.8 539.1,192.8 540.7,192.8 542.2,192.7 543.8,192.5 545.3,192.2 546.9,192.0 548.4,191.6 550.0,191.3 551.6,191.0 553.1,190.6 554.7,190.3 556.2,189.9 557.8,189.4 559.3,188.8 560.9,187.8 562.4,186.2 564.0,183.6 565.6,179.7 567.1,174.0 568.7,166.1 570.2,156.0 571.8,143.7 573.3,129.8 574.9,115.5 576.4,102.0 578.0,90.9 579.6,83.6 581.1,81.2 582.7,83.8 584.2,91.3 585.8,102.5 587.3,116.1 588.9,130.6 590.4,144.4 592.0,156.7 593.6,166.9 595.1,174.7 596.7,180.3 598.2,184.1 599.8,186.5 601.3,188.0 602.9,188.8 604.4,189.3 606.0,189.6 607.6,189.8 609.1,190.0 610.7,190.3 612.2,190.6 613.8,190.9 615.3,191.2 616.9,191.5 618.4,191.8 620.0,192.1 621.6,192.4 623.1,192.6 624.7,192.7 626.2,192.8 627.8,192.8 629.3,192.7 630.9,192.6 632.4,192.4 634.0,192.1 635.6,191.8 637.1,191.5 638.7,191.2 640.2,190.8 641.8,190.5 643.3,190.3 644.9,190.1 646.4,189.9 648.0,189.8 649.6,189.8 651.1,189.9 652.7,190.0 654.2,190.2 655.8,190.5 657.3,190.8 658.9,191.1 660.4,191.4 662.0,191.7 663.6,192.1 665.1,192.3 666.7,192.5 668.2,192.7 669.8,192.8 671.3,192.8 672.9,192.8 674.4,192.6 676.0,192.4 677.6,192.2 679.1,191.9 680.7,191.6 682.2,191.3 683.8,190.9 685.3,190.6 686.9,190.4 688.4,190.1 690.0,190.0 690.0,200.0"/><polyline class="plot-line" points="410.0,192.7 411.6,192.5 413.1,192.2 414.7,191.9 416.2,191.4 417.8,190.9 419.3,190.3 420.9,189.5 422.4,188.5 424.0,187.3 425.6,185.8 427.1,184.0 428.7,181.9 430.2,179.5 431.8,176.9 433.3,174.2 434.9,171.7 436.4,169.5 438.0,167.8 439.6,166.9 441.1,166.7 442.7,167.5 444.2,169.1 445.8,171.3 447.3,173.9 448.9,176.8 450.4,179.7 452.0,182.4 453.6,184.8 455.1,186.7 456.7,188.2 458.2,189.2 459.8,189.9 461.3,190.2 462.9,190.4 464.4,190.4 466.0,190.3 467.6,190.1 469.1,190.0 470.7,189.9 472.2,189.8 473.8,189.8 475.3,189.9 476.9,190.1 478.4,190.3 480.0,190.5 481.6,190.8 483.1,191.1 484.7,191.5 486.2,191.8 487.8,192.1 489.3,192.3 490.9,192.6 492.4,192.7 494.0,192.8 495.6,192.8 497.1,192.7 498.7,192.6 500.2,192.4 501.8,192.2 503.3,191.9 504.9,191.6 506.4,191.2 508.0,190.9 509.6,190.6 511.1,190.3 512.7,190.1 514.2,189.9 515.8,189.9 517.3,189.8 518.9,189.9 520.4,190.0 522.0,190.2 523.6,190.4 525.1,190.7 526.7,191.0 528.2,191.4 529.8,191.7 531.3,192.0 532.9,192.3 534.4,192.5 536.0,192.7 537.6,192.8 539.1,192.8 540.7,192.8 542.2,192.7 543.8,192.5 545.3,192.2 546.9,192.0 548.4,191.6 550.0,191.3 551.6,191.0 553.1,190.6 554.7,190.3 556.2,189.9 557.8,189.4 559.3,188.8 560.9,187.8 562.4,186.2 564.0,183.6 565.6,179.7 567.1,174.0 568.7,166.1 570.2,156.0 571.8,143.7 573.3,129.8 574.9,115.5 576.4,102.0 578.0,90.9 579.6,83.6 581.1,81.2 582.7,83.8 584.2,91.3 585.8,102.5 587.3,116.1 588.9,130.6 590.4,144.4 592.0,156.7 593.6,166.9 595.1,174.7 596.7,180.3 598.2,184.1 599.8,186.5 601.3,188.0 602.9,188.8 604.4,189.3 606.0,189.6 607.6,189.8 609.1,190.0 610.7,190.3 612.2,190.6 613.8,190.9 615.3,191.2 616.9,191.5 618.4,191.8 620.0,192.1 621.6,192.4 623.1,192.6 624.7,192.7 626.2,192.8 627.8,192.8 629.3,192.7 630.9,192.6 632.4,192.4 634.0,192.1 635.6,191.8 637.1,191.5 638.7,191.2 640.2,190.8 641.8,190.5 643.3,190.3 644.9,190.1 646.4,189.9 648.0,189.8 649.6,189.8 651.1,189.9 652.7,190.0 654.2,190.2 655.8,190.5 657.3,190.8 658.9,191.1 660.4,191.4 662.0,191.7 663.6,192.1 665.1,192.3 666.7,192.5 668.2,192.7 669.8,192.8 671.3,192.8 672.9,192.8 674.4,192.6 676.0,192.4 677.6,192.2 679.1,191.9 680.7,191.6 682.2,191.3 683.8,190.9 685.3,190.6 686.9,190.4 688.4,190.1 690.0,190.0"/><line x1="410" y1="200" x2="690" y2="200" class="ln-soft"/><line x1="410.0" y1="200" x2="410.0" y2="205" class="ln-soft"/><text x="410.0" y="220.0" class="t-s t-m tnum" text-anchor="middle">−180°</text><line x1="480.0" y1="200" x2="480.0" y2="205" class="ln-soft"/><text x="480.0" y="220.0" class="t-s t-m tnum" text-anchor="middle">−90°</text><line x1="550.0" y1="200" x2="550.0" y2="205" class="ln-soft"/><text x="550.0" y="220.0" class="t-s t-m tnum" text-anchor="middle">0°</text><line x1="620.0" y1="200" x2="620.0" y2="205" class="ln-soft"/><text x="620.0" y="220.0" class="t-s t-m tnum" text-anchor="middle">90°</text><line x1="690.0" y1="200" x2="690.0" y2="205" class="ln-soft"/><text x="690.0" y="220.0" class="t-s t-m tnum" text-anchor="middle">180°</text><text x="550.0" y="242.0" class="t-s t-m" text-anchor="middle">test angle</text><circle cx="581.1" cy="81.2" r="4.5" class="plot-dot"/><text x="591.1" y="83.2" class="t-s">the winner</text><text x="441.1" y="157.7" class="t-s t-m" text-anchor="middle">its 180° flip</text></svg></div>
+    <figcaption>Left: a filled cell found a partner that fits the common move. The drawing uses 6 × 6 cells; the real grid is 12 × 12. Right: a sketch of the agreement over all test angles. The small second bump is the turn of 180°.</figcaption>
+  </figure>
+  <div class="block">
+    <h3>When it is unsure</h3>
+    <p>The step marks a cut for review in three cases. The run goes on in every case.</p>
+    <ul>
+      <li><strong>Sign.</strong> The opposite angle keeps at least 85% of the winner's agreement. A direct comparison over a central disk then picks one of the two, and the mark stays. The same mark is set when a second estimate, from the outline of the nucleus and the dark organelles, differs by more than 10° or is itself unsure.</li>
+      <li><strong>Shift.</strong> Fewer than 12 cells agree, or fewer than 12% of them. The shift is set to zero and the rotation is kept.</li>
+      <li><strong>Stretch.</strong> The fitted stretch lies outside 0.75 to 1.33, along one axis or in area. It is refused, and the plain rotation and shift stand.</li>
+    </ul>
+    <p>All three are written to <code>stitch_log.txt</code> as <code>NEEDS REVIEW</code>. Sign and shift also show in the terminal as <code>REVIEW (verify visually)</code>.</p>
+  </div>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>match_grid</td><td class="v">12</td><td>Cells per side of the grid.</td></tr>
+        <tr><td>_SWEEP_STEP</td><td class="v">15°, then 3°</td><td>Angle step of the ranking pass and of the second pass.</td></tr>
+        <tr><td class="p">search radius</td><td class="v">face ÷ 8, 64 to 256 px</td><td>How far a cell may look for its partner.</td></tr>
+        <tr><td class="p">cell half-size</td><td class="v">64 px, or face ÷ 16</td><td>Size of a cell's window; the larger of the two.</td></tr>
+        <tr><td class="p">inlier distance</td><td class="v">12 px, or radius ÷ 6</td><td>How closely a cell must fit the common move; the larger of the two.</td></tr>
+        <tr><td>_BRANCH_FRAC, _ROT_TOL</td><td class="v">0.85, 10°</td><td>When the opposite angle counts as a tie; largest gap to the outline's angle.</td></tr>
+        <tr><td>_MIN_CELLS, min_inlier_frac</td><td class="v">12, 0.12</td><td>Fewer agreeing cells than this: the shift is not trusted.</td></tr>
+        <tr><td>_AFFINE_HALF</td><td class="v">20 px</td><td>Window half-size of the stretch fit on a 1,024 px face; it grows with the face.</td></tr>
+        <tr><td>_ANISO_GATE</td><td class="v">0.02</td><td>Smallest stretch that is kept.</td></tr>
+        <tr><td>_STRETCH_BAND</td><td class="v">0.75 to 1.33</td><td>A stretch outside it is refused.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>image_only_poses</code>, <code>_agree_rotation</code>, <code>_ransac_rigid</code> and <code>_affine_refine</code> in <code>image_pose.py</code>; <code>contour_rotation.py</code>.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-4" data-role="mt">
+  <div class="step-head">
+    <span class="num">4</span>
+    <div><h2>Search for the warp</h2><p class="key"><span class="sw mt"></span>Read from the microtubules</p></div>
+  </div>
+  <p class="short">Pair as many tips across the cut as is safe, fit a warp on the pairs, move the tips, and pair again.</p>
+  <div class="block">
+    <h3>What we do</h3>
+    <p>After step 3 the two faces lie close, but the uneven shrink is still there. Every microtubule that crossed the cut left one tip on each side, and those two tips should lie almost on top of each other. Where they do not, they show how the section is still bent.</p>
+    <p>This step looks for that bend. It wants many reliable pairs, because more pairs pin the warp better. It does not yet decide which tips are truly one microtubule. That is step 5.</p>
+  </div>
+  <div class="block">
+    <h3>How we do it</h3>
+    <p>One pass of pairing has four parts.</p>
+    <ol>
+      <li><strong>Drop duplicates.</strong> A tip closer than 0.1 ρ to one already kept is left out.</li>
+      <li><strong>Rule out impossible pairs.</strong> A pair is allowed only if the tips are close in the plane (within 5 ρ, with that limit held between 50 and 250 nm), their directions differ by at most 30°, and they do not point opposite ways in the plane.</li>
+      <li><strong>Pair one to one.</strong> Each allowed pair gets a cost with a weight of 0.7 on the distance and 0.3 on the difference in direction. In practice the distance decides. The distance part runs from 0 to 1 over its allowed range, and the direction part only from 0 to 0.13, because pairs beyond 30° were already ruled out. So the direction adds at most 0.04 to a cost, and the distance up to 0.7. The Hungarian method, the standard way to solve such an assignment, then finds the pairing with the most pairs and, among those, the lowest total cost. A tip gets one partner at most.</li>
+      <li><strong>Clean up.</strong> Two neighbouring pairs that cross like an X are swapped back. A pair that could not be one continuing fibre is dropped: its directions differ by more than 45°, or the line between its tips leaves the fibre's direction by more than 60°. A pair that lies more than 2 ρ off the common move of all the others is dropped as well.</li>
+    </ol>
+    <p>Then the pass is repeated. A guarded warp (step 6) is fitted on the pairs, the upper tips are moved by it, and the pairing runs again with the same rules. True partners that the shrink had pushed two or three ρ apart now come within reach. A wrong neighbour does not move along with a smooth warp, so it still fails.</p>
+    <p><strong>One warp at a time, new in 1.12.0.</strong> Every pass fits its warp from where the upper tips lay after step 3, before any warp, onto their partners of that pass. The new warp replaces the one before it. It is never put on top of it. So a tip that is newly paired, or no longer paired, changes the whole warp. Until 1.10.0 each pass put its warp on top of the last one, and the paired tips crept a little closer together with every pass.</p>
+    <p>The loop stops when the share of paired tips grows by less than 0.01, when no safe warp can be fitted, when fewer than 4 pairs are left, or after 6 passes. The frame of the best pass is kept for step 5. The share of paired tips of the very first pass is kept too: step 8 reads it to spot a wrong rotation before any warp could hide it.</p>
+  </div>
+  <figure>
+    <div class="figscroll"><svg viewBox="0 0 720 290" role="img" aria-label="In the first pass only the tips that already lie close are paired. After a warp fitted on those pairs has moved the tips, the remaining partners come within reach."><defs><marker id="fs-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker><marker id="fs-mut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-m"/></marker><marker id="fs-img" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker><marker id="fs-mt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-mt"/></marker><marker id="fs-imgs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker></defs><rect x="30" y="52" width="270" height="186" rx="6" class="band-f"/><line x1="57.9" y1="87.8" x2="66.8" y2="86.2" class="cap-o"/><line x1="57.9" y1="87.8" x2="66.8" y2="86.2" class="cap-i"/><circle cx="57.9" cy="87.8" r="5" class="tip-low"/><circle cx="66.8" cy="86.2" r="5" class="tip-up"/><line x1="121.8" y1="86.9" x2="139.7" y2="88.5" class="cap-o"/><line x1="121.8" y1="86.9" x2="139.7" y2="88.5" class="cap-i"/><circle cx="121.8" cy="86.9" r="5" class="tip-low"/><circle cx="139.7" cy="88.5" r="5" class="tip-up"/><circle cx="180.4" cy="90.4" r="5" class="tip-low"/><circle cx="206.5" cy="94.9" r="5" class="tip-up"/><circle cx="234.7" cy="92.1" r="5" class="tip-low"/><circle cx="268.4" cy="99.3" r="5" class="tip-up"/><line x1="54.4" y1="147.2" x2="62.9" y2="145.4" class="cap-o"/><line x1="54.4" y1="147.2" x2="62.9" y2="145.4" class="cap-i"/><circle cx="54.4" cy="147.2" r="5" class="tip-low"/><circle cx="62.9" cy="145.4" r="5" class="tip-up"/><line x1="114.8" y1="143.1" x2="131.7" y2="144.3" class="cap-o"/><line x1="114.8" y1="143.1" x2="131.7" y2="144.3" class="cap-i"/><circle cx="114.8" cy="143.1" r="5" class="tip-low"/><circle cx="131.7" cy="144.3" r="5" class="tip-up"/><circle cx="179.1" cy="151.9" r="5" class="tip-low"/><circle cx="205.0" cy="156.4" r="5" class="tip-up"/><circle cx="235.5" cy="144.7" r="5" class="tip-low"/><line x1="61.5" y1="209.4" x2="70.9" y2="207.9" class="cap-o"/><line x1="61.5" y1="209.4" x2="70.9" y2="207.9" class="cap-i"/><circle cx="61.5" cy="209.4" r="5" class="tip-low"/><circle cx="70.9" cy="207.9" r="5" class="tip-up"/><line x1="120.9" y1="202.8" x2="138.7" y2="204.3" class="cap-o"/><line x1="120.9" y1="202.8" x2="138.7" y2="204.3" class="cap-i"/><circle cx="120.9" cy="202.8" r="5" class="tip-low"/><circle cx="138.7" cy="204.3" r="5" class="tip-up"/><circle cx="185.7" cy="198.6" r="5" class="tip-low"/><circle cx="212.5" cy="203.3" r="5" class="tip-up"/><circle cx="244.3" cy="201.5" r="5" class="tip-low"/><circle cx="279.3" cy="209.2" r="5" class="tip-up"/><circle cx="94.0" cy="176.0" r="5" class="tip-up"/><circle cx="162.0" cy="120.0" r="5" class="tip-up"/><circle cx="180.4" cy="90.4" r="22.0" class="ln-m dash thin"/><text x="180.4" y="63.4" class="t-s t-m" text-anchor="middle">reach</text><rect x="420" y="52" width="270" height="186" rx="6" class="band-f"/><line x1="447.9" y1="87.8" x2="449.8" y2="87.5" class="cap-o"/><line x1="447.9" y1="87.8" x2="449.8" y2="87.5" class="cap-i"/><circle cx="447.9" cy="87.8" r="5" class="tip-low"/><circle cx="449.8" cy="87.5" r="5" class="tip-up"/><line x1="511.8" y1="86.9" x2="515.7" y2="87.2" class="cap-o"/><line x1="511.8" y1="86.9" x2="515.7" y2="87.2" class="cap-i"/><circle cx="511.8" cy="86.9" r="5" class="tip-low"/><circle cx="515.7" cy="87.2" r="5" class="tip-up"/><line x1="570.4" y1="90.4" x2="576.2" y2="91.4" class="cap-o"/><line x1="570.4" y1="90.4" x2="576.2" y2="91.4" class="cap-i"/><circle cx="570.4" cy="90.4" r="5" class="tip-low"/><circle cx="576.2" cy="91.4" r="5" class="tip-up"/><line x1="624.7" y1="92.1" x2="632.1" y2="93.7" class="cap-o"/><line x1="624.7" y1="92.1" x2="632.1" y2="93.7" class="cap-i"/><circle cx="624.7" cy="92.1" r="5" class="tip-low"/><circle cx="632.1" cy="93.7" r="5" class="tip-up"/><line x1="444.4" y1="147.2" x2="446.3" y2="146.8" class="cap-o"/><line x1="444.4" y1="147.2" x2="446.3" y2="146.8" class="cap-i"/><circle cx="444.4" cy="147.2" r="5" class="tip-low"/><circle cx="446.3" cy="146.8" r="5" class="tip-up"/><line x1="504.8" y1="143.1" x2="508.6" y2="143.4" class="cap-o"/><line x1="504.8" y1="143.1" x2="508.6" y2="143.4" class="cap-i"/><circle cx="504.8" cy="143.1" r="5" class="tip-low"/><circle cx="508.6" cy="143.4" r="5" class="tip-up"/><line x1="569.1" y1="151.9" x2="574.8" y2="152.9" class="cap-o"/><line x1="569.1" y1="151.9" x2="574.8" y2="152.9" class="cap-i"/><circle cx="569.1" cy="151.9" r="5" class="tip-low"/><circle cx="574.8" cy="152.9" r="5" class="tip-up"/><circle cx="625.5" cy="144.7" r="5" class="tip-low"/><line x1="451.5" y1="209.4" x2="453.6" y2="209.1" class="cap-o"/><line x1="451.5" y1="209.4" x2="453.6" y2="209.1" class="cap-i"/><circle cx="451.5" cy="209.4" r="5" class="tip-low"/><circle cx="453.6" cy="209.1" r="5" class="tip-up"/><line x1="510.9" y1="202.8" x2="514.8" y2="203.1" class="cap-o"/><line x1="510.9" y1="202.8" x2="514.8" y2="203.1" class="cap-i"/><circle cx="510.9" cy="202.8" r="5" class="tip-low"/><circle cx="514.8" cy="203.1" r="5" class="tip-up"/><line x1="575.7" y1="198.6" x2="581.6" y2="199.6" class="cap-o"/><line x1="575.7" y1="198.6" x2="581.6" y2="199.6" class="cap-i"/><circle cx="575.7" cy="198.6" r="5" class="tip-low"/><circle cx="581.6" cy="199.6" r="5" class="tip-up"/><line x1="634.3" y1="201.5" x2="642.0" y2="203.2" class="cap-o"/><line x1="634.3" y1="201.5" x2="642.0" y2="203.2" class="cap-i"/><circle cx="634.3" cy="201.5" r="5" class="tip-low"/><circle cx="642.0" cy="203.2" r="5" class="tip-up"/><circle cx="473.1" cy="175.8" r="5" class="tip-up"/><circle cx="533.7" cy="117.2" r="5" class="tip-up"/><text x="30.0" y="36.0" class="t-b">First pass</text><text x="420.0" y="36.0" class="t-b">A later pass</text><text x="30.0" y="260.0" class="t-s">6 of 11 partners found</text><text x="420.0" y="260.0" class="t-s">11 of 11 partners found</text><text x="30.0" y="278.0" class="t-s t-m">the others lie beyond the reach</text><text x="420.0" y="278.0" class="t-s t-m">tips with no partner stay alone</text><line x1="314" y1="145" x2="406" y2="145" class="ln" marker-end="url(#fs-ink)"/><text x="360.0" y="118.0" class="t-s t-m" text-anchor="middle">fit a warp on</text><text x="360.0" y="134.0" class="t-s t-m" text-anchor="middle">these pairs</text><text x="360.0" y="166.0" class="t-s t-m" text-anchor="middle">move the tips,</text><text x="360.0" y="182.0" class="t-s t-m" text-anchor="middle">pair again</text></svg></div>
+    <ul class="key">
+      <li><span class="sw low"></span>Tip on the lower section</li>
+      <li><span class="sw up"></span>Tip on the upper section, after step 3</li>
+      <li><span class="sw cap"></span>Paired</li>
+      <li><span class="sw dashline"></span>How far one tip may reach</li>
+    </ul>
+    <figcaption>One face seen from above. The shrink grows towards the right, so the first pass pairs the left side only. Three tips have no partner at all: their microtubules end at this cut.</figcaption>
+  </figure>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>dup_frac</td><td class="v">0.1 ρ</td><td>Radius inside which a second tip is a duplicate.</td></tr>
+        <tr><td>max_dist_rho</td><td class="v">5 ρ</td><td>Largest distance between the two tips of a pair.</td></tr>
+        <tr><td>min_dist_A, max_dist_A</td><td class="v">500 Å, 2,500 Å</td><td>That distance limit never goes below the first or above the second.</td></tr>
+        <tr><td>max_angle_deg</td><td class="v">30°</td><td>Largest difference in direction.</td></tr>
+        <tr><td>w_dist</td><td class="v">0.7</td><td>Weight of distance against direction in the cost.</td></tr>
+        <tr><td class="p">smoothness limits</td><td class="v">45°, 60°</td><td>The one-fibre check: direction against direction, and the line between the tips against the direction.</td></tr>
+        <tr><td>max_resid_rho</td><td class="v">2 ρ</td><td>Largest distance from the common move.</td></tr>
+        <tr><td>_BOOTSTRAP_MAX_PASSES, _MIN_GAIN</td><td class="v">6, 0.01</td><td>Most passes, and the smallest gain that keeps the loop going.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>match_sections</code> in <code>matching/matcher.py</code>; <code>_find_joins</code> in <code>pipeline/core.py</code>.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-5" data-role="mt">
+  <div class="step-head">
+    <span class="num">5</span>
+    <div><h2>Decide which tips join</h2><p class="key"><span class="sw mt"></span>Read from the microtubules</p></div>
+  </div>
+  <p class="short">Ask of every candidate pair whether it is one microtubule or two unrelated tips that happen to lie close. Join it only when one microtubule is the more likely answer.</p>
+  <div class="block">
+    <h3>What we do</h3>
+    <p>Many tips near a cut are real ends: the microtubule stops there and has no partner on the other side. The pairing of step 4 takes as many pairs as it can, so it gives such an end a wrong partner. That is fine for finding a warp and wrong for joining. So the joins are decided on their own, in the frame that step 4 found, and a tip may stay without a partner.</p>
+  </div>
+  <div class="block">
+    <h3>How we do it</h3>
+    <ul>
+      <li><strong>Collect the candidates.</strong> Every pair of one tip from each side that lies within 250 nm in the plane and whose directions differ by at most 60°. The pairs of step 4 are not reused. A tip that step 4 paired wrongly competes again here with every other tip nearby, and can get another partner or none.</li>
+      <li><strong>Fit a small model on this cut.</strong> For each candidate we compare two explanations: the tips belong to one microtubule, or they are unrelated. How much each piece of evidence counts is not fixed beforehand. It is learned from this cut's own candidates in 15 rounds: score every candidate with the current values, update the values from the candidates in proportion to how likely each is a join, and repeat. The method is called expectation-maximisation.</li>
+      <li><strong>Join only when one microtubule wins.</strong> Among the candidates where it does, each tip gets one partner at most, chosen so that the total evidence is highest. Every other tip stays unjoined.</li>
+      <li><strong>Repeat until the joins stop changing, new in 1.12.0.</strong> A guarded warp is fitted on these joins, again from the positions before any warp, the tips are moved by it, and the whole decision is made once more. A tip that was joined, left alone or given another partner changes the warp, and the changed warp can change the next decision. The loop stops when a decision gives joins that an earlier decision already gave: either nothing changed, or the joins started to go round in a circle. It also stops when fewer than 4 joins are left, when no safe warp can be fitted, or after 25 decisions. On the four test stacks it took 2 to 5. Until 1.10.0 the decision was always made exactly twice.</li>
+    </ul>
+  </div>
+  <div class="cols">
+    <div class="card">
+      <h3>What speaks for one microtubule</h3>
+      <ul>
+        <li><strong>The tips lie close.</strong> Small offsets are likely and large ones are not. The curve has heavy tails, so a single odd pair does not spoil the fit. More offset is allowed when the tips lie deeper below their faces.</li>
+        <li><strong>The offset runs along the fibre.</strong> A tip traced a little too long or too short moves along its microtubule. A wrong partner usually lies beside it. So an offset along the fibre is forgiven more than the same offset sideways. The ratio is learned on each cut, between 1 and 4.</li>
+        <li><strong>A slanted fibre comes out further along.</strong> New in 1.10.0, see the drawing below.</li>
+        <li><strong>The neighbours share the shift.</strong> If the pairs within about 200 nm are all shifted the same way, that shift is taken out before the offset is judged.</li>
+        <li><strong>The directions agree.</strong> The smaller the angle between the two, the better.</li>
+        <li><strong>The tips lie near the face.</strong> A tip right at the face probably continues; one 80 nm deep rarely does.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>What speaks for unrelated tips</h3>
+      <ul>
+        <li><strong>The area is crowded.</strong> In a dense bundle a nearby tip is weak evidence. In an empty area it is strong evidence.</li>
+        <li><strong>The angle is ordinary.</strong> If the angle between the two directions is as common among all candidates as among true pairs, it says little.</li>
+      </ul>
+      <h3>The slant, new in 1.10.0</h3>
+      <p>A microtubule that crosses the cut at a slant, with its tips a little below the two faces, has travelled sideways between them. Its partner is expected further along by a share of tan(tilt) × the two depths added together.</p>
+      <p>The share lies between 0 and 1 and is fitted on each cut. It is used only when the cut's likely joins pin it down. Where they do not, it is zero and the decision is exactly that of 1.9.0.</p>
+    </div>
+  </div>
+  <figure>
+    <div class="figscroll"><svg viewBox="0 0 720 310" role="img" aria-label="Left, seen from above: a partner further along the fibre fits, one equally far to the side does not. Right, seen from the side: a slanted fibre comes out further along by tan of the tilt times the two tip depths."><defs><marker id="fx-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker><marker id="fx-mut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-m"/></marker><marker id="fx-img" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker><marker id="fx-mt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-mt"/></marker><marker id="fx-imgs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker></defs><text x="20.0" y="28.0" class="t-b">From above: more slack along the fibre</text><ellipse cx="150.0" cy="178.0" rx="80" ry="34" transform="rotate(-25 150.0 178.0)" class="mt-f soft"/><circle cx="150.0" cy="178.0" r="56" class="ln-m dash thin"/><line x1="59.4" y1="220.3" x2="150.0" y2="178.0" class="mt-s w3"/><line x1="157.3" y1="174.6" x2="256.9" y2="128.1" class="ln-m dash thin" marker-end="url(#fx-mut)"/><text x="266.9" y="125.1" class="t-s t-m">the fibre's</text><text x="266.9" y="141.1" class="t-s t-m">direction</text><line x1="150.0" y1="178.0" x2="200.8" y2="154.3" class="pairlink"/><circle cx="150.0" cy="178.0" r="5" class="tip-low"/><circle cx="200.8" cy="154.3" r="5" class="tip-up"/><circle cx="173.7" cy="228.8" r="5" class="tip-up"/><text x="191.8" y="143.3" class="t-b" text-anchor="end">A</text><text x="187.7" y="233.8" class="t-b">B</text><text x="20.0" y="292.0" class="t-s t-m">A and B lie equally far from the tip</text><text x="390.0" y="28.0" class="t-b">From the side: a slanted fibre</text><line x1="390" y1="170.0" x2="700" y2="170.0" class="ln"/><text x="700.0" y="163.0" class="t-s t-m" text-anchor="end">the cut</text><text x="390.0" y="62.0" class="t-s t-m">upper section</text><text x="700.0" y="292.0" class="t-s t-m" text-anchor="end">lower section</text><line x1="416.8" y1="282.0" x2="474.0" y2="230.0" class="mt-s w3"/><line x1="577.4" y1="136.0" x2="645.6" y2="74.0" class="mt-s w3"/><line x1="474.0" y1="230.0" x2="577.4" y2="136.0" class="ln-m dash thin"/><line x1="474.0" y1="222.0" x2="474.0" y2="143.0" class="ln-m dash thin"/><circle cx="474.0" cy="136.0" r="5" class="tip-none"/><path d="M 474.0 204.0 A 26.0 26.0 0 0 1 493.2 212.5" class="ln-m thin"/><text x="487.0" y="195.0" class="t-s t-m">tilt</text><line x1="474.0" y1="116.0" x2="577.4" y2="116.0" class="ln" marker-start="url(#fx-ink)" marker-end="url(#fx-ink)"/><text x="525.7" y="107.0" class="t-s" text-anchor="middle">tan(tilt) × (d₁ + d₂)</text><line x1="444.0" y1="170.0" x2="444.0" y2="230.0" class="ln-m"/><line x1="439.0" y1="170.0" x2="449.0" y2="170.0" class="ln-m"/><line x1="439.0" y1="230.0" x2="449.0" y2="230.0" class="ln-m"/><text x="435.0" y="204.0" class="t-s" text-anchor="end">d₁</text><line x1="607.4" y1="136.0" x2="607.4" y2="170.0" class="ln-m"/><line x1="602.4" y1="136.0" x2="612.4" y2="136.0" class="ln-m"/><line x1="602.4" y1="170.0" x2="612.4" y2="170.0" class="ln-m"/><text x="616.4" y="157.0" class="t-s" text-anchor="start">d₂</text><circle cx="474.0" cy="230.0" r="5" class="tip-low"/><circle cx="577.4" cy="136.0" r="5" class="tip-up"/></svg></div>
+    <ul class="key">
+      <li><span class="sw low"></span>Tip on the lower section</li>
+      <li><span class="sw up"></span>Candidate partner on the upper section</li>
+      <li><span class="sw none"></span>Where the partner would be without a slant</li>
+      <li><span class="sw mt"></span>Offsets that still fit</li>
+    </ul>
+    <figcaption>Left: A lies further along the fibre and fits; B lies just as far away but to the side, and does not. Right: d₁ and d₂ are the depths of the two tips below their faces, and the tilt is measured from the straight-through direction. The steeper the slant and the deeper the tips, the further along the partner lies.</figcaption>
+  </figure>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>search_radius_A, max_angle_deg</td><td class="v">2,500 Å, 60°</td><td>Which pairs are candidates.</td></tr>
+        <tr><td>_EM_ITERATIONS</td><td class="v">15</td><td>Rounds of fitting the model.</td></tr>
+        <tr><td>_T_DOF</td><td class="v">4</td><td>How heavy the tails of the offset curve are (a Student-t curve).</td></tr>
+        <tr><td>_ALONG_START, _ALONG_BOUNDS</td><td class="v">2, 1 to 4</td><td>Slack along the fibre against across it: the start and the allowed range.</td></tr>
+        <tr><td>_SLOPE_BOUNDS</td><td class="v">0 to 1</td><td>Allowed range of the slant share.</td></tr>
+        <tr><td>_SLOPE_MIN_RESP</td><td class="v">0.5</td><td>The share is fitted on pairs at least this likely to be joins.</td></tr>
+        <tr><td>_SLOPE_MAX_SE, _SLOPE_MIN_PAIRS</td><td class="v">0.25, 20</td><td>The share is used only if its standard error is below the first and its evidence is spread over the equal of at least 20 pairs.</td></tr>
+        <tr><td>neighbour_width_A</td><td class="v">2,000 Å</td><td>Width of the neighbourhood whose shared shift is taken out.</td></tr>
+        <tr><td>_FACE_BINS_A</td><td class="v">0, 150, 300, 500, 750 Å</td><td>Depth classes of a tip (lower edges; the last has no upper end).</td></tr>
+        <tr><td>_PRIOR_CONTINUE</td><td class="v">0.80, 0.75, 0.15, 0.05, 0.05</td><td>Starting chance that a tip in each class continues. Each counts like 20 tips; the cut's own data then adjust it.</td></tr>
+        <tr><td>_JOIN_MAX_ROUNDS</td><td class="v">25</td><td>Most decisions for one cut. The loop normally ends earlier, when the joins repeat.</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>The two fitted values of every cut, the ratio and the share, are written to <code>stitch_record.json</code> as <code>join_fit</code> and to the log. The log also gives the number of decisions each cut took (<code>rounds=</code>), and says so when the loop ended for another reason than repeating joins: too few joins, a refused warp, or the limit. On the curated stack the ratio came out between 1.3 and 2.3. The share was 1.00 on the first cut and 0.14 to 0.24 on the other three.</p>
+  </div>
+  <p class="codeline">In the code: <code>decide_joins</code>, <code>_continuation_log_ratio</code> and <code>_depth_slope</code> in <code>matching/matcher.py</code>; <code>_decide_in_frame</code> and <code>_refit_frame</code> in <code>pipeline/core.py</code>.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-6" data-role="mt">
+  <div class="step-head">
+    <span class="num">6</span>
+    <div><h2>Fit the guarded warp</h2><p class="key"><span class="sw mt"></span>Read from the microtubules, then checked</p></div>
+  </div>
+  <p class="short">Fit one smooth warp through the joined pairs, and keep it only if it neither folds nor swirls.</p>
+  <div class="block">
+    <h3>What we do</h3>
+    <p>Each join says that one point of the upper section should land on one point of the lower section. A thin-plate spline turns these pairs into a warp for the whole face. Picture a thin metal sheet pressed onto pins: it bends just enough to touch every pin and stays as flat as it can everywhere else.</p>
+    <p>The warp is fitted once more from the final joins, in the frame that step 3 set. Steps 4 and 5 only find the pairs. Each cut ends with exactly one warp.</p>
+  </div>
+  <div class="block">
+    <h3>How we do it</h3>
+    <p>A bad set of pins can fold the sheet over itself or spin a part of it like a whirlpool. A real section can do neither, so every warp is tested.</p>
+    <ul>
+      <li><strong>No fold.</strong> The local change in area, written det J, must stay at or above 0.05 wherever it is tested. At zero or below, the surface would turn inside out.</li>
+      <li><strong>No swirl.</strong> The local rotation, the curl, must stay within 0.3. A swirl can keep the area positive, so it needs its own test.</li>
+      <li><strong>Tested in two sets of places.</strong> On a grid of 48 × 48 points over the area of the pairs plus 10%. And at every pair, halfway between every two neighbouring pairs, and in the middle of every triangle of the mesh that connects the pairs. The second set matters: two close pairs that pull in different directions can fold the sheet in the small space between them, too small for the grid to see.</li>
+      <li><strong>If a test fails, smooth more.</strong> The warp is first fitted exactly through the pairs (smoothing 0), then with smoothing 1, 5, 20 and 100. The first that passes is used. If none passes, the warp is rejected and the cut keeps the pose from step 3. A bad warp is never applied.</li>
+      <li><strong>Fewer than 4 pairs.</strong> No warp can be fitted, and the cut gets none.</li>
+      <li><strong>A gentle pull on the directions.</strong> For pairs whose microtubules are clearly tilted, one extra point 0.2 ρ along the stub nudges the two stubs to continue more smoothly across the seam (weight 0.4). It takes part in the fit, and the result must still pass both tests.</li>
+    </ul>
+    <p>The fit works in units of ρ. In raw coordinates the smoothing values would have no effect. The same guarded fit is used inside the loop of step 4, between the decisions of step 5 and for the fill in step 9.</p>
+  </div>
+  <figure>
+    <div class="figscroll"><svg viewBox="0 0 720 262" role="img" aria-label="Three warps drawn as bent grids: a gentle one that is kept, one that folds over itself and one that spins like a whirlpool, both rejected."><polyline class="ln-g" points="46.9,56.1 47.2,60.0 47.5,63.8 47.8,67.6 48.1,71.3 48.5,75.0 48.9,78.7 49.2,82.4 49.6,86.0 49.9,89.5 50.3,93.0 50.6,96.4 50.9,99.8 51.1,103.1 51.4,106.4 51.5,109.6 51.6,112.9 51.7,116.1 51.7,119.3 51.6,122.5 51.5,125.7 51.3,128.9 51.1,132.2 50.9,135.5 50.6,138.9 50.3,142.3 49.9,145.8 49.6,149.3 49.2,152.9 48.8,156.5 48.5,160.2 48.1,163.9 47.8,167.7 47.4,171.5 47.1,175.3 46.8,179.1 46.6,182.9 46.3,186.8 46.1,190.6 46.0,194.4 45.8,198.2 45.7,202.0 45.5,205.8 45.4,209.6 45.3,213.4"/><polyline class="ln-g" points="46.9,56.1 50.6,56.4 54.3,56.7 58.0,57.0 61.7,57.3 65.3,57.6 68.9,57.9 72.5,58.2 76.0,58.5 79.5,58.8 82.9,59.0 86.3,59.2 89.7,59.4 93.0,59.5 96.3,59.6 99.7,59.7 103.0,59.6 106.3,59.6 109.6,59.5 113.0,59.3 116.3,59.1 119.7,58.9 123.2,58.7 126.7,58.4 130.2,58.1 133.8,57.8 137.4,57.4 141.0,57.1 144.7,56.8 148.4,56.5 152.1,56.2 155.9,55.9 159.6,55.7 163.4,55.4 167.2,55.2 171.0,55.0 174.8,54.9 178.6,54.7 182.3,54.6 186.1,54.5 189.8,54.4 193.6,54.3 197.3,54.2 201.0,54.2 204.7,54.1"/><polyline class="ln-g" points="63.2,57.5 63.5,61.4 63.8,65.3 64.2,69.2 64.6,73.0 65.0,76.8 65.4,80.5 65.9,84.1 66.3,87.7 66.7,91.2 67.1,94.6 67.4,97.9 67.8,101.1 68.0,104.2 68.3,107.3 68.4,110.3 68.6,113.2 68.6,116.2 68.6,119.1 68.5,122.0 68.4,125.0 68.2,128.0 67.9,131.1 67.6,134.2 67.2,137.4 66.8,140.7 66.4,144.1 66.0,147.5 65.6,151.1 65.1,154.7 64.7,158.5 64.3,162.2 63.9,166.1 63.5,170.0 63.2,173.9 62.9,177.8 62.6,181.8 62.4,185.7 62.1,189.7 61.9,193.6 61.8,197.5 61.6,201.5 61.5,205.3 61.4,209.2 61.3,213.0"/><polyline class="ln-g" points="48.3,72.8 52.1,73.2 55.9,73.6 59.6,74.0 63.3,74.4 66.9,74.8 70.5,75.2 74.0,75.6 77.4,75.9 80.8,76.3 84.0,76.6 87.3,76.8 90.4,77.1 93.5,77.2 96.6,77.3 99.7,77.4 102.8,77.3 105.8,77.2 108.9,77.1 112.1,76.9 115.2,76.6 118.5,76.3 121.8,75.9 125.1,75.5 128.6,75.1 132.1,74.7 135.7,74.2 139.3,73.8 143.1,73.4 146.8,73.0 150.6,72.6 154.5,72.2 158.4,71.9 162.3,71.6 166.2,71.3 170.1,71.1 174.0,70.9 177.9,70.7 181.7,70.5 185.6,70.4 189.4,70.3 193.2,70.2 197.0,70.2 200.8,70.1 204.5,70.1"/><polyline class="ln-g" points="78.8,58.7 79.0,62.8 79.3,66.8 79.6,70.8 80.0,74.7 80.3,78.5 80.6,82.2 81.0,85.9 81.3,89.4 81.6,92.8 81.9,96.1 82.2,99.2 82.5,102.3 82.7,105.2 82.8,108.0 82.9,110.8 83.0,113.5 83.0,116.1 82.9,118.8 82.8,121.5 82.6,124.2 82.4,126.9 82.1,129.8 81.8,132.7 81.5,135.8 81.1,139.0 80.8,142.3 80.4,145.7 80.0,149.3 79.6,152.9 79.3,156.7 78.9,160.6 78.6,164.5 78.3,168.5 78.1,172.6 77.9,176.7 77.7,180.8 77.5,184.8 77.4,188.9 77.3,193.0 77.2,197.0 77.1,201.0 77.1,205.0 77.0,208.9 77.0,212.8"/><polyline class="ln-g" points="49.9,88.8 53.8,89.1 57.6,89.5 61.4,89.9 65.1,90.3 68.8,90.7 72.3,91.1 75.7,91.5 79.0,91.9 82.2,92.2 85.3,92.5 88.3,92.7 91.2,92.9 94.1,93.0 96.9,93.1 99.6,93.1 102.4,93.0 105.2,92.9 108.0,92.7 110.9,92.4 113.8,92.1 116.8,91.7 120.0,91.3 123.2,90.9 126.6,90.4 130.0,89.9 133.6,89.4 137.3,89.0 141.1,88.5 145.0,88.1 148.9,87.7 152.9,87.3 157.0,87.0 161.0,86.7 165.1,86.4 169.1,86.2 173.2,86.1 177.2,86.0 181.2,85.9 185.2,85.8 189.1,85.7 193.0,85.7 196.9,85.7 200.7,85.7 204.5,85.7"/><polyline class="ln-g" points="93.7,59.6 93.8,63.7 93.9,67.7 94.0,71.8 94.1,75.7 94.2,79.5 94.3,83.3 94.5,86.9 94.6,90.4 94.6,93.7 94.7,96.9 94.8,99.9 94.8,102.8 94.8,105.6 94.8,108.3 94.7,110.8 94.6,113.3 94.5,115.8 94.4,118.3 94.2,120.7 94.0,123.3 93.8,125.9 93.5,128.6 93.3,131.4 93.0,134.4 92.8,137.6 92.6,140.9 92.3,144.4 92.1,148.0 92.0,151.8 91.8,155.6 91.7,159.6 91.6,163.7 91.6,167.8 91.6,172.0 91.6,176.2 91.6,180.4 91.7,184.6 91.8,188.8 91.9,192.9 92.0,197.0 92.1,201.1 92.2,205.1 92.3,209.0 92.4,212.9"/><polyline class="ln-g" points="51.2,103.8 55.2,104.0 59.1,104.2 62.9,104.5 66.6,104.7 70.2,105.0 73.7,105.2 77.0,105.4 80.2,105.6 83.3,105.8 86.2,106.0 89.0,106.1 91.7,106.1 94.3,106.2 96.8,106.1 99.3,106.0 101.8,105.9 104.3,105.7 106.9,105.5 109.5,105.2 112.2,104.9 115.1,104.5 118.1,104.1 121.2,103.7 124.5,103.3 128.0,102.8 131.6,102.4 135.4,102.0 139.3,101.7 143.3,101.3 147.5,101.0 151.6,100.8 155.9,100.6 160.1,100.5 164.4,100.4 168.6,100.3 172.9,100.3 177.0,100.4 181.2,100.4 185.3,100.5 189.3,100.6 193.2,100.7 197.1,100.9 201.0,101.0 204.8,101.1"/><polyline class="ln-g" points="108.3,59.5 108.2,63.6 108.0,67.7 107.9,71.7 107.7,75.6 107.6,79.4 107.4,83.1 107.2,86.7 107.0,90.1 106.8,93.4 106.6,96.6 106.4,99.5 106.1,102.4 105.9,105.1 105.6,107.6 105.4,110.1 105.1,112.6 104.9,114.9 104.6,117.3 104.4,119.8 104.2,122.3 103.9,124.9 103.7,127.7 103.6,130.6 103.4,133.6 103.4,136.9 103.3,140.3 103.3,143.9 103.3,147.7 103.4,151.6 103.5,155.7 103.7,159.9 103.9,164.1 104.2,168.4 104.4,172.7 104.8,177.0 105.1,181.3 105.4,185.6 105.8,189.8 106.1,193.9 106.5,198.0 106.8,202.0 107.1,205.9 107.4,209.8 107.6,213.7"/><polyline class="ln-g" points="51.7,118.0 55.7,118.0 59.6,118.0 63.4,118.0 67.2,117.9 70.7,117.9 74.2,117.9 77.4,117.8 80.6,117.8 83.5,117.7 86.3,117.6 89.0,117.5 91.5,117.4 94.0,117.3 96.3,117.1 98.7,117.0 101.0,116.8 103.3,116.5 105.7,116.3 108.2,116.0 110.8,115.7 113.6,115.4 116.5,115.2 119.6,114.9 123.0,114.6 126.5,114.3 130.2,114.1 134.1,113.9 138.2,113.7 142.4,113.6 146.8,113.5 151.2,113.5 155.6,113.6 160.1,113.6 164.6,113.8 169.0,114.0 173.4,114.2 177.7,114.4 182.0,114.7 186.1,115.0 190.2,115.3 194.2,115.6 198.1,115.9 201.9,116.1 205.6,116.4"/><polyline class="ln-g" points="123.2,58.7 122.9,62.7 122.6,66.6 122.3,70.6 121.9,74.4 121.5,78.2 121.1,81.8 120.7,85.3 120.3,88.7 119.9,92.0 119.4,95.1 119.0,98.0 118.6,100.9 118.2,103.6 117.8,106.2 117.4,108.7 117.0,111.2 116.7,113.7 116.4,116.2 116.1,118.7 115.9,121.3 115.8,124.1 115.6,127.0 115.6,130.1 115.5,133.4 115.6,136.9 115.7,140.6 115.9,144.4 116.1,148.4 116.4,152.6 116.7,156.9 117.1,161.2 117.5,165.7 118.0,170.1 118.5,174.5 119.0,178.9 119.5,183.3 120.1,187.5 120.6,191.7 121.1,195.8 121.6,199.8 122.0,203.7 122.4,207.5 122.8,211.3 123.2,215.0"/><polyline class="ln-g" points="51.1,132.2 55.1,132.0 59.0,131.7 62.8,131.4 66.5,131.2 70.0,130.9 73.4,130.6 76.7,130.3 79.8,130.0 82.7,129.7 85.5,129.4 88.1,129.2 90.7,128.9 93.1,128.6 95.4,128.4 97.7,128.2 100.0,128.0 102.3,127.8 104.7,127.6 107.2,127.4 109.8,127.3 112.6,127.1 115.6,127.0 118.8,127.0 122.3,126.9 125.9,126.9 129.8,126.9 133.9,126.9 138.1,127.0 142.6,127.1 147.1,127.3 151.7,127.5 156.4,127.8 161.1,128.1 165.7,128.4 170.3,128.8 174.8,129.1 179.2,129.5 183.5,129.9 187.7,130.3 191.7,130.7 195.7,131.1 199.5,131.5 203.2,131.8 206.9,132.1"/><polyline class="ln-g" points="138.8,57.3 138.5,61.2 138.1,65.1 137.7,68.9 137.3,72.6 136.9,76.3 136.4,79.8 136.0,83.3 135.5,86.6 135.0,89.9 134.5,93.0 134.1,96.0 133.6,98.9 133.2,101.7 132.8,104.4 132.5,107.1 132.2,109.7 131.9,112.4 131.7,115.1 131.5,117.8 131.4,120.7 131.4,123.7 131.4,126.9 131.5,130.2 131.6,133.8 131.8,137.5 132.0,141.5 132.3,145.6 132.7,149.8 133.0,154.2 133.5,158.7 133.9,163.2 134.4,167.8 134.9,172.3 135.4,176.8 135.9,181.3 136.4,185.6 136.9,189.8 137.3,193.9 137.8,197.9 138.2,201.8 138.6,205.5 138.9,209.2 139.2,212.8 139.5,216.3"/><polyline class="ln-g" points="49.8,147.2 53.7,146.8 57.5,146.4 61.2,146.0 64.8,145.6 68.4,145.2 71.8,144.8 75.1,144.3 78.2,143.9 81.2,143.6 84.1,143.2 86.8,142.9 89.4,142.6 92.0,142.3 94.4,142.1 96.9,141.9 99.3,141.8 101.8,141.8 104.3,141.7 106.9,141.8 109.7,141.8 112.6,141.9 115.8,142.1 119.1,142.3 122.7,142.5 126.5,142.7 130.5,143.0 134.7,143.3 139.1,143.6 143.7,143.9 148.3,144.2 153.1,144.6 157.8,144.9 162.6,145.3 167.3,145.7 172.0,146.0 176.5,146.4 180.9,146.8 185.2,147.1 189.4,147.4 193.3,147.7 197.2,148.0 200.9,148.3 204.5,148.6 208.1,148.8"/><polyline class="ln-g" points="155.1,56.0 154.8,59.8 154.5,63.5 154.2,67.2 153.9,70.8 153.5,74.4 153.1,78.0 152.8,81.4 152.4,84.8 152.0,88.0 151.7,91.2 151.4,94.3 151.1,97.3 150.8,100.3 150.6,103.2 150.5,106.0 150.3,108.9 150.3,111.8 150.3,114.7 150.3,117.7 150.4,120.8 150.6,124.1 150.8,127.5 151.0,131.1 151.3,134.8 151.6,138.7 152.0,142.8 152.3,147.1 152.7,151.5 153.1,155.9 153.4,160.5 153.8,165.1 154.1,169.6 154.5,174.2 154.8,178.6 155.1,183.0 155.3,187.3 155.6,191.4 155.8,195.4 156.0,199.3 156.2,203.1 156.3,206.7 156.4,210.2 156.5,213.7 156.6,217.1"/><polyline class="ln-g" points="48.2,163.2 52.0,162.8 55.7,162.4 59.4,162.0 63.0,161.6 66.5,161.2 69.9,160.8 73.3,160.4 76.5,160.1 79.6,159.7 82.6,159.4 85.6,159.2 88.4,159.0 91.2,158.8 93.9,158.8 96.6,158.7 99.3,158.8 102.0,158.9 104.8,159.1 107.6,159.3 110.6,159.6 113.7,160.0 117.0,160.4 120.5,160.8 124.2,161.2 128.1,161.7 132.1,162.1 136.4,162.6 140.8,163.0 145.3,163.5 150.0,163.9 154.7,164.2 159.4,164.6 164.1,164.8 168.7,165.1 173.3,165.3 177.7,165.5 182.1,165.7 186.2,165.8 190.3,165.9 194.2,166.0 197.9,166.0 201.6,166.1 205.1,166.1 208.6,166.1"/><polyline class="ln-g" points="171.8,55.0 171.6,58.7 171.4,62.3 171.2,66.0 170.9,69.6 170.7,73.1 170.5,76.7 170.3,80.1 170.1,83.5 169.9,86.9 169.8,90.2 169.6,93.4 169.5,96.6 169.5,99.7 169.5,102.8 169.5,105.9 169.6,109.0 169.8,112.1 170.0,115.3 170.2,118.5 170.5,121.8 170.9,125.3 171.2,128.8 171.6,132.5 172.0,136.4 172.4,140.3 172.8,144.4 173.1,148.7 173.5,153.0 173.8,157.4 174.0,161.8 174.2,166.3 174.4,170.7 174.5,175.1 174.6,179.4 174.6,183.6 174.6,187.8 174.5,191.8 174.5,195.7 174.4,199.4 174.3,203.1 174.1,206.7 174.0,210.2 173.9,213.6 173.8,217.0"/><polyline class="ln-g" points="46.8,179.9 50.5,179.6 54.2,179.3 57.8,179.0 61.4,178.7 65.0,178.4 68.4,178.2 71.9,177.9 75.2,177.7 78.5,177.4 81.7,177.3 84.9,177.1 88.0,177.1 91.0,177.1 94.0,177.1 97.0,177.2 100.0,177.4 103.0,177.7 106.1,178.0 109.2,178.4 112.4,178.8 115.7,179.3 119.1,179.8 122.7,180.3 126.4,180.9 130.3,181.4 134.3,181.9 138.5,182.4 142.7,182.9 147.1,183.3 151.6,183.6 156.0,183.9 160.5,184.2 165.0,184.3 169.4,184.4 173.7,184.5 178.0,184.4 182.1,184.4 186.2,184.3 190.1,184.1 193.9,184.0 197.6,183.8 201.2,183.6 204.7,183.4 208.2,183.3"/><polyline class="ln-g" points="188.3,54.4 188.2,58.1 188.1,61.7 188.0,65.3 187.9,68.9 187.8,72.5 187.7,76.0 187.7,79.5 187.6,83.0 187.6,86.4 187.5,89.9 187.5,93.2 187.6,96.6 187.7,99.9 187.8,103.2 187.9,106.5 188.1,109.8 188.4,113.1 188.7,116.5 189.0,119.9 189.4,123.4 189.7,126.9 190.1,130.6 190.5,134.3 190.9,138.1 191.3,142.0 191.6,146.0 191.9,150.1 192.2,154.2 192.4,158.4 192.6,162.6 192.6,166.8 192.7,171.0 192.6,175.1 192.6,179.2 192.4,183.3 192.2,187.2 192.0,191.1 191.8,194.9 191.6,198.6 191.3,202.2 191.0,205.8 190.8,209.3 190.6,212.8 190.3,216.2"/><polyline class="ln-g" points="45.9,196.7 49.5,196.6 53.2,196.4 56.8,196.2 60.4,196.0 64.0,195.9 67.5,195.7 71.0,195.6 74.5,195.5 77.9,195.4 81.3,195.3 84.7,195.3 88.0,195.3 91.3,195.4 94.5,195.5 97.8,195.7 101.1,195.9 104.3,196.2 107.6,196.5 111.0,196.9 114.4,197.3 117.8,197.7 121.4,198.2 125.0,198.7 128.7,199.2 132.5,199.6 136.4,200.1 140.4,200.5 144.5,200.9 148.6,201.2 152.7,201.4 156.9,201.6 161.1,201.7 165.3,201.8 169.4,201.8 173.5,201.7 177.5,201.6 181.5,201.4 185.4,201.2 189.2,200.9 192.9,200.7 196.5,200.4 200.1,200.1 203.7,199.9 207.2,199.6"/><polyline class="ln-g" points="204.7,54.1 204.7,57.8 204.6,61.4 204.6,65.0 204.6,68.6 204.5,72.2 204.5,75.8 204.5,79.4 204.5,82.9 204.5,86.4 204.5,90.0 204.6,93.5 204.7,96.9 204.8,100.4 204.9,103.9 205.1,107.3 205.3,110.8 205.5,114.3 205.7,117.8 206.0,121.3 206.3,124.9 206.6,128.5 206.9,132.1 207.2,135.8 207.5,139.6 207.7,143.4 208.0,147.2 208.2,151.1 208.4,155.0 208.5,159.0 208.5,162.9 208.6,166.9 208.5,170.8 208.5,174.7 208.4,178.6 208.2,182.5 208.0,186.3 207.8,190.1 207.6,193.8 207.3,197.5 207.1,201.1 206.8,204.7 206.6,208.2 206.4,211.8 206.2,215.3"/><polyline class="ln-g" points="45.3,213.4 49.0,213.3 52.6,213.2 56.3,213.1 59.9,213.0 63.5,213.0 67.1,212.9 70.6,212.8 74.2,212.8 77.7,212.8 81.2,212.8 84.7,212.8 88.2,212.8 91.7,212.9 95.2,213.0 98.6,213.2 102.1,213.3 105.5,213.5 109.0,213.8 112.5,214.0 116.0,214.3 119.6,214.6 123.2,215.0 126.8,215.3 130.5,215.6 134.2,215.9 138.0,216.2 141.8,216.5 145.7,216.7 149.6,216.9 153.5,217.0 157.4,217.1 161.3,217.2 165.2,217.2 169.1,217.1 173.0,217.0 176.8,216.9 180.6,216.8 184.4,216.6 188.1,216.4 191.8,216.2 195.4,215.9 199.0,215.7 202.6,215.5 206.2,215.3"/><text x="125.0" y="30.0" class="t-b" text-anchor="middle">Safe</text><path d="M 95.8 246 l 4 4 l 8 -9" class="ic-ok"/><text x="129.0" y="250.0" class="t-s" text-anchor="middle">kept</text><polyline class="ln-g" points="280.0,54.0 280.0,57.6 280.0,61.3 280.0,64.9 280.0,68.6 280.0,72.2 280.0,75.8 280.0,79.5 280.1,83.1 280.1,86.8 280.1,90.4 280.1,94.1 280.2,97.7 280.2,101.4 280.3,105.0 280.3,108.7 280.4,112.3 280.4,115.9 280.5,119.5 280.5,123.2 280.6,126.8 280.6,130.4 280.6,134.0 280.6,137.6 280.6,141.2 280.5,144.8 280.5,148.5 280.4,152.1 280.4,155.7 280.3,159.3 280.3,163.0 280.2,166.6 280.2,170.3 280.1,173.9 280.1,177.6 280.1,181.2 280.1,184.9 280.0,188.5 280.0,192.2 280.0,195.8 280.0,199.4 280.0,203.1 280.0,206.7 280.0,210.4 280.0,214.0"/><polyline class="ln-g" points="280.0,54.0 283.6,54.0 287.3,54.0 290.9,54.0 294.6,54.0 298.2,54.0 301.8,54.0 305.5,54.0 309.1,54.1 312.8,54.1 316.4,54.1 320.1,54.1 323.7,54.2 327.4,54.2 331.0,54.3 334.7,54.3 338.3,54.4 341.9,54.4 345.5,54.5 349.2,54.5 352.8,54.6 356.4,54.6 360.0,54.6 363.6,54.6 367.2,54.6 370.8,54.5 374.5,54.5 378.1,54.4 381.7,54.4 385.3,54.3 389.0,54.3 392.6,54.2 396.3,54.2 399.9,54.1 403.6,54.1 407.2,54.1 410.9,54.1 414.5,54.0 418.2,54.0 421.8,54.0 425.4,54.0 429.1,54.0 432.7,54.0 436.4,54.0 440.0,54.0"/><polyline class="ln-g" points="296.0,54.0 296.0,57.7 296.0,61.3 296.1,65.0 296.1,68.6 296.1,72.3 296.2,76.0 296.3,79.7 296.4,83.4 296.5,87.1 296.7,90.8 296.9,94.5 297.1,98.3 297.4,102.0 297.7,105.7 298.0,109.3 298.3,113.0 298.6,116.6 298.9,120.1 299.1,123.6 299.3,127.1 299.4,130.6 299.5,134.0 299.4,137.4 299.3,140.9 299.1,144.4 298.9,147.9 298.6,151.4 298.3,155.0 298.0,158.7 297.7,162.3 297.4,166.0 297.1,169.7 296.9,173.5 296.7,177.2 296.5,180.9 296.4,184.6 296.3,188.3 296.2,192.0 296.1,195.7 296.1,199.4 296.1,203.0 296.0,206.7 296.0,210.3 296.0,214.0"/><polyline class="ln-g" points="280.0,70.0 283.7,70.0 287.3,70.0 291.0,70.1 294.6,70.1 298.3,70.1 302.0,70.2 305.7,70.3 309.4,70.4 313.1,70.5 316.8,70.7 320.5,70.9 324.3,71.1 328.0,71.4 331.7,71.7 335.3,72.0 339.0,72.3 342.6,72.6 346.1,72.9 349.6,73.1 353.1,73.3 356.6,73.4 360.0,73.5 363.4,73.4 366.9,73.3 370.4,73.1 373.9,72.9 377.4,72.6 381.0,72.3 384.7,72.0 388.3,71.7 392.0,71.4 395.7,71.1 399.5,70.9 403.2,70.7 406.9,70.5 410.6,70.4 414.3,70.3 418.0,70.2 421.7,70.1 425.4,70.1 429.0,70.1 432.7,70.0 436.3,70.0 440.0,70.0"/><polyline class="ln-g" points="312.0,54.1 312.1,57.8 312.1,61.5 312.2,65.2 312.3,69.0 312.4,72.8 312.7,76.6 312.9,80.5 313.3,84.5 313.8,88.5 314.4,92.5 315.1,96.6 315.9,100.6 316.9,104.6 317.9,108.5 319.0,112.3 320.2,115.9 321.3,119.3 322.3,122.6 323.1,125.6 323.8,128.5 324.2,131.3 324.3,134.0 324.2,136.7 323.8,139.5 323.1,142.4 322.3,145.4 321.3,148.7 320.2,152.1 319.0,155.7 317.9,159.5 316.9,163.4 315.9,167.4 315.1,171.4 314.4,175.5 313.8,179.5 313.3,183.5 312.9,187.5 312.7,191.4 312.4,195.2 312.3,199.0 312.2,202.8 312.1,206.5 312.1,210.2 312.0,213.9"/><polyline class="ln-g" points="280.1,86.0 283.8,86.1 287.5,86.1 291.2,86.2 295.0,86.3 298.8,86.4 302.6,86.7 306.5,86.9 310.5,87.3 314.5,87.8 318.5,88.4 322.6,89.1 326.6,89.9 330.6,90.9 334.5,91.9 338.3,93.0 341.9,94.2 345.3,95.3 348.6,96.3 351.6,97.1 354.5,97.8 357.3,98.2 360.0,98.3 362.7,98.2 365.5,97.8 368.4,97.1 371.4,96.3 374.7,95.3 378.1,94.2 381.7,93.0 385.5,91.9 389.4,90.9 393.4,89.9 397.4,89.1 401.5,88.4 405.5,87.8 409.5,87.3 413.5,86.9 417.4,86.7 421.2,86.4 425.0,86.3 428.8,86.2 432.5,86.1 436.2,86.1 439.9,86.0"/><polyline class="ln-g" points="328.1,54.2 328.2,58.0 328.3,61.8 328.4,65.8 328.6,69.8 328.9,73.9 329.3,78.2 329.9,82.7 330.6,87.3 331.6,92.0 332.8,96.9 334.2,101.8 335.9,106.6 337.9,111.4 340.0,115.8 342.2,119.9 344.5,123.5 346.8,126.5 348.8,128.9 350.5,130.8 351.9,132.2 352.7,133.2 353.0,134.0 352.7,134.8 351.9,135.8 350.5,137.2 348.8,139.1 346.8,141.5 344.5,144.5 342.2,148.1 340.0,152.2 337.9,156.6 335.9,161.4 334.2,166.2 332.8,171.1 331.6,176.0 330.6,180.7 329.9,185.3 329.3,189.8 328.9,194.1 328.6,198.2 328.4,202.2 328.3,206.2 328.2,210.0 328.1,213.8"/><polyline class="ln-g" points="280.2,102.1 284.0,102.2 287.8,102.3 291.8,102.4 295.8,102.6 299.9,102.9 304.2,103.3 308.7,103.9 313.3,104.6 318.0,105.6 322.9,106.8 327.8,108.2 332.6,109.9 337.4,111.9 341.8,114.0 345.9,116.2 349.5,118.5 352.5,120.8 354.9,122.8 356.8,124.5 358.2,125.9 359.2,126.7 360.0,127.0 360.8,126.7 361.8,125.9 363.2,124.5 365.1,122.8 367.5,120.8 370.5,118.5 374.1,116.2 378.2,114.0 382.6,111.9 387.4,109.9 392.2,108.2 397.1,106.8 402.0,105.6 406.7,104.6 411.3,103.9 415.8,103.3 420.1,102.9 424.2,102.6 428.2,102.4 432.2,102.3 436.0,102.2 439.8,102.1"/><polyline class="ln-g" points="344.1,54.5 344.2,58.4 344.2,62.4 344.4,66.6 344.6,71.0 344.9,75.6 345.3,80.5 345.8,85.7 346.6,91.3 347.5,97.1 348.7,103.1 350.1,109.2 351.7,115.2 353.6,120.9 355.7,126.1 357.9,130.6 360.1,134.1 362.3,136.6 364.3,137.9 366.0,138.1 367.3,137.3 368.1,135.8 368.3,134.0 368.1,132.2 367.3,130.7 366.0,129.9 364.3,130.1 362.3,131.4 360.1,133.9 357.9,137.4 355.7,141.9 353.6,147.1 351.7,152.8 350.1,158.8 348.7,164.9 347.5,170.9 346.6,176.7 345.8,182.3 345.3,187.5 344.9,192.4 344.6,197.0 344.4,201.4 344.2,205.6 344.2,209.6 344.1,213.5"/><polyline class="ln-g" points="280.5,118.1 284.4,118.2 288.4,118.2 292.6,118.4 297.0,118.6 301.6,118.9 306.5,119.3 311.7,119.8 317.3,120.6 323.1,121.5 329.1,122.7 335.2,124.1 341.2,125.7 346.9,127.6 352.1,129.7 356.6,131.9 360.1,134.1 362.6,136.3 363.9,138.3 364.1,140.0 363.3,141.3 361.8,142.1 360.0,142.3 358.2,142.1 356.7,141.3 355.9,140.0 356.1,138.3 357.4,136.3 359.9,134.1 363.4,131.9 367.9,129.7 373.1,127.6 378.8,125.7 384.8,124.1 390.9,122.7 396.9,121.5 402.7,120.6 408.3,119.8 413.5,119.3 418.4,118.9 423.0,118.6 427.4,118.4 431.6,118.2 435.6,118.2 439.5,118.1"/><polyline class="ln-g" points="360.0,54.6 360.0,58.6 360.0,62.7 360.0,67.0 360.0,71.6 360.0,76.4 360.0,81.7 360.0,87.3 360.0,93.3 360.0,99.6 360.0,106.2 360.0,113.0 360.0,119.6 360.0,125.8 360.0,131.4 360.0,136.1 360.0,139.6 360.0,141.7 360.0,142.5 360.0,141.8 360.0,139.9 360.0,137.2 360.0,134.0 360.0,130.8 360.0,128.1 360.0,126.2 360.0,125.5 360.0,126.3 360.0,128.4 360.0,131.9 360.0,136.6 360.0,142.2 360.0,148.4 360.0,155.0 360.0,161.8 360.0,168.4 360.0,174.7 360.0,180.7 360.0,186.3 360.0,191.6 360.0,196.4 360.0,201.0 360.0,205.3 360.0,209.4 360.0,213.4"/><polyline class="ln-g" points="280.6,134.0 284.6,134.0 288.7,134.0 293.0,134.0 297.6,134.0 302.4,134.0 307.7,134.0 313.3,134.0 319.3,134.0 325.6,134.0 332.2,134.0 339.0,134.0 345.6,134.0 351.8,134.0 357.4,134.0 362.1,134.0 365.6,134.0 367.7,134.0 368.5,134.0 367.8,134.0 365.9,134.0 363.2,134.0 360.0,134.0 356.8,134.0 354.1,134.0 352.2,134.0 351.5,134.0 352.3,134.0 354.4,134.0 357.9,134.0 362.6,134.0 368.2,134.0 374.4,134.0 381.0,134.0 387.8,134.0 394.4,134.0 400.7,134.0 406.7,134.0 412.3,134.0 417.6,134.0 422.4,134.0 427.0,134.0 431.3,134.0 435.4,134.0 439.4,134.0"/><polyline class="ln-g" points="375.9,54.5 375.8,58.4 375.8,62.4 375.6,66.6 375.4,71.0 375.1,75.6 374.7,80.5 374.2,85.7 373.4,91.3 372.5,97.1 371.3,103.1 369.9,109.2 368.3,115.2 366.4,120.9 364.3,126.1 362.1,130.6 359.9,134.1 357.7,136.6 355.7,137.9 354.0,138.1 352.7,137.3 351.9,135.8 351.7,134.0 351.9,132.2 352.7,130.7 354.0,129.9 355.7,130.1 357.7,131.4 359.9,133.9 362.1,137.4 364.3,141.9 366.4,147.1 368.3,152.8 369.9,158.8 371.3,164.9 372.5,170.9 373.4,176.7 374.2,182.3 374.7,187.5 375.1,192.4 375.4,197.0 375.6,201.4 375.8,205.6 375.8,209.6 375.9,213.5"/><polyline class="ln-g" points="280.5,149.9 284.4,149.8 288.4,149.8 292.6,149.6 297.0,149.4 301.6,149.1 306.5,148.7 311.7,148.2 317.3,147.4 323.1,146.5 329.1,145.3 335.2,143.9 341.2,142.3 346.9,140.4 352.1,138.3 356.6,136.1 360.1,133.9 362.6,131.7 363.9,129.7 364.1,128.0 363.3,126.7 361.8,125.9 360.0,125.7 358.2,125.9 356.7,126.7 355.9,128.0 356.1,129.7 357.4,131.7 359.9,133.9 363.4,136.1 367.9,138.3 373.1,140.4 378.8,142.3 384.8,143.9 390.9,145.3 396.9,146.5 402.7,147.4 408.3,148.2 413.5,148.7 418.4,149.1 423.0,149.4 427.4,149.6 431.6,149.8 435.6,149.8 439.5,149.9"/><polyline class="ln-g" points="391.9,54.2 391.8,58.0 391.7,61.8 391.6,65.8 391.4,69.8 391.1,73.9 390.7,78.2 390.1,82.7 389.4,87.3 388.4,92.0 387.2,96.9 385.8,101.8 384.1,106.6 382.1,111.4 380.0,115.8 377.8,119.9 375.5,123.5 373.2,126.5 371.2,128.9 369.5,130.8 368.1,132.2 367.3,133.2 367.0,134.0 367.3,134.8 368.1,135.8 369.5,137.2 371.2,139.1 373.2,141.5 375.5,144.5 377.8,148.1 380.0,152.2 382.1,156.6 384.1,161.4 385.8,166.2 387.2,171.1 388.4,176.0 389.4,180.7 390.1,185.3 390.7,189.8 391.1,194.1 391.4,198.2 391.6,202.2 391.7,206.2 391.8,210.0 391.9,213.8"/><polyline class="ln-g" points="280.2,165.9 284.0,165.8 287.8,165.7 291.8,165.6 295.8,165.4 299.9,165.1 304.2,164.7 308.7,164.1 313.3,163.4 318.0,162.4 322.9,161.2 327.8,159.8 332.6,158.1 337.4,156.1 341.8,154.0 345.9,151.8 349.5,149.5 352.5,147.2 354.9,145.2 356.8,143.5 358.2,142.1 359.2,141.3 360.0,141.0 360.8,141.3 361.8,142.1 363.2,143.5 365.1,145.2 367.5,147.2 370.5,149.5 374.1,151.8 378.2,154.0 382.6,156.1 387.4,158.1 392.2,159.8 397.1,161.2 402.0,162.4 406.7,163.4 411.3,164.1 415.8,164.7 420.1,165.1 424.2,165.4 428.2,165.6 432.2,165.7 436.0,165.8 439.8,165.9"/><polyline class="ln-g" points="408.0,54.1 407.9,57.8 407.9,61.5 407.8,65.2 407.7,69.0 407.6,72.8 407.3,76.6 407.1,80.5 406.7,84.5 406.2,88.5 405.6,92.5 404.9,96.6 404.1,100.6 403.1,104.6 402.1,108.5 401.0,112.3 399.8,115.9 398.7,119.3 397.7,122.6 396.9,125.6 396.2,128.5 395.8,131.3 395.7,134.0 395.8,136.7 396.2,139.5 396.9,142.4 397.7,145.4 398.7,148.7 399.8,152.1 401.0,155.7 402.1,159.5 403.1,163.4 404.1,167.4 404.9,171.4 405.6,175.5 406.2,179.5 406.7,183.5 407.1,187.5 407.3,191.4 407.6,195.2 407.7,199.0 407.8,202.8 407.9,206.5 407.9,210.2 408.0,213.9"/><polyline class="ln-g" points="280.1,182.0 283.8,181.9 287.5,181.9 291.2,181.8 295.0,181.7 298.8,181.6 302.6,181.3 306.5,181.1 310.5,180.7 314.5,180.2 318.5,179.6 322.6,178.9 326.6,178.1 330.6,177.1 334.5,176.1 338.3,175.0 341.9,173.8 345.3,172.7 348.6,171.7 351.6,170.9 354.5,170.2 357.3,169.8 360.0,169.7 362.7,169.8 365.5,170.2 368.4,170.9 371.4,171.7 374.7,172.7 378.1,173.8 381.7,175.0 385.5,176.1 389.4,177.1 393.4,178.1 397.4,178.9 401.5,179.6 405.5,180.2 409.5,180.7 413.5,181.1 417.4,181.3 421.2,181.6 425.0,181.7 428.8,181.8 432.5,181.9 436.2,181.9 439.9,182.0"/><polyline class="ln-g" points="424.0,54.0 424.0,57.7 424.0,61.3 423.9,65.0 423.9,68.6 423.9,72.3 423.8,76.0 423.7,79.7 423.6,83.4 423.5,87.1 423.3,90.8 423.1,94.5 422.9,98.3 422.6,102.0 422.3,105.7 422.0,109.3 421.7,113.0 421.4,116.6 421.1,120.1 420.9,123.6 420.7,127.1 420.6,130.6 420.5,134.0 420.6,137.4 420.7,140.9 420.9,144.4 421.1,147.9 421.4,151.4 421.7,155.0 422.0,158.7 422.3,162.3 422.6,166.0 422.9,169.7 423.1,173.5 423.3,177.2 423.5,180.9 423.6,184.6 423.7,188.3 423.8,192.0 423.9,195.7 423.9,199.4 423.9,203.0 424.0,206.7 424.0,210.3 424.0,214.0"/><polyline class="ln-g" points="280.0,198.0 283.7,198.0 287.3,198.0 291.0,197.9 294.6,197.9 298.3,197.9 302.0,197.8 305.7,197.7 309.4,197.6 313.1,197.5 316.8,197.3 320.5,197.1 324.3,196.9 328.0,196.6 331.7,196.3 335.3,196.0 339.0,195.7 342.6,195.4 346.1,195.1 349.6,194.9 353.1,194.7 356.6,194.6 360.0,194.5 363.4,194.6 366.9,194.7 370.4,194.9 373.9,195.1 377.4,195.4 381.0,195.7 384.7,196.0 388.3,196.3 392.0,196.6 395.7,196.9 399.5,197.1 403.2,197.3 406.9,197.5 410.6,197.6 414.3,197.7 418.0,197.8 421.7,197.9 425.4,197.9 429.0,197.9 432.7,198.0 436.3,198.0 440.0,198.0"/><polyline class="ln-g" points="440.0,54.0 440.0,57.6 440.0,61.3 440.0,64.9 440.0,68.6 440.0,72.2 440.0,75.8 440.0,79.5 439.9,83.1 439.9,86.8 439.9,90.4 439.9,94.1 439.8,97.7 439.8,101.4 439.7,105.0 439.7,108.7 439.6,112.3 439.6,115.9 439.5,119.5 439.5,123.2 439.4,126.8 439.4,130.4 439.4,134.0 439.4,137.6 439.4,141.2 439.5,144.8 439.5,148.5 439.6,152.1 439.6,155.7 439.7,159.3 439.7,163.0 439.8,166.6 439.8,170.3 439.9,173.9 439.9,177.6 439.9,181.2 439.9,184.9 440.0,188.5 440.0,192.2 440.0,195.8 440.0,199.4 440.0,203.1 440.0,206.7 440.0,210.4 440.0,214.0"/><polyline class="ln-g" points="280.0,214.0 283.6,214.0 287.3,214.0 290.9,214.0 294.6,214.0 298.2,214.0 301.8,214.0 305.5,214.0 309.1,213.9 312.8,213.9 316.4,213.9 320.1,213.9 323.7,213.8 327.4,213.8 331.0,213.7 334.7,213.7 338.3,213.6 341.9,213.6 345.5,213.5 349.2,213.5 352.8,213.4 356.4,213.4 360.0,213.4 363.6,213.4 367.2,213.4 370.8,213.5 374.5,213.5 378.1,213.6 381.7,213.6 385.3,213.7 389.0,213.7 392.6,213.8 396.3,213.8 399.9,213.9 403.6,213.9 407.2,213.9 410.9,213.9 414.5,214.0 418.2,214.0 421.8,214.0 425.4,214.0 429.1,214.0 432.7,214.0 436.4,214.0 440.0,214.0"/><text x="360.0" y="30.0" class="t-b" text-anchor="middle">Fold</text><path d="M 258.2 241 l 9 9 M 267.2 241 l -9 9" class="ic-no"/><text x="364.0" y="250.0" class="t-s" text-anchor="middle">rejected: turns inside out</text><polyline class="ln-g" points="515.4,53.6 515.5,57.1 515.6,60.6 515.7,64.1 515.9,67.5 516.0,70.9 516.2,74.3 516.3,77.6 516.5,80.9 516.6,84.1 516.7,87.4 516.8,90.6 516.9,93.8 516.9,96.9 516.9,100.1 516.9,103.3 516.8,106.5 516.6,109.8 516.4,113.1 516.2,116.4 515.9,119.9 515.6,123.4 515.3,127.0 515.0,130.6 514.7,134.4 514.4,138.2 514.1,142.1 513.8,146.0 513.6,150.1 513.5,154.1 513.4,158.2 513.3,162.3 513.3,166.4 513.3,170.5 513.4,174.6 513.5,178.6 513.6,182.7 513.7,186.6 513.9,190.6 514.0,194.5 514.1,198.4 514.3,202.2 514.4,206.0 514.5,209.8 514.6,213.6"/><polyline class="ln-g" points="515.4,53.6 519.2,53.5 523.0,53.4 526.8,53.3 530.6,53.1 534.5,53.0 538.4,52.9 542.4,52.7 546.3,52.6 550.4,52.5 554.4,52.4 558.5,52.3 562.6,52.3 566.7,52.3 570.8,52.4 574.9,52.5 578.9,52.6 583.0,52.8 586.9,53.1 590.8,53.4 594.6,53.7 598.4,54.0 602.0,54.3 605.6,54.6 609.1,54.9 612.6,55.2 615.9,55.4 619.2,55.6 622.5,55.8 625.7,55.9 628.9,55.9 632.1,55.9 635.2,55.9 638.4,55.8 641.6,55.7 644.9,55.6 648.1,55.5 651.4,55.3 654.7,55.2 658.1,55.0 661.5,54.9 664.9,54.7 668.4,54.6 671.9,54.5 675.4,54.4"/><polyline class="ln-g" points="532.2,53.1 532.4,56.5 532.7,59.8 533.1,63.1 533.4,66.2 533.8,69.4 534.3,72.4 534.7,75.4 535.1,78.3 535.6,81.1 535.9,83.9 536.3,86.6 536.5,89.3 536.7,92.0 536.8,94.6 536.7,97.3 536.5,100.0 536.2,102.8 535.8,105.7 535.2,108.7 534.5,111.8 533.8,115.1 532.9,118.5 532.0,122.1 531.1,125.9 530.2,129.9 529.4,134.1 528.6,138.4 528.0,142.8 527.4,147.3 527.0,152.0 526.8,156.6 526.7,161.3 526.7,166.0 526.8,170.7 527.0,175.3 527.2,179.8 527.6,184.2 527.9,188.6 528.3,192.9 528.6,197.1 529.0,201.2 529.3,205.2 529.6,209.2 529.9,213.1"/><polyline class="ln-g" points="515.9,68.9 519.8,68.6 523.8,68.3 527.8,68.0 531.9,67.6 536.1,67.3 540.4,66.9 544.8,66.6 549.2,66.2 553.7,66.0 558.3,65.8 563.0,65.7 567.7,65.7 572.4,65.8 577.0,66.0 581.7,66.4 586.2,67.0 590.6,67.6 594.9,68.4 599.1,69.2 603.1,70.1 606.9,71.0 610.5,71.9 613.9,72.8 617.2,73.5 620.3,74.2 623.3,74.8 626.2,75.2 629.0,75.5 631.7,75.7 634.4,75.8 637.0,75.7 639.7,75.5 642.4,75.3 645.1,74.9 647.9,74.6 650.7,74.1 653.6,73.7 656.6,73.3 659.6,72.8 662.8,72.4 665.9,72.1 669.2,71.7 672.5,71.4 675.9,71.2"/><polyline class="ln-g" points="549.6,52.5 550.2,55.7 550.8,58.9 551.6,61.9 552.5,64.9 553.4,67.7 554.4,70.5 555.4,73.1 556.4,75.6 557.4,78.1 558.4,80.5 559.2,82.8 559.9,85.0 560.5,87.3 560.8,89.5 560.9,91.7 560.8,93.9 560.3,96.2 559.6,98.5 558.5,100.9 557.2,103.5 555.6,106.3 553.8,109.3 551.9,112.5 549.9,116.1 547.8,120.0 545.8,124.1 544.0,128.6 542.3,133.4 540.8,138.4 539.7,143.7 538.9,149.0 538.4,154.5 538.2,160.0 538.2,165.4 538.5,170.7 539.0,176.0 539.6,181.1 540.3,186.0 541.1,190.7 541.9,195.4 542.6,199.8 543.3,204.1 543.9,208.3 544.5,212.4"/><polyline class="ln-g" points="516.6,83.5 520.7,82.9 524.9,82.3 529.2,81.6 533.6,80.9 538.3,80.1 543.0,79.3 547.9,78.6 553.0,78.0 558.3,77.5 563.6,77.2 569.0,77.2 574.5,77.4 580.0,77.9 585.3,78.7 590.6,79.8 595.6,81.3 600.4,83.0 604.9,84.8 609.0,86.8 612.9,88.9 616.5,90.9 619.7,92.8 622.7,94.6 625.5,96.2 628.1,97.5 630.5,98.6 632.8,99.3 635.1,99.8 637.3,99.9 639.5,99.8 641.7,99.5 644.0,98.9 646.2,98.2 648.5,97.4 650.9,96.4 653.4,95.4 655.9,94.4 658.5,93.4 661.3,92.4 664.1,91.5 667.1,90.6 670.1,89.8 673.3,89.2 676.5,88.6"/><polyline class="ln-g" points="567.5,52.3 568.6,55.5 569.8,58.7 571.1,61.7 572.6,64.7 574.3,67.5 576.0,70.4 577.8,73.1 579.6,75.9 581.4,78.6 583.1,81.2 584.5,83.9 585.8,86.4 586.8,89.0 587.4,91.4 587.5,93.8 587.3,96.0 586.6,98.2 585.4,100.2 583.8,102.1 581.7,104.0 579.3,105.9 576.5,107.9 573.4,110.1 570.1,112.7 566.6,115.6 563.2,119.0 559.9,122.9 556.9,127.3 554.1,132.2 551.9,137.6 550.2,143.3 549.0,149.2 548.4,155.2 548.3,161.3 548.6,167.2 549.3,173.1 550.3,178.7 551.4,184.1 552.7,189.3 554.0,194.2 555.3,199.0 556.5,203.5 557.6,207.9 558.6,212.1"/><polyline class="ln-g" points="516.9,97.6 521.1,96.6 525.5,95.5 530.0,94.3 534.8,93.0 539.7,91.7 544.9,90.4 550.3,89.3 555.9,88.3 561.8,87.6 567.7,87.3 573.8,87.4 579.8,88.0 585.7,89.2 591.4,90.9 596.8,93.1 601.7,95.9 606.1,98.9 610.0,102.2 613.4,105.6 616.3,109.1 618.9,112.4 621.1,115.5 623.1,118.3 625.0,120.7 626.9,122.8 628.8,124.4 630.8,125.6 633.0,126.3 635.2,126.5 637.6,126.4 640.0,125.8 642.6,124.8 645.1,123.5 647.8,122.1 650.4,120.4 653.1,118.6 655.9,116.8 658.6,115.0 661.5,113.3 664.3,111.6 667.3,110.1 670.3,108.8 673.5,107.6 676.7,106.5"/><polyline class="ln-g" points="585.3,53.0 586.8,56.4 588.5,59.8 590.3,63.2 592.4,66.7 594.6,70.1 596.9,73.7 599.2,77.3 601.4,81.0 603.5,84.8 605.4,88.7 606.9,92.6 607.9,96.4 608.5,100.2 608.5,103.7 607.9,106.8 606.8,109.7 605.2,112.0 603.1,114.0 600.7,115.5 597.9,116.7 594.7,117.6 591.3,118.4 587.7,119.3 583.8,120.4 579.8,121.9 575.8,124.0 571.9,126.7 568.2,130.0 564.9,134.1 562.2,138.9 560.0,144.2 558.6,149.9 557.9,155.8 557.8,161.9 558.4,167.9 559.4,173.8 560.9,179.5 562.6,184.9 564.4,190.0 566.3,194.9 568.1,199.6 569.8,204.1 571.4,208.4 572.8,212.5"/><polyline class="ln-g" points="516.5,111.8 520.6,110.4 524.9,108.8 529.4,107.1 534.1,105.3 539.0,103.4 544.1,101.6 549.5,99.9 555.2,98.4 561.1,97.4 567.1,96.8 573.2,96.9 579.1,97.6 584.8,99.0 590.1,101.2 594.9,103.9 599.0,107.2 602.3,110.9 605.0,114.8 607.1,118.8 608.6,122.8 609.7,126.7 610.6,130.3 611.4,133.7 612.3,136.9 613.5,139.7 615.0,142.1 617.0,144.2 619.3,145.8 622.2,146.9 625.3,147.5 628.8,147.5 632.6,146.9 636.4,145.9 640.3,144.4 644.2,142.5 648.0,140.4 651.7,138.2 655.3,135.9 658.9,133.6 662.3,131.4 665.8,129.3 669.2,127.5 672.6,125.8 676.0,124.3"/><polyline class="ln-g" points="602.0,54.3 603.6,58.1 605.4,62.0 607.4,66.0 609.6,70.2 611.9,74.5 614.1,79.1 616.3,83.8 618.3,88.7 620.0,93.9 621.2,99.1 621.9,104.4 622.0,109.6 621.3,114.5 620.0,119.1 618.0,123.0 615.5,126.4 612.5,129.1 609.2,131.0 605.8,132.4 602.2,133.2 598.6,133.7 595.0,134.0 591.4,134.3 587.8,134.8 584.2,135.6 580.8,137.0 577.5,138.9 574.5,141.6 572.0,145.0 570.0,148.9 568.7,153.5 568.0,158.4 568.1,163.6 568.8,168.9 570.0,174.1 571.7,179.3 573.7,184.2 575.9,188.9 578.1,193.5 580.4,197.8 582.6,202.0 584.6,206.0 586.4,209.9 588.0,213.7"/><polyline class="ln-g" points="515.3,127.0 519.1,125.4 523.0,123.6 527.0,121.6 531.2,119.4 535.5,117.1 540.1,114.9 544.8,112.7 549.7,110.7 554.9,109.0 560.1,107.8 565.4,107.1 570.6,107.0 575.5,107.7 580.1,109.0 584.0,111.0 587.4,113.5 590.1,116.5 592.0,119.8 593.4,123.2 594.2,126.8 594.7,130.4 595.0,134.0 595.3,137.6 595.8,141.2 596.6,144.8 598.0,148.2 599.9,151.5 602.6,154.5 606.0,157.0 609.9,159.0 614.5,160.3 619.4,161.0 624.6,160.9 629.9,160.2 635.1,159.0 640.3,157.3 645.2,155.3 649.9,153.1 654.5,150.9 658.8,148.6 663.0,146.4 667.0,144.4 670.9,142.6 674.7,141.0"/><polyline class="ln-g" points="617.2,55.5 618.6,59.6 620.2,63.9 621.9,68.4 623.7,73.1 625.6,78.0 627.4,83.1 629.1,88.5 630.6,94.2 631.6,100.1 632.2,106.1 632.1,112.2 631.4,118.1 630.0,123.8 627.8,129.1 625.1,133.9 621.8,138.0 618.1,141.3 614.2,144.0 610.2,146.1 606.2,147.6 602.3,148.7 598.7,149.6 595.3,150.4 592.1,151.3 589.3,152.5 586.9,154.0 584.8,156.0 583.2,158.3 582.1,161.2 581.5,164.3 581.5,167.8 582.1,171.6 583.1,175.4 584.6,179.3 586.5,183.2 588.6,187.0 590.8,190.7 593.1,194.3 595.4,197.9 597.6,201.3 599.7,204.8 601.5,208.2 603.2,211.6 604.7,215.0"/><polyline class="ln-g" points="514.0,143.7 517.4,142.2 520.8,140.5 524.2,138.7 527.7,136.6 531.1,134.4 534.7,132.1 538.3,129.8 542.0,127.6 545.8,125.5 549.7,123.6 553.6,122.1 557.4,121.1 561.2,120.5 564.7,120.5 567.8,121.1 570.7,122.2 573.0,123.8 575.0,125.9 576.5,128.3 577.7,131.1 578.6,134.3 579.4,137.7 580.3,141.3 581.4,145.2 582.9,149.2 585.0,153.2 587.7,157.1 591.0,160.8 595.1,164.1 599.9,166.8 605.2,169.0 610.9,170.4 616.8,171.1 622.9,171.2 628.9,170.6 634.8,169.6 640.5,168.1 645.9,166.4 651.0,164.6 655.9,162.7 660.6,160.9 665.1,159.2 669.4,157.6 673.5,156.2"/><polyline class="ln-g" points="631.4,55.9 632.4,60.1 633.5,64.5 634.7,69.0 636.0,73.8 637.3,78.7 638.6,83.9 639.7,89.3 640.7,94.9 641.4,100.8 641.7,106.7 641.6,112.8 641.0,118.8 639.8,124.7 638.1,130.4 635.9,135.8 633.1,140.7 630.1,145.1 626.8,149.0 623.4,152.4 619.9,155.3 616.6,157.9 613.5,160.1 610.7,162.1 608.3,164.0 606.2,165.9 604.6,167.8 603.4,169.8 602.7,172.0 602.5,174.2 602.6,176.6 603.2,179.0 604.2,181.6 605.5,184.1 606.9,186.8 608.6,189.4 610.4,192.1 612.2,194.9 614.0,197.6 615.7,200.5 617.4,203.3 618.9,206.3 620.2,209.3 621.4,212.5 622.5,215.7"/><polyline class="ln-g" points="513.3,161.5 516.5,160.4 519.7,159.2 522.7,157.9 525.7,156.4 528.5,154.7 531.4,153.0 534.1,151.2 536.9,149.4 539.6,147.6 542.2,145.9 544.9,144.5 547.4,143.2 550.0,142.2 552.4,141.6 554.8,141.5 557.0,141.7 559.2,142.4 561.2,143.6 563.1,145.2 565.0,147.3 566.9,149.7 568.9,152.5 571.1,155.6 573.7,158.9 576.6,162.4 580.0,165.8 583.9,169.1 588.3,172.1 593.2,174.9 598.6,177.1 604.3,178.8 610.2,180.0 616.2,180.6 622.3,180.7 628.2,180.4 634.1,179.7 639.7,178.7 645.1,177.6 650.3,176.3 655.2,175.0 660.0,173.7 664.5,172.5 668.9,171.4 673.1,170.4"/><polyline class="ln-g" points="645.5,55.6 646.1,59.7 646.7,63.9 647.4,68.2 648.1,72.6 648.9,77.3 649.7,82.0 650.4,86.9 651.0,92.0 651.5,97.3 651.8,102.6 651.8,108.0 651.6,113.5 651.1,119.0 650.3,124.3 649.2,129.6 647.7,134.6 646.0,139.4 644.2,143.9 642.2,148.0 640.1,151.9 638.1,155.5 636.2,158.7 634.4,161.7 632.8,164.5 631.5,167.1 630.4,169.5 629.7,171.8 629.2,174.1 629.1,176.3 629.2,178.5 629.5,180.7 630.1,183.0 630.8,185.2 631.6,187.5 632.6,189.9 633.6,192.4 634.6,194.9 635.6,197.5 636.6,200.3 637.5,203.1 638.4,206.1 639.2,209.1 639.8,212.3 640.4,215.5"/><polyline class="ln-g" points="513.5,179.4 516.7,178.8 519.9,178.2 522.9,177.4 525.9,176.5 528.7,175.6 531.5,174.6 534.1,173.6 536.6,172.6 539.1,171.6 541.5,170.6 543.8,169.8 546.0,169.1 548.3,168.5 550.5,168.2 552.7,168.1 554.9,168.2 557.2,168.7 559.5,169.4 561.9,170.5 564.5,171.8 567.3,173.4 570.3,175.2 573.5,177.1 577.1,179.1 581.0,181.2 585.1,183.2 589.6,185.0 594.4,186.7 599.4,188.2 604.7,189.3 610.0,190.1 615.5,190.6 621.0,190.8 626.4,190.8 631.7,190.5 637.0,190.0 642.1,189.4 647.0,188.7 651.7,187.9 656.4,187.1 660.8,186.4 665.1,185.7 669.3,185.1 673.4,184.5"/><polyline class="ln-g" points="660.1,54.9 660.4,58.8 660.7,62.8 661.0,66.8 661.4,70.9 661.7,75.1 662.1,79.4 662.4,83.8 662.8,88.2 663.0,92.7 663.2,97.3 663.3,102.0 663.3,106.7 663.2,111.4 663.0,116.0 662.6,120.7 662.0,125.2 661.4,129.6 660.6,133.9 659.8,138.1 658.9,142.1 658.0,145.9 657.1,149.5 656.2,152.9 655.5,156.2 654.8,159.3 654.2,162.3 653.8,165.2 653.5,168.0 653.3,170.7 653.2,173.4 653.3,176.0 653.5,178.7 653.7,181.4 654.1,184.1 654.4,186.9 654.9,189.7 655.3,192.6 655.7,195.6 656.2,198.6 656.6,201.8 656.9,204.9 657.3,208.2 657.6,211.5 657.8,214.9"/><polyline class="ln-g" points="514.1,196.8 517.5,196.6 520.8,196.3 524.1,195.9 527.2,195.6 530.4,195.2 533.4,194.7 536.4,194.3 539.3,193.9 542.1,193.4 544.9,193.1 547.6,192.7 550.3,192.5 553.0,192.3 555.6,192.2 558.3,192.3 561.0,192.5 563.8,192.8 566.7,193.2 569.7,193.8 572.8,194.5 576.1,195.2 579.5,196.1 583.1,197.0 586.9,197.9 590.9,198.8 595.1,199.6 599.4,200.4 603.8,201.0 608.3,201.6 613.0,202.0 617.6,202.2 622.3,202.3 627.0,202.3 631.7,202.2 636.3,202.0 640.8,201.8 645.2,201.4 649.6,201.1 653.9,200.7 658.1,200.4 662.2,200.0 666.2,199.7 670.2,199.4 674.1,199.1"/><polyline class="ln-g" points="675.4,54.4 675.5,58.2 675.6,62.0 675.7,65.8 675.9,69.6 676.0,73.5 676.1,77.4 676.3,81.4 676.4,85.3 676.5,89.4 676.6,93.4 676.7,97.5 676.7,101.6 676.7,105.7 676.6,109.8 676.5,113.9 676.4,117.9 676.2,122.0 675.9,125.9 675.6,129.8 675.3,133.6 675.0,137.4 674.7,141.0 674.4,144.6 674.1,148.1 673.8,151.6 673.6,154.9 673.4,158.2 673.2,161.5 673.1,164.7 673.1,167.9 673.1,171.1 673.1,174.2 673.2,177.4 673.3,180.6 673.4,183.9 673.5,187.1 673.7,190.4 673.8,193.7 674.0,197.1 674.1,200.5 674.3,203.9 674.4,207.4 674.5,210.9 674.6,214.4"/><polyline class="ln-g" points="514.6,213.6 518.1,213.5 521.6,213.4 525.1,213.3 528.5,213.1 531.9,213.0 535.3,212.8 538.6,212.7 541.9,212.5 545.1,212.4 548.4,212.3 551.6,212.2 554.8,212.1 557.9,212.1 561.1,212.1 564.3,212.1 567.5,212.2 570.8,212.4 574.1,212.6 577.4,212.8 580.9,213.1 584.4,213.4 588.0,213.7 591.6,214.0 595.4,214.3 599.2,214.6 603.1,214.9 607.0,215.2 611.1,215.4 615.1,215.5 619.2,215.6 623.3,215.7 627.4,215.7 631.5,215.7 635.6,215.6 639.6,215.5 643.7,215.4 647.6,215.3 651.6,215.1 655.5,215.0 659.4,214.9 663.2,214.7 667.0,214.6 670.8,214.5 674.6,214.4"/><text x="595.0" y="30.0" class="t-b" text-anchor="middle">Swirl</text><path d="M 529.5 241 l 9 9 M 538.5 241 l -9 9" class="ic-no"/><text x="599.0" y="250.0" class="t-s" text-anchor="middle">rejected: spins</text></svg></div>
+    <figcaption>Three warps drawn as a bent grid. In the fold, grid lines cross over each other. In the swirl, the middle is twisted round while the area stays positive.</figcaption>
+  </figure>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>warp_eps</td><td class="v">0.05</td><td>Lowest det J allowed.</td></tr>
+        <tr><td>warp_omega</td><td class="v">0.3</td><td>Largest curl allowed. A command-line flag; a direct call of the library uses 1.0 unless told otherwise.</td></tr>
+        <tr><td>warp_grid_n, warp_pad</td><td class="v">48, 0.1</td><td>Test grid and its margin around the pairs.</td></tr>
+        <tr><td class="p">smoothing ladder</td><td class="v">0, 1, 5, 20, 100</td><td>Tried in this order, in units of ρ.</td></tr>
+        <tr><td>warp_tangent_weight</td><td class="v">0.4</td><td>Strength of the pull on the directions; 0 turns it off. A flag.</td></tr>
+        <tr><td>tangent_step, tangent_min_xy</td><td class="v">0.2 ρ, 0.2</td><td>Where the extra point sits, and how tilted a stub must be to get one.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>fit_guarded_warp</code> in <code>transform/warp.py</code>; <code>FieldCertificate</code> in <code>transform/diagnostics.py</code>.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-7" data-role="chk">
+  <div class="step-head">
+    <span class="num">7</span>
+    <div><h2>Check the cut</h2><p class="key"><span class="sw chk"></span>A check</p></div>
+  </div>
+  <p class="short">Give each cut a short report: accepted or flagged, connected or not, and why.</p>
+  <div class="block">
+    <h3>What we do</h3>
+    <div class="scroll">
+    <table>
+      <thead><tr><th>Check</th><th>Passes when</th><th>Needed for</th></tr></thead>
+      <tbody>
+        <tr><td>The warp is safe</td><td>det J ≥ 0.05 and curl within 0.3</td><td>Accepted. The warp is applied.</td></tr>
+        <tr><td>Enough tips are joined</td><td>joins ÷ the smaller of the two tip counts ≥ 30%</td><td>Accepted and connected.</td></tr>
+        <tr><td>The joins move together</td><td>spread of the join shifts ≤ 2.5 ρ</td><td>Accepted and connected.</td></tr>
+        <tr><td>The directions continue</td><td>reported, with 20° as a guide</td><td>Nothing. Tips that cross the cut steeply have unreliable directions in the plane, so this number misled on real data.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <div class="block">
+    <h3>How we read it</h3>
+    <ul>
+      <li><strong>Accepted</strong> means all three checks pass. Otherwise the cut is flagged and its reasons are logged.</li>
+      <li><strong>Connected</strong> means the two checks on the joins pass. Only then are the microtubules of the two sections linked in the output graph. The warp check is not needed for that. If the tips join well but the warp is too twisty to apply, the sections are still connected and that cut keeps the pose from step 3.</li>
+      <li><strong>Too few tips.</strong> A cut with fewer than 2 tips on a face, or fewer than 2 joins, is treated as image-only: accepted, not connected, no microtubule warp. Step 9 covers it.</li>
+      <li><strong>One last filter for steep microtubules.</strong> A join between two nearly vertical tips has no usable direction in the plane to judge it by. If its shift differs from the median of its 8 nearest joins by more than 2 ρ, it is dropped from the list used to link microtubules. It has still helped to shape the warp.</li>
+    </ul>
+    <p>In the terminal each cut gets one of three lines. The percentage is the share of joined tips from the table above. The values here are examples.</p>
+<pre>  sec01 → sec02   connected · 84% matched · warp applied
+  sec02 → sec03   connected · 61% matched · warp too twisty — kept coarse alignment
+  REVIEW  sec03 → sec04   not connected · 12% matched · low match fraction (0.12 &lt; 0.3)</pre>
+    <p>The part ends with <code>overall accepted: True</code> only if every cut is accepted. The verdict is printed and logged. It does not change what is written.</p>
+  </div>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>qc_min_match_fraction</td><td class="v">0.3</td><td>Smallest share of joined tips. Also the trigger of step 8.</td></tr>
+        <tr><td>qc_max_shift_incoherence_rho</td><td class="v">2.5 ρ</td><td>Largest spread of the join shifts.</td></tr>
+        <tr><td>cut_vertical_jog_rho</td><td class="v">2 ρ</td><td>The filter for steep microtubules; 0 turns it off. A flag.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>assess_interface</code> in <code>pipeline/qc.py</code>; <code>_cut_vertical_jog</code> in <code>pipeline/core.py</code>; the terminal lines come from <code>_joint_status</code> in <code>cli.py</code>.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-8" data-role="chk">
+  <div class="step-head">
+    <span class="num">8</span>
+    <div><h2>Take a second look at weak cuts</h2><p class="key"><span class="sw chk"></span>A check, made with the microtubules</p></div>
+  </div>
+  <p class="short">Use the microtubules to catch two mistakes the image can make: a wrong rotation, and a stretch that is not there.</p>
+  <div class="block">
+    <h3>What we do</h3>
+    <p>The image is reliable on most cuts. On a hard one, such as a nearly round section with nothing distinctive in it, it can still pick a badly wrong rotation, and its stretch fit can invent a stretch. The microtubules show both, because a wrong pose makes the pairing of step 4 collapse. A correction is kept only if the tips pair better with it, so neither check can make a cut worse by its own measure.</p>
+  </div>
+  <div class="cols">
+    <div class="card">
+      <h3>Rotation rescue</h3>
+      <ul>
+        <li><strong>When.</strong> The share of paired tips in the first pass of step 4 is under 30%.</li>
+        <li><strong>What.</strong> The rotation is estimated again from the tips alone, with a point-matching method (Coherent Point Drift) started from 12 different angles. A rigid move is then fitted from the pairs.</li>
+        <li><strong>Kept if</strong> its share of paired tips reaches 30% and is higher than the image's.</li>
+        <li><strong>The stretch.</strong> The image's stretch is lost with the old pose. With at least 12 pairs a stretch is fitted from the microtubules. It is kept when it exceeds 5% and the pairing does not get worse.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Stretch check</h3>
+      <ul>
+        <li><strong>When.</strong> The pose from step 3 stretches or shrinks the section by more than 5% along either axis.</li>
+        <li><strong>What.</strong> The pairing is scored twice: with the full pose, and with the rotation alone.</li>
+        <li><strong>Dropped if</strong> the rotation alone reaches 30% and beats the full pose by more than 10 percentage points. Then the stretch is removed.</li>
+        <li><strong>Never judged by size.</strong> Real sections differ in area by up to 17%, so a large stretch is not wrong in itself.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="block">
+    <p>Both checks pair the tips with the same warp settings as steps 4 to 7. Afterwards only the cuts whose pose changed go through steps 4 to 7 again. All the others keep their first result. On one dense stack the rescue raised the worst cut from 37% to 83% of tips matched, and the stretch check raised another from 49% to 76%.</p>
+  </div>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>qc_min_match_fraction</td><td class="v">0.3</td><td>Trigger of the rescue, and the share a correction must reach.</td></tr>
+        <tr><td>cpd_seeds, cpd_w</td><td class="v">12, 0.4</td><td>Starting angles of the rotation search, and the share of tips it allows to have no partner.</td></tr>
+        <tr><td>_RESCUE_ANISO_GATE, _MIN_PAIRS</td><td class="v">0.05, 12</td><td>Smallest stretch the rescue keeps, and the pairs it needs to fit one.</td></tr>
+        <tr><td>_SCALE_GATE_MIN_SV_DEV</td><td class="v">0.05</td><td>Stretch above which a pose gets the stretch check.</td></tr>
+        <tr><td>_SCALE_GATE_MARGIN</td><td class="v">0.10</td><td>Lead the rotation alone needs to win.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>rescue_coarse_poses</code> and <code>gate_coarse_scale</code> in <code>pipeline/core.py</code>, called from <code>stitch_sections</code> in <code>pipeline/stitcher.py</code>.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-9" data-role="img">
+  <div class="step-head">
+    <span class="num">9</span>
+    <div><h2>Fill where there are no microtubules</h2><p class="key"><span class="sw img"></span>Read from the image</p></div>
+  </div>
+  <p class="short">Where there are no microtubules, often in the corners, let the image pin the section.</p>
+  <div class="block">
+    <h3>What we do</h3>
+    <p>The warp of step 6 is pinned only where microtubules are. Elsewhere it just carries on smoothly, and features in the corners were seen to jump by 30 to 120 pixels between sections. So a second warp is fitted from the image, for those regions only.</p>
+  </div>
+  <div class="block">
+    <h3>How we do it</h3>
+    <ol>
+      <li><strong>Read both faces again,</strong> now at a coarser resolution, and bring the upper face into the frame of the lower section with its pose and its accepted microtubule warp. The resolution step is the whole number that brings a face pixel closest to 92.8 Å: a quarter of the resolution on the 23.2 Å and 25.72 Å stacks.</li>
+      <li><strong>Mask the microtubule area.</strong> Every tip of both faces, grown by 24 px, marks where the microtubules already hold the alignment.</li>
+      <li><strong>Match patches outside the mask.</strong> On a grid of 16 × 16 cells, find where each patch of the upper face lies on the lower one. A match is kept only if its correlation peak stands at least 4 standard deviations above the median of its map.</li>
+      <li><strong>Fit a second guarded warp</strong> from these matches, with every microtubule tip added as a point that must not move. The fill is therefore zero at the microtubules, and the two warps add up without working against each other.</li>
+      <li><strong>Check the matches</strong> when the guard accepts the warp. The whole-face shift, rotation, scale and shear are taken out, and each match is compared with its 8 nearest matches. It disagrees when it lies more than 3 times further from their median than they do, allowing 2 px of noise, or when its peak sits on the edge of the search region. One such match and the cut gets no fill: a few false matches can pull the smooth fit far from the rest. Matches whose windows nearly coincide count as one.</li>
+    </ol>
+    <p>The sizes below are those of the 23.2 Å stacks, which the step was tuned on. On other stacks the window, the search radius, the mask, the noise allowance of the check and the depth of the face picture are scaled so that they cover the same physical size (on the 25.72 Å stacks: 9 slices, 58, 58 and 22 px); the 16 × 16 cells stay. With fewer than 4 matches a cut gets no fill, and so does a cut whose face is smaller than one window and its search on both sides, which happens only with a small field of view at fine pixels. The patches are compared by normalised cross-correlation unless <code>--method</code> says otherwise: <code>grad</code> compares edges, and <code>mi</code> uses mutual information and takes about twice as long.</p>
+  </div>
+  <figure>
+    <div class="figscroll"><svg viewBox="0 0 720 290" role="img" aria-label="With the microtubule warp alone only the middle of the face is pinned. The image fill adds matched image patches around it, so the corners are pinned too."><defs><marker id="fi-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker><marker id="fi-mut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-m"/></marker><marker id="fi-img" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker><marker id="fi-mt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-mt"/></marker><marker id="fi-imgs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker></defs><rect x="40" y="56" width="250" height="190" rx="4" class="io-f"/><ellipse cx="165.0" cy="151.0" rx="82" ry="66" class="mt-s dash thin nofill"/><circle cx="159.3" cy="156.5" r="3" class="tip-low small"/><circle cx="215.9" cy="147.8" r="3" class="tip-low small"/><circle cx="165.9" cy="159.0" r="3" class="tip-low small"/><circle cx="127.2" cy="152.1" r="3" class="tip-low small"/><circle cx="180.6" cy="178.0" r="3" class="tip-low small"/><circle cx="116.3" cy="132.9" r="3" class="tip-low small"/><circle cx="188.2" cy="108.9" r="3" class="tip-low small"/><circle cx="183.5" cy="161.6" r="3" class="tip-low small"/><circle cx="168.4" cy="110.5" r="3" class="tip-low small"/><circle cx="127.8" cy="127.3" r="3" class="tip-low small"/><circle cx="108.6" cy="147.7" r="3" class="tip-low small"/><circle cx="157.9" cy="182.5" r="3" class="tip-low small"/><circle cx="167.3" cy="163.9" r="3" class="tip-low small"/><circle cx="165.0" cy="165.9" r="3" class="tip-low small"/><circle cx="159.9" cy="130.6" r="3" class="tip-low small"/><circle cx="205.8" cy="170.1" r="3" class="tip-low small"/><circle cx="142.8" cy="126.1" r="3" class="tip-low small"/><circle cx="139.7" cy="111.5" r="3" class="tip-low small"/><circle cx="197.0" cy="141.8" r="3" class="tip-low small"/><circle cx="206.6" cy="140.6" r="3" class="tip-low small"/><circle cx="214.2" cy="148.2" r="3" class="tip-low small"/><circle cx="222.6" cy="141.6" r="3" class="tip-low small"/><circle cx="113.8" cy="162.9" r="3" class="tip-low small"/><circle cx="198.4" cy="129.8" r="3" class="tip-low small"/><circle cx="115.5" cy="135.6" r="3" class="tip-low small"/><circle cx="119.2" cy="127.7" r="3" class="tip-low small"/><rect x="430" y="56" width="250" height="190" rx="4" class="io-f"/><rect x="443.0" y="67.0" width="18" height="18" rx="2" class="img-f"/><line x1="457.3" y1="79.8" x2="446.7" y2="72.2" class="img-s" marker-end="url(#fi-imgs)"/><rect x="477.3" y="67.0" width="18" height="18" rx="2" class="img-f"/><line x1="490.7" y1="80.8" x2="481.9" y2="71.2" class="img-s" marker-end="url(#fi-imgs)"/><rect x="511.6" y="67.0" width="18" height="18" rx="2" class="img-f"/><line x1="523.3" y1="81.9" x2="517.9" y2="70.1" class="img-s" marker-end="url(#fi-imgs)"/><rect x="580.2" y="67.0" width="18" height="18" rx="2" class="img-f"/><line x1="586.5" y1="81.9" x2="591.9" y2="70.1" class="img-s" marker-end="url(#fi-imgs)"/><rect x="614.5" y="67.0" width="18" height="18" rx="2" class="img-f"/><line x1="619.1" y1="80.8" x2="627.9" y2="71.2" class="img-s" marker-end="url(#fi-imgs)"/><rect x="648.8" y="67.0" width="18" height="18" rx="2" class="img-f"/><line x1="652.5" y1="79.8" x2="663.1" y2="72.2" class="img-s" marker-end="url(#fi-imgs)"/><rect x="443.0" y="104.5" width="18" height="18" rx="2" class="img-f"/><line x1="458.1" y1="115.7" x2="445.9" y2="111.3" class="img-s" marker-end="url(#fi-imgs)"/><rect x="648.8" y="104.5" width="18" height="18" rx="2" class="img-f"/><line x1="651.7" y1="115.7" x2="663.9" y2="111.3" class="img-s" marker-end="url(#fi-imgs)"/><rect x="443.0" y="142.0" width="18" height="18" rx="2" class="img-f"/><line x1="458.5" y1="151.0" x2="445.5" y2="151.0" class="img-s" marker-end="url(#fi-imgs)"/><rect x="648.8" y="142.0" width="18" height="18" rx="2" class="img-f"/><line x1="651.3" y1="151.0" x2="664.3" y2="151.0" class="img-s" marker-end="url(#fi-imgs)"/><rect x="443.0" y="179.5" width="18" height="18" rx="2" class="img-f"/><line x1="458.1" y1="186.3" x2="445.9" y2="190.7" class="img-s" marker-end="url(#fi-imgs)"/><rect x="648.8" y="179.5" width="18" height="18" rx="2" class="img-f"/><line x1="651.7" y1="186.3" x2="663.9" y2="190.7" class="img-s" marker-end="url(#fi-imgs)"/><rect x="443.0" y="217.0" width="18" height="18" rx="2" class="img-f"/><line x1="457.3" y1="222.2" x2="446.7" y2="229.8" class="img-s" marker-end="url(#fi-imgs)"/><rect x="477.3" y="217.0" width="18" height="18" rx="2" class="img-f"/><line x1="490.7" y1="221.2" x2="481.9" y2="230.8" class="img-s" marker-end="url(#fi-imgs)"/><rect x="511.6" y="217.0" width="18" height="18" rx="2" class="img-f"/><line x1="523.3" y1="220.1" x2="517.9" y2="231.9" class="img-s" marker-end="url(#fi-imgs)"/><rect x="580.2" y="217.0" width="18" height="18" rx="2" class="img-f"/><line x1="586.5" y1="220.1" x2="591.9" y2="231.9" class="img-s" marker-end="url(#fi-imgs)"/><rect x="614.5" y="217.0" width="18" height="18" rx="2" class="img-f"/><line x1="619.1" y1="221.2" x2="627.9" y2="230.8" class="img-s" marker-end="url(#fi-imgs)"/><rect x="648.8" y="217.0" width="18" height="18" rx="2" class="img-f"/><line x1="652.5" y1="222.2" x2="663.1" y2="229.8" class="img-s" marker-end="url(#fi-imgs)"/><ellipse cx="555.0" cy="151.0" rx="82" ry="66" class="mt-s dash thin nofill"/><circle cx="549.3" cy="156.5" r="3" class="tip-low small"/><circle cx="605.9" cy="147.8" r="3" class="tip-low small"/><circle cx="555.9" cy="159.0" r="3" class="tip-low small"/><circle cx="517.2" cy="152.1" r="3" class="tip-low small"/><circle cx="570.6" cy="178.0" r="3" class="tip-low small"/><circle cx="506.3" cy="132.9" r="3" class="tip-low small"/><circle cx="578.2" cy="108.9" r="3" class="tip-low small"/><circle cx="573.5" cy="161.6" r="3" class="tip-low small"/><circle cx="558.4" cy="110.5" r="3" class="tip-low small"/><circle cx="517.8" cy="127.3" r="3" class="tip-low small"/><circle cx="498.6" cy="147.7" r="3" class="tip-low small"/><circle cx="547.9" cy="182.5" r="3" class="tip-low small"/><circle cx="557.3" cy="163.9" r="3" class="tip-low small"/><circle cx="555.0" cy="165.9" r="3" class="tip-low small"/><circle cx="549.9" cy="130.6" r="3" class="tip-low small"/><circle cx="595.8" cy="170.1" r="3" class="tip-low small"/><circle cx="532.8" cy="126.1" r="3" class="tip-low small"/><circle cx="529.7" cy="111.5" r="3" class="tip-low small"/><circle cx="587.0" cy="141.8" r="3" class="tip-low small"/><circle cx="596.6" cy="140.6" r="3" class="tip-low small"/><circle cx="604.2" cy="148.2" r="3" class="tip-low small"/><circle cx="612.6" cy="141.6" r="3" class="tip-low small"/><circle cx="503.8" cy="162.9" r="3" class="tip-low small"/><circle cx="588.4" cy="129.8" r="3" class="tip-low small"/><circle cx="505.5" cy="135.6" r="3" class="tip-low small"/><circle cx="509.2" cy="127.7" r="3" class="tip-low small"/><text x="40.0" y="34.0" class="t-b">Microtubule warp alone</text><text x="430.0" y="34.0" class="t-b">With the image fill</text><text x="48.0" y="74.0" class="t-s t-m">nothing holds</text><text x="48.0" y="90.0" class="t-s t-m">the corners</text><text x="165.0" y="270.0" class="t-s" text-anchor="middle">tips pin the middle only</text><text x="555.0" y="270.0" class="t-s" text-anchor="middle">image patches pin the rest</text><line x1="306" y1="151" x2="414" y2="151" class="ln" marker-end="url(#fi-ink)"/><text x="360.0" y="141.0" class="t-s t-m" text-anchor="middle">step 9</text></svg></div>
+    <ul class="key">
+      <li><span class="sw low"></span>Microtubule tip</li>
+      <li><span class="sw dashline"></span>Area the microtubules already hold</li>
+      <li><span class="sw img"></span>Image patch with the shift it found</li>
+    </ul>
+    <figcaption>One face seen from above, before and after the fill.</figcaption>
+  </figure>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>image_fill</td><td class="v">on</td><td>Run this step. A flag: <code>--no-image-fill</code> turns it off.</td></tr>
+        <tr><td>n_slices, proj_downscale</td><td class="v">10, 4</td><td>Slices in the face picture, and the resolution step. Both follow the pixel size (232 Å deep; face pixels near 92.8 Å).</td></tr>
+        <tr><td>mask_radius_px</td><td class="v">24 px</td><td>How far the mask reaches around each tip. Scaled with the face pixel.</td></tr>
+        <tr><td>grid, half, search</td><td class="v">16, 64 px, 64 px</td><td>Cells per side, window half-size and search radius. The window and search are scaled with the face pixel, at least 8 px.</td></tr>
+        <tr><td>min_peakiness</td><td class="v">4.0</td><td>How clearly a match must stand out.</td></tr>
+        <tr><td>match_tolerance</td><td class="v">2 px</td><td>Noise the check of step 4 allows between neighbouring matches. Scaled with the face pixel.</td></tr>
+        <tr><td>disagreement_threshold</td><td class="v">3</td><td>How far a match may stray from its neighbours before the cut gets no fill. Python only; <code>None</code> turns the check off.</td></tr>
+        <tr><td>method</td><td class="v">ncc</td><td>How patches are compared: <code>ncc</code>, <code>grad</code> or <code>mi</code>. A flag.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>image_residual_warps</code> in <code>image_warp.py</code>; the patch matching is in <code>match.py</code>.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="step" id="step-10">
+  <div class="step-head">
+    <span class="num">10</span>
+    <div><h2>Export</h2><p class="key"><span class="sw"></span>Writing: everything found so far is applied</p></div>
+  </div>
+  <p class="short">Put every section into one frame, apply the poses and the warps to the volume and to the graph, and write the files.</p>
+  <div class="block">
+    <h3>How we do it, for the volume</h3>
+    <ul>
+      <li><strong>One canvas.</strong> Its size is the box around all sections after their poses are applied.</li>
+      <li><strong>The poses.</strong> Each section is resampled into the canvas with its pose from step 3, or from step 8 where that changed it.</li>
+      <li><strong>The warps, shared half and half.</strong> Each cut has one combined warp: the microtubule warp plus the fill. Half of it moves the face above the cut. The other half moves the face below it the opposite way, so the two faces meet in the middle. Inside a section the warp fades evenly from one face to the other. Warping one cut therefore does not disturb the next.</li>
+      <li><strong>Fast, and still exact.</strong> The warp is smooth, so it is worked out at a grid point every 8 pixels and filled in between. At every grid point the export solves which input point lands on that output pixel, instead of using a shortcut. That keeps the volume on the microtubules: 99% of microtubule points lie within 0.08 px of the volume on all four test stacks, and the worst lies 0.23 px away.</li>
+      <li><strong>Little memory.</strong> Sections are read and warped a few slices at a time and written straight into the output file, on a background thread while the next slices are warped. The stitched volume is never held in memory. A graphics card is used when there is one: CUDA first, then Apple MPS, otherwise the processor.</li>
+      <li><strong>The same kind of file and value.</strong> Amira volumes give an Amira volume, MRC and TIFF volumes an MRC volume. The values keep their kind: 8-bit stays 8-bit, 16-bit and decimal values keep their full range. An 8-bit MRC volume stores signed bytes, as the MRC standard and IMOD do. Open it in Fiji with Plugins &gt; Bio-Formats &gt; Bio-Formats Importer: Fiji's File &gt; Open reads every 8-bit MRC as unsigned, so the darker values wrap to the top.</li>
+    </ul>
+  </div>
+  <div class="block">
+    <h3>How we do it, for the graph</h3>
+    <ul>
+      <li><strong>The same pose and warp.</strong> Every traced point gets the pose of its section and the warp of the slice it lies on, plus a z offset that stacks the sections.</li>
+      <li><strong>The joins become filaments.</strong> Across every connected cut, the joined pieces get one filament number. A microtubule that crossed four sections is one line again. Its pieces are put in order so that it reads from one end to the other.</li>
+      <li><strong>Every decided join is kept.</strong> Nothing is cut at export.</li>
+      <li><strong>Labels for checking.</strong> An Amira graph carries labels such as <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code> and <code>NJoints</code>, so the joins can be inspected in a viewer.</li>
+      <li><strong>The same kind of graph.</strong> IMOD models give an IMOD model that IMOD's programs place on the stitched MRC; any Amira graph gives an Amira graph.</li>
+    </ul>
+  </div>
+  <figure>
+    <div class="figscroll"><svg viewBox="0 0 720 300" role="img" aria-label="Side view of three stacked sections. Each cut's warp is shared: half moves the face above the cut, half moves the face below it the other way, and each half fades to nothing at the far face of its section."><defs><marker id="fe-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk"/></marker><marker id="fe-mut" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-m"/></marker><marker id="fe-img" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker><marker id="fe-mt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk-mt"/></marker><marker id="fe-imgs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M0 0L10 5L0 10z" class="mk-img"/></marker></defs><rect x="170" y="40" width="420" height="72" class="io-f"/><text x="158.0" y="81.0" class="t-b" text-anchor="end">Section 3</text><rect x="170" y="112" width="420" height="72" class="io-f"/><text x="158.0" y="153.0" class="t-b" text-anchor="end">Section 2</text><rect x="170" y="184" width="420" height="72" class="io-f"/><text x="158.0" y="225.0" class="t-b" text-anchor="end">Section 1</text><line x1="170" y1="112" x2="590" y2="112" class="ln w2"/><text x="600.0" y="116.0" class="t-s t-m">cut 2</text><line x1="170" y1="184" x2="590" y2="184" class="ln w2"/><text x="600.0" y="188.0" class="t-s t-m">cut 1</text><line x1="236" y1="174" x2="296" y2="174" class="ln" marker-end="url(#fe-ink)"/><line x1="236" y1="158" x2="282" y2="158" class="ln" marker-end="url(#fe-ink)"/><line x1="236" y1="142" x2="268" y2="142" class="ln" marker-end="url(#fe-ink)"/><line x1="236" y1="126" x2="254" y2="126" class="ln" marker-end="url(#fe-ink)"/><line x1="296" y1="194" x2="236" y2="194" class="ln" marker-end="url(#fe-ink)"/><line x1="296" y1="210" x2="250" y2="210" class="ln" marker-end="url(#fe-ink)"/><line x1="296" y1="226" x2="264" y2="226" class="ln" marker-end="url(#fe-ink)"/><line x1="296" y1="242" x2="278" y2="242" class="ln" marker-end="url(#fe-ink)"/><line x1="470" y1="102" x2="530" y2="102" class="ln" marker-end="url(#fe-ink)"/><line x1="470" y1="86" x2="516" y2="86" class="ln" marker-end="url(#fe-ink)"/><line x1="470" y1="70" x2="502" y2="70" class="ln" marker-end="url(#fe-ink)"/><line x1="470" y1="54" x2="488" y2="54" class="ln" marker-end="url(#fe-ink)"/><line x1="530" y1="122" x2="470" y2="122" class="ln" marker-end="url(#fe-ink)"/><line x1="530" y1="138" x2="484" y2="138" class="ln" marker-end="url(#fe-ink)"/><line x1="530" y1="154" x2="498" y2="154" class="ln" marker-end="url(#fe-ink)"/><line x1="530" y1="170" x2="512" y2="170" class="ln" marker-end="url(#fe-ink)"/><text x="308.0" y="170.0" class="t-s">+ half of cut 1's warp</text><text x="308.0" y="206.0" class="t-s">− half of cut 1's warp</text><text x="458.0" y="98.0" class="t-s" text-anchor="end">+ half of cut 2's warp</text><text x="458.0" y="134.0" class="t-s" text-anchor="end">− half of cut 2's warp</text><text x="380.0" y="284.0" class="t-s t-m" text-anchor="middle">each half fades to nothing at the far face of its section</text></svg></div>
+    <figcaption>Three sections seen from the side. The arrow lengths show how much of a cut's warp is applied at each height. The top of the last section and the bottom of the first have no cut, so they are not warped.</figcaption>
+  </figure>
+  <div class="block">
+    <h3>Numbers we use</h3>
+    <div class="scroll">
+    <table class="nums">
+      <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>warp_coarse_px</td><td class="v">8 px</td><td>Spacing of the grid on which the warp is worked out; 0 means every pixel. A flag.</td></tr>
+        <tr><td>downscale</td><td class="v">1</td><td>Export every n-th voxel along each axis; above 1 for a quick trial. A flag.</td></tr>
+        <tr><td>use_gpu, gpu_chunk</td><td class="v">automatic</td><td>The device, and how many slices are warped at once (1 to 64, from the free memory; 4 on Apple MPS). Flags.</td></tr>
+        <tr><td>workers</td><td class="v">processors − 2</td><td>Threads for the image matching of step 3; processes that align the cuts (steps 4 to 8) and fill them (step 9) side by side. On macOS the result does not depend on it. A flag.</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+  <p class="codeline">In the code: <code>export_stitched</code> in <code>stitch.py</code>; <code>chain.py</code> for the filaments; <code>accel.py</code> for the graphics card; <code>pandorica/io/</code> for the files.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="plain" id="outputs">
+  <h2>What you get</h2>
+  <p>A run writes four files into <code>stitched_output/</code> inside the input folder, unless another output folder is given.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>File</th><th>What it holds</th></tr></thead>
+    <tbody>
+      <tr><td><code>stitched_volume.am</code> or <code>.mrc</code></td><td>The stitched volume, in the format and kind of value of the input (MRC for MRC and TIFF input).</td></tr>
+      <tr><td><code>stitched_spatialGraph.am</code> or <code>stitched_model.mod</code></td><td>All microtubules in one graph, joined across the connected cuts; an IMOD model when every graph was one. The Amira graph is written in binary, which Amira opens and which is about 4 times smaller than text.</td></tr>
+      <tr><td><code>stitch_record.json</code></td><td>The section names, the pose of every section, the joins of every connected cut, the two fitted values of step 5, and the loading options (<code>--pixel-size</code>, <code>--force-pixel-size</code>, <code>--imod-objects</code>). <code>pandorica score</code> reads this file, and with <code>--data</code> reloads the stack with those options.</td></tr>
+      <tr><td><code>stitch_log.txt</code></td><td>The settings of the run, every cut in detail and the time each part took. With this file and the version number a run can be repeated exactly.</td></tr>
+    </tbody>
+  </table>
+  </div>
+<pre>pip install pandorica
+pandorica stitch --input-dir path/to/sections          # writes path/to/sections/stitched_output/
+pandorica stitch --input-dir path/to/sections --dev    # also prints every detail</pre>
+  <p>Settings marked as a flag above can be changed on the command line. Underscores become dashes, and settings that are on or off come in pairs such as <code>--image-fill</code> and <code>--no-image-fill</code>.</p>
+  <h3>Reading the log against the steps</h3>
+  <p>The log prints one heading per part. MT in a heading stands for microtubule.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Heading in the log</th><th>Steps</th><th>What the lines under it say</th></tr></thead>
+    <tbody>
+      <tr><td><code>Loaded 5 sections</code></td><td class="v">1</td><td>Each section with its number of microtubules, its formats and its pixel size with where it came from; notes from loading; the formats read and written; then the path.</td></tr>
+      <tr><td><code>Coarse poses from image</code></td><td class="v">2, 3</td><td>One line per cut: rotation, shift, the stretch if one was kept, and the share of cells that agree.</td></tr>
+      <tr><td><code>MT fine residual warp</code></td><td class="v">4 to 7</td><td>One <code>aligning</code> line per cut while it is worked on, and <code>re-aligning</code> for a cut that step 8 sent back.</td></tr>
+      <tr><td><code>Joints</code></td><td class="v">7</td><td>The verdict line of every cut, then <code>overall accepted</code>.</td></tr>
+      <tr><td><code>MT rotation rescue</code>, <code>MT scale-gate</code></td><td class="v">8</td><td>Printed only when step 8 changed a cut: the angle or the match before and after.</td></tr>
+      <tr><td><code>Image-fill</code></td><td class="v">9</td><td>How many cuts got a fill and why the others did not (too few matches, refused by the guard, with disagreeing matches, no faces, too small for the window); then the settings used, and notes.</td></tr>
+      <tr><td><code>Outputs</code>, <code>Compute time</code></td><td class="v">10</td><td>The files written and the time taken.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ================================================================== -->
+<section class="plain" id="measure">
+  <h2>How we measure the result</h2>
+  <p>A stitch can be scored against a ground truth: the same stack, stitched and corrected by a person.</p>
+<pre>pandorica score path/to/sections/stitched_output SerialSectionStack.am --data path/to/sections</pre>
+  <p>The command sorts every join the stitcher made into one of five kinds: correct, ignored (it touches a piece the curator deleted), wrong partner, unmatched end (the curator marked that tip as having no partner) and no evidence. From these it reports three numbers. Recall is the share of the curated joins that were found. Precision is the share of the stitcher's joins that are curated ones. F1 combines the two.</p>
+  <p>So far there is one ground truth: five sections, stitched with the Amira Serial Section Aligner, corrected by hand and reviewed by an expert. It holds 1,226 joins. On it, version 1.12.0 finds 1,207 of them and misses 19. It also makes 134 joins that are not in the curation: 129 go to pieces the curator deleted and 5 have no evidence either way. None is a wrong partner. Leaving out the 129, the precision is 0.996.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Version</th><th class="r">Recall</th><th class="r">Precision</th><th class="r">F1</th><th class="r">Wrong partners</th><th>What changed for the joins</th></tr></thead>
+    <tbody>
+      <tr><td class="v">1.5.0</td><td class="r">0.749</td><td class="r">0.829</td><td class="r">0.787</td><td class="r">82</td><td>Joins taken straight from the pairing of step 4.</td></tr>
+      <tr><td class="v">1.6.0</td><td class="r">0.958</td><td class="r">0.900</td><td class="r">0.928</td><td class="r">6</td><td>The join decision of step 5 added.</td></tr>
+      <tr><td class="v">1.6.1</td><td class="r">0.970</td><td class="r">0.894</td><td class="r">0.930</td><td class="r">6</td><td>An export filter that cut good joins removed.</td></tr>
+      <tr><td class="v">1.7.0 to 1.9.0</td><td class="r">0.976</td><td class="r">0.900</td><td class="r">0.937</td><td class="r">1</td><td>Fixes in 1.7.0 to the stretch fit, the warp guard and the export. Later versions changed speed and memory.</td></tr>
+      <tr><td class="v">1.10.0</td><td class="r">0.985</td><td class="r">0.899</td><td class="r">0.940</td><td class="r">1</td><td>The slant term of step 5: 10 more curated joins found, none lost.</td></tr>
+      <tr class="now"><td class="v">1.12.0</td><td class="r">0.985</td><td class="r">0.900</td><td class="r">0.940</td><td class="r">0</td><td>One warp at a time in steps 4 and 5, and the decision repeated until the joins repeat: one curated join lost and one gained, the last wrong partner gone.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small muted">Default path, measured with <code>pandorica score</code>. One curated stack is a small test. The numbers say that the method works on this kind of data. They do not say that every stack will look the same.</p>
+</section>
+
+<!-- ================================================================== -->
+<section class="plain" id="paths">
+  <h2>Two other ways to run</h2>
+  <p>The files in the folder decide the path (step 1). These are the two paths beside the default one.</p>
+  <div class="cols">
+    <div class="card">
+      <h3>Graphs only</h3>
+      <p class="small muted">Every section has a graph, and some have no volume.</p>
+      <ul>
+        <li>The rotation of each cut comes from the tips alone: Coherent Point Drift from 12 starting angles, with checks for a turn of 180° and for tips that lie almost on one line.</li>
+        <li>A cut that stays unclear is settled by the trend of the clear cuts, when one candidate lies within 30° of that trend and the other does not. Otherwise it stays flagged.</li>
+        <li>The pairing of step 4 starts from that rotation twice: in place, and with the centres of the two sets of tips laid on top of each other. The start that pairs more tips is kept. The pairing runs once from each start.</li>
+        <li>A rigid move is fitted for each cut. Then all sections are solved together, with the first section fixed and each cut weighted by the square of its share of paired tips. A scale per section is fitted only with <code>--allow-scale</code>.</li>
+        <li>The joins are then found as on the default path, new in 1.12.0: the loop of step 4, which repeats pairing and warp, starts from the tips after the rigid move, and step 5 decides. Until 1.10.0 this path paired once, fitted one warp and decided twice.</li>
+        <li>Steps 6 and 7 run as on the default path. There is no fill. The run writes the graph, the record and the log.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Images only</h3>
+      <p class="small muted">Every section has a volume, and some have no graph.</p>
+      <ul>
+        <li>Step 3 runs as on the default path. Step 9 then runs over the whole face and is the only warp.</li>
+        <li>The run starts with a warning: on a round or symmetric section the image alone may give a wrong rotation, so check the result by eye.</li>
+        <li>The run writes the volume, the record and the log. If some sections have graphs, a merged graph is written too, without joins across the cuts.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================================== -->
+<section class="plain" id="limits">
+  <h2>Known limits</h2>
+  <ul class="list">
+    <li><strong>Review marks change nothing.</strong> The marks of step 3 and the overall verdict are printed and logged, and the output is written the same way with or without them.</li>
+    <li><strong>Round sections with nothing distinctive in them.</strong> The image can pick a wrong rotation there. With microtubules, step 8 catches it. Without them, check by eye.</li>
+    <li><strong>The slant share is a fitted correction.</strong> It was chosen and measured on the one curated stack, where it ranged from 0.14 to 1.00 between cuts. It is not a property of the sample. One of the eight release checks of 1.10.0 failed on one cut of another stack, by less than its noise.</li>
+    <li><strong>Each warp is tested alone.</strong> The export adds the microtubule warp and the fill of a cut. Their sum is not tested.</li>
+    <li><strong>Some file checks are not made.</strong> The row order Amira uses for TIFF stacks is not checked (an Amira graph on a TIFF stack gets a note), nor is contrast (dark or bright microtubules). The image steps were tested on 8- and 16-bit values, not on signed or decimal values with negative numbers. IMOD models are not converted between images; IMOD's <code>imodtrans</code> does that.</li>
+    <li><strong>A stack in another format can stitch slightly differently.</strong> IMOD stores traced points with fewer digits than Amira. On the curated stack that alone changed one choice of the fill at one cut, and so the volume in places. The joins and the poses stayed the same.</li>
+    <li><strong>A section stored upside down is not noticed.</strong> The run always compares the top face of one section with the bottom face of the next, and it tries rotations only, never a mirror image. In a test on the curated stack with one section turned over, both of its cuts came out with a rotation near 180° and no joins at all, and were marked for review. No message names the cause, and there is no option to flip a section.</li>
+    <li><strong>The image steps count in pixels.</strong> The sizes of step 3 follow the size of the face in pixels, and the fill of step 9 uses fixed sizes: 16 × 16 cells, windows of 128 pixels. On a face twice as wide the fill has half as many cells per micrometre. Everything on the microtubule side is measured in nanometres or in ρ.</li>
+    <li><strong>Without images, some stacks still get fewer joins.</strong> Since 1.12.0 the graphs-only path repeats pairing and warp as the default path does, and on two of the three other test stacks it then finds as many joins as with images, or nearly (1,053 and 1,053; 10,323 and 10,552). On the third it finds 129 where the default path finds 162. On one cut of a large stack it finds 975 where the default path finds 1,063: no safe warp could be fitted on the joins of its second decision, so the loop ended there. The log marks such a cut with <code>(warp refused)</code> after its number of decisions.</li>
+    <li><strong>The gain of 1.12.0 is not scored.</strong> On the curated stack the number of correct joins did not change. The extra joins without images are on stacks without a ground truth; most of them are joins that the run with images also makes, which shows agreement and not correctness.</li>
+    <li><strong>One ground truth.</strong> All numbers on joins come from one curated stack of five sections.</li>
+    <li><strong>Processor and graphics card differ slightly.</strong> Their volumes differ by one grey level in places, and the processor leaves a black band one pixel wide along the edge of each section. Microtubules and joins are not affected.</li>
+  </ul>
+</section>
+
+<!-- ================================================================== -->
+<section class="plain" id="words">
+  <h2>Words used here</h2>
+  <dl class="words">
+    <div><dt>Section</dt><dd>One physical slice of the sample, imaged as its own tomogram.</dd></div>
+    <div><dt>Tomogram</dt><dd>The 3D picture of one section, rebuilt from many views in the microscope.</dd></div>
+    <div><dt>Cut</dt><dd>The place where two neighbouring sections meet. The code and the log say interface; the change log sometimes says gap.</dd></div>
+    <div><dt>Face</dt><dd>The top or bottom surface of a section. Two faces meet at a cut.</dd></div>
+    <div><dt>Tip</dt><dd>The end of a traced microtubule nearer a face, when it lies within 100 nm of that face.</dd></div>
+    <div><dt>Pose</dt><dd>Where a whole section sits: its rotation, shift and stretch along x and y.</dd></div>
+    <div><dt>Warp</dt><dd>A smooth, local bend of a face, different from spot to spot.</dd></div>
+    <div><dt>ρ (rho)</dt><dd>The typical distance from a tip to its nearest neighbour. Used as a ruler.</dd></div>
+    <div><dt>Join</dt><dd>Two tips, one on each side of a cut, decided to be one microtubule.</dd></div>
+    <div><dt>Accepted</dt><dd>A cut whose warp is safe and whose joins pass both checks.</dd></div>
+    <div><dt>Connected</dt><dd>A cut whose joins pass both checks, so its microtubules are linked in the output. The code says chainable.</dd></div>
+    <div><dt>Thin-plate spline</dt><dd>The kind of smooth warp used here: it meets every pair and bends as little as possible elsewhere.</dd></div>
+    <div><dt>det J</dt><dd>How much a warp changes a small area. Below zero the surface is folded over.</dd></div>
+    <div><dt>Curl</dt><dd>How much a warp turns a small area. A large value is a whirlpool.</dd></div>
+    <div><dt>RANSAC</dt><dd>Random sample consensus: fit a model to a few random matches at a time and keep the one most matches agree with.</dd></div>
+    <div><dt>Normalised cross-correlation</dt><dd>A standard score for how well two image patches match.</dd></div>
+    <div><dt>Hungarian method</dt><dd>The standard way to find the best one-to-one pairing between two sets.</dd></div>
+    <div><dt>Expectation-maximisation</dt><dd>Fitting a model in rounds when it is not known which data points belong to which explanation.</dd></div>
+    <div><dt>Coherent Point Drift</dt><dd>A method that lines up two sets of points without knowing which point matches which.</dd></div>
+    <div><dt>Recall, precision, F1</dt><dd>The share of true joins found, the share of made joins that are true, and one number that combines both.</dd></div>
+  </dl>
+  <footer>
+    <p>Written from the code of pandorica 1.12.0 on 11 December 2026.</p>
+    <p>For every default in one table and the evidence behind each design choice, see <code>docs/stitch-map.html</code>. For a shorter tour without numbers, see <code>pandorica/stitch/HOW_IT_WORKS.md</code>. For what changed in each version, see <code>CHANGELOG.md</code>.</p>
+  </footer>
+</section>
+
+</main>
+</div>
+</div>
+
+<script>
+// Mark the current section in the step list while the page scrolls.
+(function () {
+  var links = Array.prototype.slice.call(document.querySelectorAll('nav.rail a[href^="#"]'));
+  var byId = {};
+  links.forEach(function (a) { byId[a.getAttribute("href").slice(1)] = a; });
+  var sections = links
+    .map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); })
+    .filter(Boolean);
+  if (!("IntersectionObserver" in window) || !sections.length) { return; }
+  var seen = {};
+  var observer = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) { seen[e.target.id] = e.isIntersecting; });
+    var current = null;
+    for (var i = 0; i < sections.length; i++) {
+      if (seen[sections[i].id]) { current = sections[i].id; break; }
+    }
+    if (!current) { return; }
+    links.forEach(function (a) {
+      if (a === byId[current]) { a.setAttribute("aria-current", "true"); }
+      else { a.removeAttribute("aria-current"); }
+    });
+  }, { rootMargin: "-12% 0px -72% 0px" });
+  sections.forEach(function (s) { observer.observe(s); });
+})();
+</script>
+</body>
+</html>

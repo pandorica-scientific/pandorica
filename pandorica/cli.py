@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import types
 import typing
 import warnings
 from datetime import datetime
@@ -161,7 +162,8 @@ def _summary_panel(console: Console, written: dict) -> None:
 
 
 def _error_panel(console: Console, message: str, title: str = "error") -> None:
-    console.print(Panel(message, title=title, border_style="red", expand=False))
+    # Plain text, not markup: a path or a note can hold square brackets.
+    console.print(Panel(Text(message), title=title, border_style="red", expand=False))
 
 
 # ---------------------------------------------------------------------------
@@ -170,8 +172,11 @@ def _error_panel(console: Console, message: str, title: str = "error") -> None:
 
 
 def _unwrap_optional(ann):
-    """``Optional[T]`` → ``T``; pass-through otherwise."""
-    if typing.get_origin(ann) is typing.Union:
+    """``Optional[T]`` or ``T | None`` → ``T``; pass-through otherwise.
+
+    Before Python 3.14 ``T | None`` is a :class:`types.UnionType`, not a ``typing.Union``.
+    """
+    if typing.get_origin(ann) in (typing.Union, types.UnionType):
         args = [a for a in typing.get_args(ann) if a is not type(None)]
         if len(args) == 1:
             return args[0]
@@ -181,9 +186,7 @@ def _unwrap_optional(ann):
 def _is_exposable(p: inspect.Parameter) -> bool:
     if p.annotation is inspect.Parameter.empty:
         return False
-    if callable(p.default) and not isinstance(p.default, type):
-        return False
-    return True
+    return not (callable(p.default) and not isinstance(p.default, type))
 
 
 def _help_map(fn) -> dict[str, str]:
@@ -225,12 +228,12 @@ def _build_stitch_options() -> list[click.Option]:
             # click only enforces ``required`` when no ``default`` is passed at all;
             # an explicit ``default=None`` silently satisfies it (the callback would
             # then run with None). So omit ``default`` for required params.
-            opt_kwargs = dict(
-                type=ann,
-                required=required,
-                show_default=True,
-                help=help_text,
-            )
+            opt_kwargs = {
+                "type": ann,
+                "required": required,
+                "show_default": True,
+                "help": help_text,
+            }
             if has_default:
                 opt_kwargs["default"] = default
             options.append(click.Option([f"--{flag}"], **opt_kwargs))
@@ -257,12 +260,15 @@ def _stitch_callback(**kwargs) -> None:
         # PermissionError / read-only filesystem on output makedirs;
         # ValueError covers "nothing to stitch" and similar validation.
         pretty.close()
-        _error_panel(console, str(e), title="cannot stitch")
-        raise SystemExit(1)
+        # A failure inside one cut carries the cut's name as a note ("in sec01->sec02").
+        _error_panel(
+            console, "\n".join([str(e), *getattr(e, "__notes__", ())]), title="cannot stitch"
+        )
+        raise SystemExit(1) from None
     except KeyboardInterrupt:
         pretty.close()
         _error_panel(console, "interrupted by user", title="aborted")
-        raise SystemExit(130)
+        raise SystemExit(130) from None
     pretty.close()
     _summary_panel(console, written)
 
@@ -324,14 +330,18 @@ def _score_command(output: str, truth: str, data: str | None, as_json: bool) -> 
             f"no stitch_record.json in {output}: it is written by pandorica 1.8.0 and later",
             title="cannot score",
         )
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     try:
         gt = sc.load_truth(truth)
         dataset = None
+        # The options the stitch loaded the stack with (records from 1.12.0 on).
+        opts = {k: v for k, v in (record.get("load_options") or {}).items() if v is not None}
+        if "imod_objects" in opts:
+            opts["imod_objects"] = tuple(opts["imod_objects"])
         if data is not None:
             from pandorica.stitch.dataset import load_dataset
 
-            dataset = load_dataset(data)
+            dataset = load_dataset(data, **opts)
             coarse_gt = os.path.join(data, "coarse_gt.json")
             if not gt.poses and os.path.isfile(coarse_gt):
                 with open(coarse_gt) as f:
@@ -339,12 +349,20 @@ def _score_command(output: str, truth: str, data: str | None, as_json: bool) -> 
         result = sc.score(record, gt, dataset)
     except (OSError, ValueError, KeyError) as e:  # AmiraFormatError is a ValueError
         _error_panel(Console(), f"{type(e).__name__}: {e}", title="cannot score")
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     if as_json:
+        if data is not None:
+            result["load_options"] = record.get("load_options")
         click.echo(json.dumps(result, indent=1))
         return
 
     console = Console(highlight=False)
+    if data is not None and opts:
+        named = {"pixel_size": "--pixel-size", "force_pixel_size": "--force-pixel-size"}
+        bits = [f"{named[k]} {v:g} Å" for k, v in opts.items() if k in named]
+        if "imod_objects" in opts:
+            bits.append("--imod-objects " + ",".join(str(o) for o in opts["imod_objects"]))
+        console.print(f"data reloaded with {', '.join(bits)}")
     console.print(
         f"[bold]joins[/bold]  {result['predicted']} predicted · {result['truth']} in the truth · "
         f"{result['correct']} correct · {result['wrong_partner']} wrong partner · "

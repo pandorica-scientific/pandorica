@@ -10,6 +10,286 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.12.0 (2026-12-11)</b></summary>
+
+1.11.0 was not released: its changes are part of 1.12.0.
+
+📊 Speed (EXP-014): on Monopoles (11 sections, about 1,500 microtubules a section) the microtubule
+warp takes 64 s in place of 602 and the image fill 65 s in place of 249, and the full-resolution
+run 16.8 minutes in place of 28.8; the export was then three quarters of it. On macOS the speed-up
+leaves the output of the four test stacks byte-identical to the code before: at full resolution
+with 8 workers, and at a quarter of it with 8 workers and with one.
+
+📊 Export (EXP-016): the stitched volume is written once, straight into its file, while the next
+chunk is warped. On Monopoles the export takes 310 s in place of 765, and the full-resolution run
+9.6 minutes in place of 17.1; on the curated stack, MaleMeiosis and FemalePN 41, 49 and 164 s in
+place of 92, 126 and 390, and on the curated stack's MRC copies 45 s in place of 77 (8-bit) and 87
+in place of 185 (16-bit). The output files are byte-identical on macOS. Without the background
+writing the Monopoles export takes 409 s.
+
+📊 Rescue and stretch check with the run's warp (EXP-015): three of the four test stacks do not
+change. On Monopoles the one rescued cut (sec01→sec02) keeps its 1,038 joins and its 86% match;
+the stretch it recovers goes from 1.030 × 0.926 to 1.031 × 0.928, so sec02 moves by a median of
+46 Å (349 Å at a corner, 14 pixels). The new pose is no closer to the joins: 239 Å RMS from the
+affine fitted to them, against 225 Å before, with the joins themselves scattered by a median of
+313 Å. The change is for consistency, not accuracy. Measured at full resolution and at a quarter of it,
+with the same result.
+
+📊 Curated stack: 1,207 of the 1,226 curated joins on both paths, the same number as in 1.10.0 (one
+curated join lost and one gained on each path); the image path's last wrong-partner join is gone
+(false joins 6 → 5; F1 0.940, graph-only 0.941). Without images, more joins on the three stacks
+without ground truth: MaleMeiosis 984 → 1,053, FemalePN 73 → 129, Monopoles 10,026 → 10,323, and
+99%, 88% and 99% of them are joins that the run with images also makes. These are not scored
+(EXP-010).
+
+📊 New file formats: the curated stack converted to MRC volumes with IMOD models (made by IMOD's
+own `point2model`), at 8 and at 16 bits, gives the same 1,343 joins and the same poses as the Amira
+files. The stitched Amira volume is byte-for-byte the same as before the format work (EXP-011).
+
+📊 Later additions (EXP-012): the curated and MaleMeiosis stitched volumes do not change. The
+stitched graph, now binary, reads back point for point equal to the text graph of before and is
+4.4 times smaller (curated 7.0 → 1.6 MB, Monopoles 45.0 → 10.2 MB). A 1.5 GB ASCII section is read
+with a peak of 98 MB instead of 422 MB. The crossing-repair fix leaves the curated joins and score
+as they were.
+
+📊 Image fill (EXP-013): a fit pulled by a few false matches is no longer applied. On FemalePN cut
+4-5 the nuclear envelope lines up again (10 and 18 nm between the faces, as without the fill, in
+place of 31 and 36 nm). On the curated stack without graphs two such fills are refused, and both
+cuts come closer to the alignment the microtubules give (median 37 → 16 nm and 74 → 22 nm). No
+other filled cut changes on the four stacks.
+
+* **💾 File formats:**
+  * *✨ New*: **MRC volumes** (`.mrc`, `.rec`), read without a library and slab by slab: byte order
+    from the machine stamp, modes 0, 1, 2, 6 and 12 (8-bit, 16-bit signed and unsigned, 32-bit and
+    16-bit float), signed 8-bit, extended headers, FEI's reversed row order, IMOD's origin and tilt
+    angles. Complex, colour and 4-bit files are refused with a message.
+  * *✨ New*: **TIFF stacks** (`.tif`, `.tiff`, one page per slice; 8- and 16-bit, signed or not,
+    32-bit float), read with OpenCV one page at a time, rows in IMOD's order. TIFF has no pixel
+    size: pass `--pixel-size`.
+  * *✨ New*: **Amira volumes of every image type**: byte, sbyte, short, ushort and float (before:
+    byte only), in either byte order. Label fields, compressed lattices and files with more than
+    one lattice are refused with a message.
+  * *✨ New*: **ASCII Amira volumes are read slab by slab.** The first read scans the file once and
+    records where each slice starts; every read after it parses only its own slices. Before, the
+    whole volume was parsed and held in memory. Scanning still takes as long as one whole read
+    (72 s for a 1.5 GB section); re-saving as binary stays much faster. Text in the data that is not
+    a number stops the run with the file named.
+  * *✨ New*: **Avizo and big-endian binary graphs** are read (`# Avizo BINARY-LITTLE-ENDIAN`,
+    and the plain `BINARY` banner, which means big-endian, of AmiraMesh and Avizo).
+  * *✨ New*: **IMOD models** (`.mod`) as microtubule graphs: each contour of an open object is one
+    microtubule; closed and scattered objects are skipped. A model must be drawn on the volume it is
+    paired with: its Z convention, flip, pixel size, rotation, subvolume offset and points are
+    checked, and a model drawn on another image stops with the IMOD command that converts it
+    (`imodtrans -i`).
+  * *✨ New*: **the output keeps the input's format and data type.** Amira volumes give
+    `stitched_volume.am`, MRC and TIFF volumes `stitched_volume.mrc`; Amira graphs give
+    `stitched_spatialGraph.am`, IMOD models `stitched_model.mod` (IMOD's `imodmop` places it on the
+    stitched MRC where the input model sat on its section). 16-bit, signed and float values keep
+    their range on the CPU and the GPU; the GPU warp used to clip to 0–255. An 8-bit MRC is stored
+    as signed bytes, as the MRC standard and IMOD do: open it in Fiji with the Bio-Formats
+    Importer, as Fiji's File > Open reads 8-bit MRC as unsigned and wraps the darker values.
+  * *🐛 Fixed*: on Windows the header of a stitched Amira volume was written with Windows line ends
+    (`\r\n`); it is now `\n` on every system, as on macOS and Linux.
+  * *✨ New* (Python): `io.amira.AmiraVolumeWriter` and `io.mrc.MrcVolumeWriter` stream a volume into
+    its file a slice or a chunk at a time (`write`, `end_slab` at each section's end, `close`), and
+    `io._raw.BackgroundWriter` runs either on a worker thread. `write_amira_volume_streamed` and
+    `write_mrc_volume_streamed` keep their arguments and now stop with a `ValueError` when the slab
+    files hold more or fewer bytes than the shape.
+  * *🔧 Changed*: **the stitched Amira graph is binary** (little-endian, in Amira's own layout),
+    about 4.4 times smaller than the text graph of before, with the same points and fields. Tools
+    that read the graph as text cannot read it any more; Amira and pandorica read both.
+  * *🔧 Changed*: **one format and one data type per stack.** Amira volumes mixed with MRC or TIFF
+    volumes, or sections of different data types (Amira-only stacks too), stop the run before
+    matching; an Amira stack of float sections used to be written as 8-bit garbage. Two volumes
+    with one name stem, or an IMOD model and another graph for one volume, stop with the file
+    names. An IMOD model next to an Amira volume is refused (3dmod cannot open Amira files), or left
+    out with a note when that volume has its own Amira graph.
+  * *🔧 Changed*: a graph more than one voxel outside its MRC or TIFF volume in X or Y, or more than
+    a quarter of the thickness beyond a Z face, stops the run; points beyond a Z face by less are
+    kept with a note (the curated graphs run 2–11 slices past their trimmed volumes). An Amira graph
+    that fits its MRC only when moved by the MRC's header origin stops the run, with the origin
+    named.
+  * *⚠️ Known issues*: not checked: Amira's row order for TIFF (an Amira graph on a TIFF stack gets
+    a note), contrast polarity, and the image steps on signed or float data with negative values.
+    IMOD models are not converted between images; that is `imodtrans -i`'s job.
+  * *⚠️ Known issues*: the same stack in another format can give a slightly different stitched
+    volume. IMOD stores points as 32-bit floats (0.002 Å here), and that alone flips one smoothing
+    choice of the image-fill warp at one curated gap; the Amira files with their points rounded the
+    same way flip it too. Joins and poses do not change.
+* **⌨️ CLI:**
+  * *🐛 Fixed*: an error message with square brackets (a folder named `[sec]`, say) lost them in
+    the error box, and a `[/…]` in it raised a second error that hid the first; messages are now
+    printed as they are.
+  * *🔧 Changed*: `--workers` (default: the number of processors less two) also sets how many cuts
+    are aligned and filled at once, one process each. With more than one worker the terminal reports
+    each cut as it finishes, so in any order; `stitch_log.txt` does not change.
+  * *✨ New*: `--pixel-size` (Å) for files without a calibration (TIFF, uncalibrated MRC, IMOD
+    models in pixels without a volume); a file whose own value differs by more than 1% stops the
+    run. `--imod-objects 1,3` reads only those objects of each IMOD model.
+  * *✨ New*: `--force-pixel-size` (Å) for files whose own value is wrong: it replaces every file's
+    value (MRC and TIFF headers, the Amira BoundingBox with its origin kept, and the IMOD model
+    conversion), with a note per file whose own value differs by more than 1%. Amira graphs are in
+    Å and are never rescaled. It cannot be given together with `--pixel-size`.
+  * *🔧 Changed*: `stitch_record.json` keeps the loading options (`load_options`: `--pixel-size`,
+    `--force-pixel-size`, `--imod-objects`), and `pandorica score --data` reloads the stack with
+    them and names them.
+  * *🔧 Changed*: the log lists each section's formats and pixel size with its source, the notes
+    from loading, and a `formats:` line with the formats and data type read and written.
+* **🧵 Stitcher:**
+  * *🔧 Changed*: **the cuts run side by side.** The microtubule warp with its rescue and scale
+    check, the graph-only registration and the image fill each run one cut per process, with one
+    thread per process. One worker runs everything in the main process as before. On macOS the
+    results are the same, to the last bit, for every number of workers and as when the cuts ran
+    one after another. A Python script must call `run_stitch` under `if __name__ == "__main__":`, because
+    each worker process starts by running the script's top level; without it the run stops with an
+    error that says so. A stitch run inside a daemon process (a `multiprocessing.Pool` worker)
+    runs its cuts in that process, and on Windows at most 61 workers start.
+  * *🔧 Changed*: **the export writes the volume once.** Each warped slice (CPU) or chunk (GPU) is
+    written straight into the output file on a background thread, with at most 512 MiB waiting, in
+    place of a temporary file per section copied into the output afterwards. Each interface's warp
+    field is evaluated once, not twice, and 8- and 16-bit volumes are converted to and from float
+    on the graphics device. The output is the same, byte for byte, on macOS (EXP-016).
+  * *🔧 Changed*: the volume is written as `stitched_volume.am.partial` (or `.mrc.partial`) and
+    renamed when it is complete. An export that fails (a full disk, Ctrl-C) removes the partial file
+    and leaves an earlier `stitched_volume` in place; it used to leave the temporary files of the
+    sections written so far. If the rename itself fails, the error names the partial file, which
+    holds the complete volume.
+  * *🔧 Changed*: **faster matching, same numbers.** Duplicate ends, the search matcher's cost
+    matrix, its crossing repair and its smoothness filter work on arrays with a k-d tree; the join
+    decision fits its model on the candidate pairs (a few per end) in place of every pair of ends,
+    one Monopoles cut 13.8 → 2.1 s. Every sum is taken in the same order as before.
+  * *🔧 Changed*: **the rotation rescue and the stretch check warp as the run does.** Both judge a
+    pose by warping with it and counting the pairs; they used the library's default warp settings
+    (`warp_omega_max` 1.0, `warp_tangent_weight` 0, `cut_vertical_jog_rho` 2.0) while the run used
+    its own (the command line's `--warp-omega` 0.3 and `--warp-tangent-weight` 0.4). The stretch
+    check even compared a full-pose score made with the run's settings with a rotation-only score
+    made with the defaults. Now every microtubule warp of a run uses the run's settings. (Python)
+    `rescue_coarse_poses` and `gate_coarse_scale` take the warp settings of
+    `register_warps_to_coarse`.
+  * *⚠️ Known issues*: with OpenBLAS, numpy's library on Linux and Windows, the last bits are not
+    guaranteed. 1.12.0 writes out a few products that 1.11.0 took from the library, which fuses
+    multiply and add on newer processors, so a moved end can differ from 1.11.0's by one unit in
+    the last place (1.11.0 itself differed between processors). A cut aligned in the main process,
+    with every core for linear algebra, can round differently from one aligned in a worker, with
+    one: set `OPENBLAS_NUM_THREADS=1` for results that do not depend on `--workers`. Measured in
+    Linux containers: the decisions were the same.
+  * *🔧 Changed* (Python): `face_endpoints` returns a `FaceEnds` (arrays `ids`, `end`, `pos`, `dir`,
+    `zgap`: read-only copies of the arrays given; `xy`, `moved(pose)`, `take`) in place of a list of
+    dicts. Poses are frozen `Pose` objects (`angle`, `tx`, `ty`, `scale`, `l00`–`l11`; `apply`,
+    `compose`, `inverse`, `to_pixel`, `to_dict`, `from_dict`) in place of dicts; `make_pose`,
+    `compose_poses` and the other pose functions stay and return a `Pose`, and the record stores the
+    same dicts as before. Settings travel as `MatchSettings` and `WarpSettings`, bundled per cut in
+    `CutSettings`; `match_sections` and `decide_joins` return a `MatchResult` (a named tuple, so
+    unpacking still works); the image-fill outcomes are the string enum `FillOutcome`.
+  * *🔧 Changed* (Python): `stitch_sections` takes `workers` and `pool`; `register_section_stack` and
+    `register_warps_to_coarse` take `pool`; their `progress` callbacks fire as a cut finishes, in
+    any order with several workers. `stitch_sections`, `register_section_stack`,
+    `register_warps_to_coarse`, `warp_cuts`, `rescue_coarse_poses` and `gate_coarse_scale` take
+    `section_names` (one per section, or a `ValueError`): an error raised in a cut then names it as
+    the log does (`sec01->sec02`), and the command line shows that name in its error box.
+    `image_residual_warps(workers=)` counts processes; an interface filled in the main process uses
+    as many threads. `score.pose_errors` takes `Pose` objects.
+  * *🗑️ Removed* (Python): `geometry.endpoints_xy` and `geometry.transform_endpoints`; use
+    `FaceEnds.xy` and `FaceEnds.moved`.
+  * *🔧 Changed*: **one warp at a time.** The warp search and the join decision refit their warp
+    from the ends as the pose left them, onto the partners of the moment, so a new warp replaces the
+    one before it. Up to 1.10.0 each pass moved the already moved ends again: the paired ends crept
+    together with every pass, and the decision read a tighter offset spread than the data have
+    (with 25 such rounds the curated joins fell from 1,207 to 1,198).
+  * *🔧 Changed*: the join decision repeats **until the joins repeat.** It stops when a decision
+    returns joins that an earlier one returned, on fewer than four joins, on a refused warp, or
+    after 25 decisions (`_JOIN_MAX_ROUNDS`, in place of the fixed two of `_JOIN_ROUNDS`). It took 2
+    to 5 decisions per gap on the four test stacks, and ended on repeating joins on 42 of the 44
+    gaps. The private `_decide_in_frame` takes the unwarped ends as a new argument.
+  * *🔧 Changed*: the **graph-only path** finds its joins as the image path does, with the warp
+    search and the decision from the posed ends; it used to pair once, fit one warp and decide
+    twice. The warp it stores for the export and the QC is now refitted on the decided joins. After
+    that warp, joined tips lie a median 0.01–0.30 ρ apart per gap on three stacks (the warp stored
+    before: 0.01–0.87 ρ), and it passes the warp guard on 19 of the 22 gaps of the four stacks
+    (before: 10). The section poses of this path do not change.
+  * *✨ New*: the number of decisions per gap and what ended them (`repeat`, `few joins`,
+    `warp refused` or `limit`), as `confidence["join_rounds"]` and `confidence["join_stop"]`, as
+    two columns of `interface_rows`, and as `rounds=` in the joints line of the log.
+  * *🔧 Changed*: joins with images on the stacks without ground truth, so the changes are not
+    scored. FemalePN: the same 162. MaleMeiosis: 1,048 → 1,053 (7 new, 2 gone). Monopoles: 10,538 →
+    10,552 (28 new, 14 gone). Every interface is still accepted and chained. The section poses are
+    the same, with one exception: on Monopoles sec01→sec02, the interface whose rotation the rescue
+    takes from the microtubules, the rescue recovers a different stretch (1.016 × 0.937 → 1.029 ×
+    0.925), and the pose error against the hand-recorded pose falls from 829 to 539 Å. These figures
+    are from EXP-010, when the change was made; the later changes of this version move the stretch a
+    little further (EXP-015).
+  * *🔧 Changed*: the one-warp loop makes the microtubule stage take longer (measured before the
+    speed-up of this version). Without images about twice as long, as it now runs the search loop
+    and more decisions (curated 15 → 30 s, MaleMeiosis 9 → 19 s, Monopoles 4.9 → 9.3 minutes). With images about 23% longer (curated 14 → 17 s, MaleMeiosis
+    10 → 12 s), which is a small part of a run with images. Peak memory was not measured.
+  * *⚠️ Known issues*: no ground truth confirms the change. On the curated stack it finds no more
+    curated joins. "Also made by the run with images" is agreement between two alignments, not a
+    score, and the joins that the run with images does not make rise on FemalePN (6 → 15) and
+    MaleMeiosis (9 → 11) while they fall on Monopoles (97 → 68).
+  * *⚠️ Known issues*: Monopoles sec10→sec11 without images has fewer joins than in 1.10.0 (994 →
+    975; with images 1,063). No safe warp exists on the joins of its second decision, so the loop
+    ends there; the log shows `rounds=2 (warp refused)`.
+  * *🐛 Fixed*: the search matcher's crossing repair (`uncross_pairs`) could give one moving tip
+    to two search pairs after swapping two crossed pairs, and leave another unpaired. It did so
+    for 5 of 3,829 search pairs on the curated stack with images and 11 of 8,104 without, and up to
+    56 on Monopoles; now none. The curated joins and score do not change. On the stacks without
+    ground truth 1 to 5 joins change per run, not scored (EXP-012).
+  * *🔧 Changed*: **the image-fill settings follow the pixel size.** The face resolution step is
+    the whole number that brings the face pixels closest to 92.8 Å, and the window, search radius,
+    microtubule mask and projection depth are scaled to cover the same physical size on every stack;
+    the 16 x 16 cells stay. The 23.2 Å stacks keep the values of before (step 4, 10 slices, window
+    and search 64, mask 24), so their output does not change; the 25.72 Å stacks get 4, 9 slices,
+    58, 58 and 22. The log prints the settings.
+  * *🐛 Fixed*: the image-fill log counted an interface with too few matches as filled. It now
+    counts the interfaces filled and names the others: too few matches, refused by the guard, with
+    disagreeing matches, no faces, or too small for the window.
+  * *🔧 Changed*: faces smaller than one window and its search on both sides (a small field of view
+    at fine pixels, for example 2048 pixels of 8 Å) get no image fill, with a note in the log; they
+    used to get a wrong warp or stop the run. The block matcher places its cells only where a window
+    and its search fit, for the coarse pose too. An uncalibrated volume (pixel size under 2.5 Å) gets
+    the image-fill settings of before, with a note.
+  * *🐛 Fixed*: **the image fill applied a fit pulled by a few false matches.** The guard only
+    checks that a warp does not fold or twist; at FemalePN cut 4-5 it accepted a smoothed fit
+    through 5 false matches of 440–640 nm (of 91), which moved the inside of the nucleus by up to
+    300 nm and the nuclear envelope out of line. A fit the guard accepts is now not applied when
+    one of its image matches is a peak on the edge of the search region, or disagrees with its 8
+    nearest matches after the whole-face shift, rotation, scale and shear are taken out (the
+    normalised median test of particle image velocimetry, threshold 3, noise allowance 2 face
+    pixels at 92.8 Å, scaled with the face pixel). The log names it: "with disagreeing matches".
+    Matches whose windows nearly coincide count as one.
+  * *🔧 Changed* (Python): `image_residual_warps` returns a `FillResult` (`warps`, `settings`,
+    `outcomes`, `note`) in place of a list of warps, and takes `disagreement_threshold` (3.0;
+    `None` turns the check off). New: `match.disagreeing_matches`, the outcome `DISAGREE` and
+    `FillSettings.match_tolerance`, which the log's settings line shows.
+  * *⚠️ Known issues*: on the 25.72 Å stacks the guard accepts other cuts than before (FemalePN cut
+    2-3 in place of 1-2 and 2-3; Monopoles 1 cut of 10 in place of 3), and which cuts it accepts
+    changes with settings 10% apart. The check for disagreeing matches is weaker with few matches:
+    with 6 to 9 it can miss a false match now and then, and with 4 or 5, where the whole-face fit
+    is not taken out, it can refuse a good fill on a strongly curved field.
+* **📦 General:**
+  * *🔧 Changed*: ruff checks the code in CI next to flake8 and black (newer syntax, explicit
+    `zip(strict=...)`, needless copies); type hints use `list[int]` and `int | None`. The tests run
+    on Python 3.11 too, where `int | None` on a `stitch` option is now read as an optional `int`.
+* **📝 Docs:** EXP-010, which also holds what was measured and left out: more decision rounds with
+  stacked warps (worse with every round), a search cost on distance alone (one curated join lost on
+  each path, none gained), and a limit on the growth of the offset spread (good on the curated
+  stack, harmful without images on two others). New page `docs/stitch-workflow.html`: the workflow
+  step by step, with the settings of every step. EXP-011 (the formats on the curated stack). The
+  READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the formats. New
+  `docs/SDLC.md`: how pandorica is designed, built, checked and released, with diagrams. EXP-012
+  (the later additions on the four stacks). EXP-013 (false matches in the image fill). EXP-014 (the
+  speed-up on the four stacks at full resolution, with the output compared byte for byte). The
+  READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the cuts run side by
+  side and the `workers` setting. EXP-015 (the rescue and stretch check with the run's warp).
+  EXP-016 (the export written once). 426 new tests (336 → 762), 192 for the formats and 37 for the
+  export writing, with fixtures
+  made by IMOD's own programs (`tests/data/imod/make_fixtures.sh`), and tests that check the
+  speed-up against the code it replaced: bit for bit on macOS, the decisions exactly and the
+  numbers to a tolerance with OpenBLAS (`tests/rounding.py`).
+
+</details>
+
+<details>
     <summary><b>1.10.0 (2026-12-09)</b></summary>
 
 📊 Curated stack, image path: 1,207 of the 1,226 curated joins found (1.9.0: 1,197; 10 gained, none

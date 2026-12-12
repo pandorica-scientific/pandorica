@@ -92,7 +92,7 @@ _CPD_BASIN_MARGIN_MIN = 1.5
 
 def _cpd_estimate(ref_eps, mov_eps, rxy, w, n_seeds, quantile) -> RotationEstimate:
     """RotationEstimate from the multi-seed CPD search, with flip diagnostics."""
-    mxy = geo.endpoints_xy(mov_eps)
+    mxy = mov_eps.xy
     est = cpd_rotation_search(rxy, mxy, w=w, n_seeds=n_seeds, inlier_quantile=quantile)
     aniso, ang_u = _regime(rxy)
     # flip_ratio: consensus at the chosen angle vs its 180° branch (the bundle
@@ -132,7 +132,7 @@ def global_rotation_search(
     """
     Coarse rotation (mov→ref) by global tight-gate inlier-count maximisation over θ.
 
-    :param ref_eps / mov_eps: boundary-endpoint lists ``{id, pos, dir}``.
+    :param ref_eps / mov_eps: the boundary ends of the two faces (:class:`.FaceEnds`).
     :param rho: endpoint scale (median NN spacing).
     :param step: coarse sweep step (deg); a ±2·step residual fine-refine follows.
     :param coarse_gate_rho: TIGHT matcher gate (in ρ) for the inlier-count sweep —
@@ -150,10 +150,10 @@ def global_rotation_search(
     if n_ref < 3 or n_mov < 3:
         return RotationEstimate(0.0, 0.0, 0.0, 0.0, 0.0)
 
-    rxy = geo.endpoints_xy(ref_eps)
+    rxy = ref_eps.xy
     if use_cpd:
         return _cpd_estimate(ref_eps, mov_eps, rxy, cpd_w, cpd_seeds, cpd_quantile)
-    rc, mc = rxy.mean(0), geo.endpoints_xy(mov_eps).mean(0)
+    rc, mc = rxy.mean(0), mov_eps.xy.mean(0)
     angles = np.arange(0.0, 360.0, step)
     denom = max(1, min(n_ref, n_mov))
 
@@ -164,9 +164,8 @@ def global_rotation_search(
     # accumulates many inliers. Count (not fraction) avoids the decoy-inflated
     # denominator.
     def inlier_count(th, gate):
-        movc = geo.transform_endpoints(mov_eps, geo.centroid_pose(th, *(rc - mc), mc))
-        _, rx, _, _, _ = match_sections(ref_eps, movc, rho, max_dist_rho=gate)
-        return len(rx)
+        movc = mov_eps.moved(geo.centroid_pose(th, *(rc - mc), mc))
+        return len(match_sections(ref_eps, movc, rho, max_dist_rho=gate).ref_xy)
 
     counts = np.array([float(inlier_count(th, coarse_gate_rho)) for th in angles])
     i = int(counts.argmax())
@@ -183,8 +182,9 @@ def global_rotation_search(
         fine_gate = min(coarse_gate_rho, 3.0)  # tight gate → precise angle
 
         def fine_residual(th):
-            movc = geo.transform_endpoints(mov_eps, geo.centroid_pose(th, *(rc - mc), mc))
-            _, rx, mxc, _, _ = match_sections(ref_eps, movc, rho, max_dist_rho=fine_gate)
+            movc = mov_eps.moved(geo.centroid_pose(th, *(rc - mc), mc))
+            found = match_sections(ref_eps, movc, rho, max_dist_rho=fine_gate)
+            rx, mxc = found.ref_xy, found.mov_xy
             if len(rx) < 3:
                 return np.inf
             return float(np.sqrt(((rx - mxc) ** 2).sum(1).mean()))

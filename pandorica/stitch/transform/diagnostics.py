@@ -24,7 +24,6 @@ length unit), so **det J and curl are already scale-invariant**.
 """
 
 from dataclasses import dataclass
-from typing import Tuple
 
 import numpy as np
 
@@ -53,7 +52,7 @@ def padded_grid(lo, hi, n: int, pad: float):
 # --------------------------------------------------------------------------- #
 # Core differential quantities
 # --------------------------------------------------------------------------- #
-def _partials(U: np.ndarray, dx: float, dy: float) -> Tuple[np.ndarray, ...]:
+def _partials(U: np.ndarray, dx: float, dy: float) -> tuple[np.ndarray, ...]:
     """Return (dux_dx, dux_dy, duy_dx, duy_dy) via central differences."""
     U = np.asarray(U, dtype=float)
     if U.ndim != 3 or U.shape[2] != 2:

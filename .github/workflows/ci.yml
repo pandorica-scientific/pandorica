@@ -32,6 +32,7 @@ jobs:
         run: |
           uv run flake8 pandorica tests scripts
           uv run black --check pandorica tests scripts
+          uv run ruff check pandorica tests scripts
       # tests marked `data` need the private FemalePN stack (PANDORICA_TEST_DATA) and skip here
       - run: uv run pytest -q
       - run: python scripts/sync_version.py --check

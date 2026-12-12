@@ -82,7 +82,7 @@ def test_ransac_affine_rejects_outliers():
     out = rng.random(60) < 0.3  # 30% gross outliers
     dst[out] += rng.uniform(-80, 80, (out.sum(), 2))
     conf = np.ones(60)
-    A_hat, t_hat, inl, _ = ip._ransac_affine(src, dst, conf, tol=2.0)
+    A_hat, _t_hat, inl, _ = ip._ransac_affine(src, dst, conf, tol=2.0)
     assert np.allclose(A_hat, A, atol=0.02)
     assert inl.sum() >= (~out).sum() - 2  # recovers ~all true inliers
     assert not inl[out].any()  # and excludes every planted outlier
@@ -114,7 +114,7 @@ def test_ransac_affine_is_seed_stable_at_a_low_inlier_share():
 # --------------------------------------------------------------------------- #
 # _affine_refine on a textured face (ang=0 isolates the fit from angle search)
 # --------------------------------------------------------------------------- #
-_MK = dict(metric="ncc", grid=12, search=40, workers=2)
+_MK = {"metric": "ncc", "grid": 12, "search": 40, "workers": 2}
 
 
 def test_affine_refine_no_spurious_aniso_on_pure_rotation():

@@ -22,7 +22,9 @@ Mac (MPS), or a CUDA box.
 
 ```python
 from pandorica.stitch.cli import run_stitch
-run_stitch("path/to/sections")          # writes <dir>/stitched_output/
+
+if __name__ == "__main__":  # in a script: each worker process re-runs its top level
+    run_stitch("path/to/sections")  # writes <input_dir>/stitched_output/
 ```
 
 ---
@@ -42,6 +44,64 @@ run_stitch("path/to/sections")          # writes <dir>/stitched_output/
 * Convention (**Z-up**): a section's *top face* = high-Z, *bottom face* = low-Z;
   the physically-adjacent pair across the gap between section *n* and *n+1* is
   `top(n) ↔ bottom(n+1)`.
+
+## Input and output formats
+
+A folder holds one volume per section and, optionally, one graph whose file-name stem contains
+the volume's (`sec01.mrc` + `sec01.mod`; `sec01.am` + `sec01_spatialGraph.am`). Extensions are
+matched in any letter case; files starting with `.` are skipped. The readers live in
+`pandorica.io` and all return the same lazy `[Z, Y, X]` volume, read slab by slab.
+
+| Input | Read | Pixel size | Frame |
+|---|---|---|---|
+| Amira volume `.am` | byte, sbyte, short, ushort, float; binary (either byte order) or ASCII, ASCII slab by slab after one scan of the file (`io/amira.py`) | header (BoundingBox) | Å from the BoundingBox corner (unchanged) |
+| MRC `.mrc` `.rec` | modes 0, 1, 2, 6, 12; byte order from the machine stamp; signed bytes; extended header; FEI row order (`io/mrc.py`) | cell / grid; a value below 2.5 Å counts as none | index: voxel *i* at *i* × pixel size, from 0 |
+| TIFF stack `.tif` `.tiff` | one page per slice; u1, i1, u2, i2, f4; rows in IMOD's order (`io/tiff.py`) | none: `--pixel-size` | index |
+| Amira spatial graph `.am` | `read_segmented_points`: ASCII or binary, AmiraMesh or Avizo, either byte order | Å | Amira: the volume's frame; MRC/TIFF: the index frame |
+| IMOD model `.mod` | open objects, one microtubule per contour (`io/imod.py`); `--imod-objects` picks objects | the paired volume's; alone: the model's, or `--pixel-size` | index = model coordinate − 0.5 in x and y |
+
+Rules (each refusal names the file and, where one exists, the fix):
+
+* **One volume format and one data type per stack.** Amira with MRC or TIFF, or sections of
+  different types, stop before matching (`stack_volume_type`).
+* **Pixel size.** A file's own calibration wins; `--pixel-size` fills in where there is none, and
+  a calibration that differs from it by more than 1% stops the run. Amira files ignore the option.
+  `--force-pixel-size` replaces every file's own value instead (MRC and TIFF headers, the Amira
+  BoundingBox with its origin kept, the IMOD conversion), with a note per file whose value differs
+  by more than 1%; Amira graphs are in Å and are never rescaled. The two options exclude each
+  other. Both are kept in `stitch_record.json` (`load_options`) for `pandorica score --data`.
+  32-bit header values are read as the shortest decimal that stores to them (23.2, not
+  23.2000008).
+* **A model must be drawn on its paired volume.** An IMOD model is refused when its Z convention is
+  the old one (flag bit 10), when it was saved flipped, when its `MINX` record shows another pixel
+  size (>1%), rotation (>0.01°) or subvolume offset (>0.01 voxel), and next to an Amira volume. The
+  message names `imodtrans -i <volume> <model> converted.mod`; models are not converted here.
+* **Points against the volume.** With an MRC or TIFF volume, a graph point more than one voxel
+  outside in X or Y, or more than a quarter of the thickness beyond a Z face, stops the run;
+  points beyond a Z face by less are kept with a note (`io/volume.points_outside`). An Amira graph
+  that fits its MRC only when moved by the header origin stops the run, naming the origin.
+* **Pairing.** Two volumes with one name stem, or an IMOD model and another graph for one
+  volume, stop the run; an IMOD model beside an Amira volume that has an Amira graph is left out
+  with a note.
+
+| Output | When | Written as |
+|---|---|---|
+| `stitched_volume.am` | Amira volumes | the input's lattice type, little-endian; 8-bit output byte-for-byte as before |
+| `stitched_volume.mrc` | MRC or TIFF volumes | MRC2014, little-endian, the input's mode; 8-bit stored signed with IMOD's flag |
+| `stitched_spatialGraph.am` | any Amira graph | binary, little-endian, in Amira's layout; the same points and fields as the text graph of before |
+| `stitched_model.mod` | every graph is an IMOD model | one open object, contours in index + 0.5, `MINX` and pixel size of the stitched volume |
+
+An 8-bit `stitched_volume.mrc` follows the MRC standard and IMOD (since 4.9): signed bytes, the
+value minus 128, with IMOD's signed-byte flag and `NVERSION` 20140. IMOD, `mrcfile` (napari),
+TARDIS and Fiji's Bio-Formats Importer read it correctly. Fiji's File > Open does not: its MRC
+reader takes every 8-bit file as unsigned, so the darker values wrap to the top of the range.
+Open 8-bit MRC in Fiji with Plugins > Bio-Formats > Bio-Formats Importer. 16-bit and float MRC
+open correctly either way.
+
+Limits: Amira's row order for TIFF is not checked (an Amira graph on a TIFF stack gets a note);
+contrast polarity is not checked; the image steps were not measured on signed or float data with
+negative values. Measured on the curated stack in EXP-011; the binary graph, the ASCII slabs and
+`--force-pixel-size` in EXP-012.
 
 ## Method
 
@@ -151,9 +211,14 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
 8. **Volume export.** Solved poses and the guarded warps are applied slice-wise
    into a shared canvas — each interface warp is split half-and-half between the two
    sections it joins and blended linearly through Z — with optional image-fill of
-   MT-free regions (`stitch.py`, `transform/applier.py`, `image_warp.py`); GPU is
-   auto-selected and memory-bounded (`accel.py`). Outputs: a stitched `.am`
-   volume, a merged `*_spatialGraph.am`, and a detailed log.
+   MT-free regions, its window, search and mask scaled to the pixel size so they cover the same
+   physical size on every stack, and not applied when one of its matches disagrees with its
+   neighbours (`match.disagreeing_matches`) (`stitch.py`, `transform/applier.py`,
+   `image_warp.py`); GPU is
+   auto-selected and memory-bounded (`accel.py`). Outputs, in the input's format and data
+   type (see *Input and output formats*): the stitched volume (`stitched_volume.am` or
+   `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or
+   `stitched_model.mod`), `stitch_record.json` and a detailed log.
 
    Two export kwargs (both surfaced as `run_stitch` and CLI flags) tune cost vs
    fidelity:
@@ -167,6 +232,18 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    kwargs for reproduction)` block of `stitch_log.txt` records the values
    actually used, so a re-run with the same flags is exact.
 
+**Cuts side by side.** A cut needs only the ends of its two faces, its relative pose and the
+settings. The microtubule search and join decision with the rescue and the scale gate, the
+graph-only registration and the image fill therefore run one cut per process
+(`pipeline/parallel.py`), `workers` processes in all (`--workers`; the CPU count minus 2 by
+default), each with one thread for linear algebra and OpenCV. One worker runs everything in the
+main process. The image coarse pose matches its cells in `workers` threads. On macOS the results
+do not depend on the number of workers, to the last bit (EXP-014). With OpenBLAS (Linux,
+Windows) the main process's linear algebra uses every core and a worker's one thread, which can
+change the last bits of a fit; `OPENBLAS_NUM_THREADS=1` makes them equal. A Python script must call
+`run_stitch` under `if __name__ == "__main__":`, because each worker process starts by running
+the script's top level; without it the run stops with an error that says so.
+
 ## Coarse→fine specifics (the image-coarse default)
 
 When volumes are present the global pose is the **image coarse** and the MTs add only
@@ -176,23 +253,42 @@ the residual. Each interface is handled in two stages (`pipeline/core.py`,
 ```mermaid
 flowchart TB
     E[Boundary ends of both faces<br/>tip within 100 nm, path-chord direction] --> P[Apply the image-coarse pose<br/>to the moving ends]
-    P --> S1[Stage 1 · search<br/>match_sections → guarded TPS → re-match<br/>up to 6 passes, keep the best frame]
+    P --> S1[Stage 1 · search<br/>match_sections → refit the guarded TPS → re-match<br/>up to 6 passes, keep the best frame]
     S1 -->|search match fractions| R[Rescue / scale gate<br/>of the coarse pose]
-    S1 -->|best frame| S2[Stage 2 · decide<br/>decide_joins → warp on the joins → decide_joins]
+    S1 -->|best frame| S2[Stage 2 · decide<br/>decide_joins → refit the warp on the joins → decide_joins<br/>until the joins repeat, 25 decisions at most]
     S2 --> W[Refit one warp<br/>in the coarse frame]
     W --> Q[QC certificate<br/>diffeomorphism gate + decided-join confidence]
     Q --> C[Near-vertical jog cut]
     C --> X[Export: joins chain the networks]
 ```
 
-Stage 1 is unchanged from earlier releases: it wants many pins for the warp. Stage 2
-decides the joins in the frame stage 1 found, re-warps once on them and decides
-again; the final warp, the QC and the exported joins all use stage 2. The alignment
+Stage 1 wants many pins for the warp. Stage 2 decides the joins in the frame stage 1
+found, refits the warp on them and decides again, until a decision returns joins that an
+earlier one returned: nothing changes any more, or the joins go round in a loop. It also
+stops on fewer than four joins, which cannot pin a warp, and when no safe warp exists on
+the joins. It makes 25 decisions at most (`_JOIN_MAX_ROUNDS`; 2 to 5 per interface on the
+four test stacks). The number per interface is in the joints line of the log (`rounds=`)
+and in `interface_rows` (`join_rounds`), with what ended the loop (`join_stop`: `repeat`,
+`few joins`, `warp refused` or `limit`). The log names the reason when it is not `repeat`,
+for example `rounds=2 (warp refused)`: on such an interface the joins were decided in a
+frame that could not follow them any further.
+
+**One warp at a time.** Every refit, in both stages, is fitted from the moving ends as
+the pose left them, onto the partners of the moment (`_refit_frame`). A new warp
+therefore replaces the one before it and is never applied on top of it: an end that is
+newly paired, or no longer paired, changes the whole field. Up to 1.10.0 each pass put
+its warp on top of the last one, which pulled the paired ends together a little more with
+every pass; the join decision then read a tighter offset spread than the data have.
+
+The final warp, the QC and the exported joins all use stage 2. The alignment
 checks read stage 1, on which they were tuned: the rotation rescue its *first* pass,
 before any warp could mask a wrong rotation, and the scale gate and the rescue's stretch
 recovery its best pass. The
 graph-only path (no volumes) solves the poses from search matches as before, then
-runs the same stage-2 decision in each interface's final frame.
+runs both stages from each interface's posed ends (up to 1.10.0 it ran stage 2 only, on
+one warp from one search pass). The warp it keeps for the export and the QC is refitted
+on the decided joins, as on the image-coarse path (up to 1.10.0 it was the warp of that
+one search pass).
 
 A few further behaviours are specific to the image-coarse path:
 
@@ -223,16 +319,22 @@ A few further behaviours are specific to the image-coarse path:
   that has no reliable in-plane direction to judge it by).
 
 **Measured accuracy.** On a curated five-section stack (an Amira Serial Section
-Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path in 1.10.0 reaches
-recall 0.985, precision 0.899 and F1 0.940: 1,207 curated joins found, 10 more than in 1.9.0
-and none lost (1.7.0 to 1.9.0: 0.976 / 0.900 / 0.937; 1.6.1: 0.970 / 0.894 / 0.930; 1.6.0:
+Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path in 1.12.0 reaches
+recall 0.985, precision 0.900 and F1 0.940: 1,207 curated joins found, the same number as in
+1.10.0 (one lost, one gained) and 10 more than in 1.9.0 (1.10.0: 0.985 / 0.899 / 0.940;
+1.7.0 to 1.9.0: 0.976 / 0.900 / 0.937; 1.6.1: 0.970 / 0.894 / 0.930; 1.6.0:
 0.958 / 0.900 / 0.928, which cut 26 decided joins at export; 1.5.0: 0.749 / 0.829 /
-0.787); wrong-partner joins fall from 82 (1.5.0) to 1, and 130 of the 136 joins outside
+0.787); wrong-partner joins fall from 82 (1.5.0) to none, and 129 of the 134 joins outside
 the curation go to pieces the curator deleted. The graph-only path reaches F1 0.941
 (recall 0.985, precision 0.901, no wrong-partner join; 1.9.0: 0.935; 1.5.0 matcher: 0.574).
 Both numbers were measured with `pandorica score`.
-Learned along/across slack ratios on that stack: 1.3–2.3; fitted depth slopes: 0.96 on the
-first gap, 0.15–0.23 on the other three (EXP-009).
+Learned along/across slack ratios on that stack: 1.3–2.3; fitted depth slopes: 1.00 on the
+first gap, 0.14–0.24 on the other three (EXP-009, EXP-010).
+
+On three stacks without a ground truth the changes of 1.12.0 (one warp at a time, and both
+stages on the graph-only path) matter most when there are no images: MaleMeiosis 984 → 1,053 joins, FemalePN 73 → 129, Monopoles 10,026 → 10,323. Of
+these, 99%, 88% and 99% are joins that the run with images also makes. That is agreement between
+two alignments, not a score (EXP-010).
 
 **Scoring a run.** Every export writes `stitch_record.json` (section names, poses, each
 exported join as Amira edge ends, and per interface the values the join decision fitted,
@@ -243,7 +345,7 @@ curation, no evidence), and with `--data` the pose error against `coarse_gt.json
 read about the rotation centre it was recorded with, stored as `cx`, `cy`).
 
 `join_fit.depth_slope` is the correction applied in the last decision round, after the warp
-between the two rounds took up its share. It is not a property of the specimen and should not be
+refitted between the rounds took up its share. It is not a property of the specimen and should not be
 compared between stacks. The fit cannot go below 0, so noise shows only as positive values: a
 slope of 0.1–0.3 on a gap with few joins is not evidence of an effect.
 
@@ -262,10 +364,19 @@ geometry         endpoint, face-slab and pose helpers (ρ, centroid pose, pose -
 match            image block-matching metrics (multiprocessing-safe)
 accel            GPU/CPU device selection, memory-capped warp
 coarse/          rotation search (CPD, sweep, hybrid)
-matching/        boundary ends (mt_endpoints), search matcher + join decision (matcher),
+matching/        boundary ends (mt_endpoints, FaceEnds), search matcher + join decision (matcher),
                  point-pair rigid / affine fits (mt_transform)
-transform/       pose algebra + global solve, guarded TPS warp, slice applier, diagnostics
-pipeline/        registration core, serial-section orchestrator, QC
+transform/       pose algebra (Pose) + global solve, guarded TPS warp, slice applier, diagnostics
+pipeline/        registration core, serial-section orchestrator, QC, process pool over the cuts
+                 (parallel)
+
+pandorica.io (file formats, shared with other tools):
+amira            Amira volumes (every image type), spatial graphs, SerialSectionStack
+mrc              MRC reader and writer (no library)
+tiff             TIFF stack reader (OpenCV)
+imod             IMOD binary model reader and writer, model-on-volume checks
+volume           extension -> reader dispatch; graph points against a volume
+_raw             shared lazy slab reader (RawVolume), placeholder pixel size, 32-bit header values
 ```
 
 ## Related work
@@ -379,8 +490,8 @@ deformation modes, and biological priors all differ.
   partly-empty output canvas. The warp-time half was tried and dropped (EXP-007): warping each
   section only over the canvas window it can reach gave a byte-identical volume but saved no
   time (export −4% to +1% on the GPU, −3% on the CPU; the time goes to reading, field
-  evaluation and writing) and raised peak memory. The uncompressed `.am` that pandorica writes
-  stores every voxel; only a compressed encoding (e.g. AmiraMesh `HxZip`) or another output
+  evaluation and writing) and raised peak memory. The uncompressed `.am` or `.mrc` that pandorica
+  writes stores every voxel; only a compressed encoding (e.g. AmiraMesh `HxZip`) or another output
   format could save disk, and whether Amira and other readers accept that is untested.
 - [ ] **Loop-closure / multi-gap MT constraints** — the global pose solve
   currently decouples per interface (no shared landmarks across gaps); coupling
@@ -393,12 +504,16 @@ deformation modes, and biological priors all differ.
   joint of a path is known, it explains about 1% of what happens at the next, so a path is
   decided joint by joint and a whole-stack decision can only repeat the per-gap ones. The earlier
   advice to pick this up with a path term is withdrawn.
-- [x] **Stream volume writing** — the warp output streams to raw temps via
-  `f.write` and the `.am` is assembled with `to_am_streamed` (`copyfileobj`), so
-  the full stitched volume is never held in RAM. Since 1.9.0 the CPU warp also writes
-  slice by slice.
+- [x] **Stream volume writing** — the warp hands each slice (CPU) or chunk (GPU) to a
+  writer that streams it into the output file (`io.amira.AmiraVolumeWriter`,
+  `io.mrc.MrcVolumeWriter`) on a background thread (`io._raw.BackgroundWriter`), so the
+  full stitched volume is never held in RAM and is written once. The file is written as
+  `<name>.partial` and renamed when complete. Since 1.12.0; before, each section went to a
+  temporary file and the files were copied into the output. Since 1.9.0 the CPU warp also
+  writes slice by slice.
 - [x] **Lazy input slabs** — since 1.9.0 each section volume is read slab by slab
-  (`io.amira.LazyAmiraVolume`, `Section.open_volume`): the coarse pose and the image-fill read
+  (`io.amira.LazyAmiraVolume`, and since 1.12.0 the MRC and TIFF readers and ASCII Amira volumes,
+  after one scan of the file; `Section.open_volume`): the coarse pose and the image-fill read
   only the face slices, and export reads one slice (CPU) or one chunk (GPU) at a time. Peak memory
   at full resolution: FemalePN 6.95 → 2.39 GB, MaleMeiosis 2.18 → 1.12 GB, with byte-identical
   output (EXP-007).

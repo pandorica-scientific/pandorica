@@ -11,6 +11,7 @@ volume + microtubule export (warp canvas sizing, Z-stacking, graph merge).
 """
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -40,8 +41,8 @@ from pandorica.stitch.transform.solver import (
 def test_pose_to_pixel_scales_translation_only():
     pose = make_pose(20.0, 100.0, -40.0, 1.0)
     p = geo.pose_to_pixel(pose, pixel_size=10.0)
-    assert p["Angle"] == pytest.approx(20.0) and p["Scale"] == pytest.approx(1.0)
-    assert p["Tx"] == 10.0 and p["Ty"] == -4.0
+    assert p.angle == pytest.approx(20.0) and p.scale == pytest.approx(1.0)
+    assert p.tx == 10.0 and p.ty == -4.0
 
 
 def test_centroid_pose_fixes_center():
@@ -68,9 +69,9 @@ def test_pose_to_pixel_preserves_anisotropic_linear_part():
     pose = geo.centroid_pose(12.0, 100.0, -40.0, np.array([0.0, 0.0]), sx=1.2, sy=0.85)
     p = geo.pose_to_pixel(pose, pixel_size=10.0)
     for key in ("L00", "L01", "L10", "L11"):
-        assert p[key] == pytest.approx(pose[key])
-    assert p["Tx"] == pytest.approx(pose["Tx"] / 10.0)
-    assert p["Ty"] == pytest.approx(pose["Ty"] / 10.0)
+        assert getattr(p, key.lower()) == pytest.approx(getattr(pose, key.lower()))
+    assert p.tx == pytest.approx(pose.tx / 10.0)
+    assert p.ty == pytest.approx(pose.ty / 10.0)
 
 
 def test_zmax_face_picks_correct_end():
@@ -137,14 +138,14 @@ def test_export_stitched_volume_and_graph(tmp_path, monkeypatch):
             _mem_section("s1", 1, vol.copy(), 2.0, c.copy()),
         ],
     )
-    poses = [dict(IDENTITY), make_pose(20.0, 30.0, -10.0, 1.0)]
+    poses = [IDENTITY, make_pose(20.0, 30.0, -10.0, 1.0)]
     out = str(tmp_path / "stitched_output")
     written = st.export_stitched(ds, poses, out, downscale=1, write_volume=True)
 
     assert os.path.isfile(written["volume"])
     assert os.path.isfile(written["graph"])
     # stitched volume Z must equal the sum of section thicknesses (4 + 4).
-    head = open(written["volume"], "rb").read(3000).decode("latin1")
+    head = Path(written["volume"]).read_bytes()[:3000].decode("latin1")
     lattice = next(ln for ln in head.splitlines() if "define Lattice" in ln)
     z = int(lattice.split()[-1])
     assert z == 8
@@ -156,7 +157,7 @@ def test_export_no_volume_stacks_graph_in_z(tmp_path):
     # Z-extent — otherwise every section lands at Z=0 and the graph collapses onto
     # one plane (the flat-slab bug). Each section's MTs span [0, thick] locally;
     # stacked over n sections the output must span ~n*thick, not ~thick.
-    import re
+    from pandorica.io.amira import read_segmented_points
 
     n, thick = 3, 100.0
     coords = np.array([[0, 5.0, 5.0, 0.0], [0, 7.0, 9.0, thick]])
@@ -174,17 +175,10 @@ def test_export_no_volume_stacks_graph_in_z(tmp_path):
             for i in range(n)
         ],
     )
-    poses = [dict(IDENTITY) for _ in range(n)]
+    poses = [IDENTITY for _ in range(n)]
     written = st.export_stitched(ds, poses, str(tmp_path / "out"), write_volume=False)
 
-    txt = open(written["graph"], errors="replace").read()
-    pts = np.array(
-        [
-            [float(a) for a in ln.split()]
-            for ln in txt.splitlines()
-            if len(ln.split()) == 3 and re.match(r"^-?\d", ln.strip())
-        ]
-    )
+    pts = read_segmented_points(written["graph"])[:, 1:]  # the graph is binary
     # the stacking axis (the one section thickness landed on) spans ~n sections;
     # the tiny XY axes span only a few units, so the max-span column is Z.
     zspan = max(float(np.ptp(pts[:, j])) for j in range(3))
@@ -209,7 +203,7 @@ def test_framed_warp_maps_through_frame_pose():
     fw = st.FramedWarp(base, P, coord_to_A=1.0)
     u = np.array([[3.0, 7.0], [-4.0, 2.0]])
     y = apply_pose(P, u)  # query point in the output frame
-    rot = make_pose(P["Angle"], 0.0, 0.0, P["Scale"])
+    rot = make_pose(P.angle, 0.0, 0.0, P.scale)
     expected = apply_pose(rot, base.displacement(u))  # rotate disp into frame
     assert np.allclose(fw.displacement(y), expected)
     assert fw.accepted
@@ -228,7 +222,7 @@ def test_framed_warp_carries_the_frame_stretch():
 
 def test_framed_warp_coord_to_A_scaling():
     base = _MockWarp(lambda u: np.full_like(u, 4.0))  # constant 4 Å displacement
-    P = dict(IDENTITY)
+    P = IDENTITY
     fw = st.FramedWarp(base, P, coord_to_A=2.0)  # 2 Å per working unit
     # identity frame: 4 Å displacement -> 2 working units
     assert np.allclose(fw.displacement(np.zeros((1, 2))), [[2.0, 2.0]])
@@ -249,14 +243,14 @@ def test_export_warp_changes_volume(tmp_path, monkeypatch):
             ],
         )
 
-    poses = [dict(IDENTITY), dict(IDENTITY)]
+    poses = [IDENTITY, IDENTITY]
     # section 1 gets a constant-shift "warp" (10 Å); section 0 has none.
     warps = [_MockWarp(lambda u: np.full_like(u, 10.0))]
 
     st.export_stitched(make_ds(), poses, str(tmp_path / "rigid"), write_volume=True)
     st.export_stitched(make_ds(), poses, str(tmp_path / "warped"), write_volume=True, warps=warps)
-    rigid = open(str(tmp_path / "rigid" / "stitched_volume.am"), "rb").read()
-    warped = open(str(tmp_path / "warped" / "stitched_volume.am"), "rb").read()
+    rigid = Path(tmp_path / "rigid" / "stitched_volume.am").read_bytes()
+    warped = Path(tmp_path / "warped" / "stitched_volume.am").read_bytes()
     assert rigid != warped  # the TPS warp visibly changes the output
 
 
@@ -280,7 +274,7 @@ def test_zblend_slice_endpoints():
     vol = np.zeros((3, 20, 20), np.uint8)
     vol[:, 10, 10] = 255
     grid, out_pts, inverse = _const_inverse(20, 20, 3, [3.0, 0.0])  # +3 x at bottom only
-    out = st._warp_volume_zblend(vol, dict(IDENTITY), out_pts, grid, inverse)
+    out = st._warp_volume_zblend(vol, IDENTITY, out_pts, grid, inverse)
     # bottom slice: pixel moved to x=13; top slice: stays at x=10
     assert np.unravel_index(out[0].argmax(), out[0].shape) == (10, 13)
     assert np.unravel_index(out[-1].argmax(), out[-1].shape) == (10, 10)
@@ -348,7 +342,7 @@ def test_agree_rotation_picks_true_branch_by_support():
     center = np.array([w / 2.0, h / 2.0])
     true = 15.0
     moving = ip._rotate_face(fixed, true, center)  # moving = fixed rotated by +15°
-    mk = dict(metric="ncc", grid=8, search=24, tol=8.0, workers=1)
+    mk = {"metric": "ncc", "grid": 8, "search": 24, "tol": 8.0, "workers": 1}
     win, opp = ip._agree_rotation(fixed, moving, center, mk=mk)
     # recovers the true branch (≈ -15°, aligning moving onto fixed), NOT the +165° flip
     assert ip._angle_gap(win["rot"], -true) < 5.0
@@ -363,7 +357,7 @@ def test_gpu_warp_matches_cpu_zblend():
     vol = (rng.random((3, 40, 50)) * 255).astype(np.uint8)
     hc, wc = 40, 50
     grid, out_pts, inverse = _const_inverse(hc, wc, 3, [2.0, -1.0])  # low-Z shift only
-    inv = dict(IDENTITY)
+    inv = IDENTITY
     cpu = st._warp_volume_zblend(vol, inv, out_pts, grid, inverse)
     _, _, inverse = _const_inverse(hc, wc, 3, [2.0, -1.0])
     gpu = accel.warp_volume_torch(vol, inv, out_pts, grid, inverse, device="cpu", chunk=2)
@@ -392,7 +386,7 @@ def test_gpu_warp_matches_cpu_zblend_anisotropic():
     assert np.mean(np.abs(cpu.astype(int) - gpu.astype(int))) < 5.0
     # Guard: dropping L (falling back to the isotropic Angle/Scale view) must change
     # the warp — proving the anisotropy/shear is really being applied, not ignored.
-    iso = make_pose(inv["Angle"], inv["Tx"], inv["Ty"], inv["Scale"])
+    iso = make_pose(inv.angle, inv.tx, inv.ty, inv.scale)
     gpu_iso = accel.warp_volume_torch(vol, iso, out_pts, grid, inverse, device="cpu", chunk=2)
     assert np.mean(np.abs(gpu.astype(int) - gpu_iso.astype(int))) > 1.0
 
@@ -417,11 +411,11 @@ def test_export_carries_anisotropy_end_to_end(tmp_path, monkeypatch):
         )
 
     aniso = geo.centroid_pose(8.0, 4.0, -3.0, np.array([40.0, 40.0]), sx=1.3, sy=0.8)
-    iso = make_pose(aniso["Angle"], aniso["Tx"], aniso["Ty"], aniso["Scale"])  # polar view
-    st.export_stitched(make_ds(), [dict(IDENTITY), aniso], str(tmp_path / "aniso"))
-    st.export_stitched(make_ds(), [dict(IDENTITY), iso], str(tmp_path / "iso"))
-    a = open(str(tmp_path / "aniso" / "stitched_volume.am"), "rb").read()
-    i = open(str(tmp_path / "iso" / "stitched_volume.am"), "rb").read()
+    iso = make_pose(aniso.angle, aniso.tx, aniso.ty, aniso.scale)  # polar view
+    st.export_stitched(make_ds(), [IDENTITY, aniso], str(tmp_path / "aniso"))
+    st.export_stitched(make_ds(), [IDENTITY, iso], str(tmp_path / "iso"))
+    a = Path(tmp_path / "aniso" / "stitched_volume.am").read_bytes()
+    i = Path(tmp_path / "iso" / "stitched_volume.am").read_bytes()
     assert a != i
 
 
@@ -433,7 +427,7 @@ def test_block_match_recovers_known_shift():
     fixed = rng.random((256, 256)).astype(np.float32) * 100
     # moving = fixed shifted by (+6 x, -4 y): moving[y,x] = fixed[y+4, x-6]
     moving = np.roll(fixed, shift=(4, -6), axis=(0, 1))
-    src, dst, conf = block_match(fixed, moving, grid=6, half=24, search=12)
+    src, dst, _conf = block_match(fixed, moving, grid=6, half=24, search=12)
     assert len(src) > 0
     shift = (dst - src).mean(0)  # should recover (+6, -4)
     assert np.allclose(shift, [6.0, -4.0], atol=1.0)
@@ -468,7 +462,7 @@ def test_export_graph_only(tmp_path):
             io.Section("s1", 1, None, None, c.copy()),
         ],
     )
-    poses = [dict(IDENTITY), dict(IDENTITY)]
+    poses = [IDENTITY, IDENTITY]
     written = st.export_stitched(ds, poses, str(tmp_path / "out"), write_volume=False)
     assert "volume" not in written
     assert os.path.isfile(written["graph"])
@@ -478,7 +472,7 @@ def test_rows_of_an_interface_without_a_join_decision():
     # A failed interface and one without a warp carry no fitted values: the rows say so.
     c = np.column_stack([np.zeros(4), np.zeros(4), np.zeros(4), np.linspace(0.0, 300.0, 4)])
     ds = io.Dataset(".", [io.Section(f"s{i}", i, None, None, c.copy()) for i in range(3)])
-    ifaces = [core._failed_interface("too few matches"), core._warpless_interface(dict(IDENTITY))]
+    ifaces = [core._failed_interface("too few matches"), core._warpless_interface(IDENTITY)]
     base = core.StitchResult(poses=[make_pose()] * 3, interfaces=ifaces, accepted=False)
     res = SerialStitchResult(
         poses=base.poses, base=base, hybrid=HybridCoarseResult(angles=[0.0, 0.0], records=[])
@@ -504,3 +498,17 @@ def test_real_dataset_load_run_rows():
     rows = st.interface_rows(res_c, ds)
     assert len(rows) == len(ds) - 1
     assert {"interface", "hybrid_deg", "qc_ok"} <= set(rows[0])
+
+
+def test_rows_carry_the_decision_rounds_of_each_interface_and_why_they_ended():
+    c = np.column_stack([np.zeros(4), np.zeros(4), np.zeros(4), np.linspace(0.0, 300.0, 4)])
+    ds = io.Dataset(".", [io.Section(f"s{i}", i, None, None, c.copy()) for i in range(3)])
+    decided = core._warpless_interface(IDENTITY)
+    decided.confidence.update(join_rounds=4, join_stop="repeat")
+    ifaces = [decided, core._failed_interface("too few matches")]  # the second: no decision
+    base = core.StitchResult(poses=[make_pose()] * 3, interfaces=ifaces, accepted=False)
+    res = SerialStitchResult(
+        poses=base.poses, base=base, hybrid=HybridCoarseResult(angles=[0.0, 0.0], records=[])
+    )
+    rows = st.interface_rows(res, ds)
+    assert [(r["join_rounds"], r["join_stop"]) for r in rows] == [(4, "repeat"), (0, "")]
