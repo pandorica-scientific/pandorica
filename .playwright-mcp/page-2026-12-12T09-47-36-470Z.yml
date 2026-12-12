@@ -1,0 +1,202 @@
+- generic [active] [ref=f3e1]:
+  - banner [ref=f3e2]:
+    - generic [ref=f3e3]:
+      - generic [ref=f3e4]:
+        - heading "More of the right joins, and the largest stack in a third of the time" [level=1] [ref=f3e5]
+        - paragraph [ref=f3e6]: "pandorica, 5 to 12 December 2026: eight releases, 1.6.0 to 1.12.0, each checked on the same four real stacks of serial-section tomograms. 1.12.0 is on PyPI."
+        - generic [ref=f3e7]:
+          - generic [ref=f3e8]:
+            - generic [ref=f3e9]: 0.787 → 0.940
+            - generic [ref=f3e10]: F1 against 1,226 expert-checked microtubule joins (curated stack, with images); 1,207 of them found
+          - generic [ref=f3e11]:
+            - generic [ref=f3e12]: 28.8 → 9.6 min
+            - generic [ref=f3e13]: Monopoles, 11 sections at full resolution. 28.8 is the 1.11.0 code, before the speed-up
+      - figure [ref=f3e14]:
+        - heading "Join score (F1) on the curated stack, by version" [level=3] [ref=f3e15]
+        - generic [ref=f3e16]:
+          - generic [ref=f3e17]: with images
+          - generic [ref=f3e19]: without images (graph only)
+        - 'img "Line chart of F1 by version. With images: 0.787 in 1.5.0, 0.928 in 1.6.0, 0.937 from 1.7.0, 0.940 from 1.10.0. Without images: 0.574 in 1.5.0, 0.936 in 1.6.0, 0.941 from 1.10.0." [ref=f3e22]':
+          - generic [ref=f3e23]: "0.5"
+          - generic [ref=f3e24]: "0.6"
+          - generic [ref=f3e25]: "0.7"
+          - generic [ref=f3e26]: "0.8"
+          - generic [ref=f3e27]: "0.9"
+          - generic [ref=f3e28]: "1.0"
+          - generic [ref=f3e29]: 1.5.0
+          - generic [ref=f3e30]: 1.6.0
+          - generic [ref=f3e31]: 1.6.1
+          - generic [ref=f3e32]: 1.7.0
+          - generic [ref=f3e33]: 1.8.0
+          - generic [ref=f3e34]: 1.8.1
+          - generic [ref=f3e35]: 1.9.0
+          - generic [ref=f3e36]: 1.10.0
+          - generic [ref=f3e37]: 1.12.0
+          - generic [ref=f3e56]: "0.787"
+          - generic [ref=f3e57]: "0.574"
+          - generic [ref=f3e58]: 0.940 and 0.941
+        - paragraph [ref=f3e59]: One curated five-section stack, the only one with ground truth so far. 1.5.0 is the version before the week. Point or use the arrow keys for each version's values.
+  - generic [ref=f3e61]:
+    - generic [ref=f3e62]:
+      - heading "On Monopoles the warp and the fill fell first, then the export" [level=2] [ref=f3e63]
+      - paragraph [ref=f3e64]: "The microtubule warp and the image fill had been spending their time in Python loops over single ends, one cut after another. They now run on arrays, one cut per process: 851 s became 129 s. After that the export was three quarters of the run. Its time went to the disk: each section was written to a temporary file and then copied, so 16.6 GB was written twice. Now it is written once, while the next chunk is warped."
+      - paragraph [ref=f3e65]: "Every step gave the same output, byte for byte on macOS. The one exception is deliberate: EXP-015 moved one Monopoles section by a median of 46 Å. One run each on an Apple M1 Pro, exporting on its graphics device to a USB drive."
+    - generic [ref=f3e66]:
+      - heading "Monopoles run time by step (seconds)" [level=3] [ref=f3e67]
+      - generic [ref=f3e68]:
+        - generic [ref=f3e69]: "1.11.0 code: 28.8 min"
+        - generic [ref=f3e71]: "after the speed-up: 16.8 min"
+        - generic [ref=f3e73]: "after the export work: 9.6 min"
+      - generic [ref=f3e75]:
+        - generic [ref=f3e76]:
+          - generic [ref=f3e77]: Image coarse pose
+          - generic [ref=f3e78]:
+            - generic [ref=f3e79]: "124"
+            - generic [ref=f3e81]: "118"
+            - generic [ref=f3e83]: "120"
+        - generic [ref=f3e85]:
+          - generic [ref=f3e86]: Microtubule warp
+          - generic [ref=f3e87]:
+            - generic [ref=f3e88]: "602"
+            - generic [ref=f3e90]: "64"
+            - generic [ref=f3e92]: "77"
+        - generic [ref=f3e94]:
+          - generic [ref=f3e95]: Image fill
+          - generic [ref=f3e96]:
+            - generic [ref=f3e97]: "249"
+            - generic [ref=f3e99]: "65"
+            - generic [ref=f3e101]: "67"
+        - generic [ref=f3e103]:
+          - generic [ref=f3e104]: Export
+          - generic [ref=f3e105]:
+            - generic [ref=f3e106]: "748"
+            - generic [ref=f3e108]: "757"
+            - generic [ref=f3e110]: "310"
+        - generic [ref=f3e113]:
+          - generic [ref=f3e114]: "0"
+          - generic [ref=f3e115]: "200"
+          - generic [ref=f3e116]: "400"
+          - generic [ref=f3e117]: "600"
+          - generic [ref=f3e118]: 800 s
+  - generic [ref=f3e120]:
+    - heading "Version by version, stack by stack" [level=2] [ref=f3e121]
+    - paragraph [ref=f3e122]: Only the curated stack has ground truth. On the other three, changes in joins are counted but not scored. A dash means that version did not measure that stack.
+    - table [ref=f3e124]:
+      - rowgroup [ref=f3e125]:
+        - row [ref=f3e126]:
+          - columnheader "Version" [ref=f3e127]
+          - columnheader "What changed" [ref=f3e128]
+          - columnheader "Curated 5 sections, ground truth" [ref=f3e129]:
+            - text: Curated
+            - generic [ref=f3e130]: 5 sections, ground truth
+          - columnheader "MaleMeiosis" [ref=f3e131]
+          - columnheader "FemalePN" [ref=f3e132]
+          - columnheader "Monopoles 11 sections" [ref=f3e133]:
+            - text: Monopoles
+            - generic [ref=f3e134]: 11 sections
+      - rowgroup [ref=f3e135]:
+        - row [ref=f3e136]:
+          - cell "1.6.0 Sat 5 Dec" [ref=f3e137]:
+            - generic [ref=f3e138]: 1.6.0
+            - text: Sat 5 Dec
+          - cell "Joins decided by a model fitted on each cut, so an end may stay unmatched" [ref=f3e139]
+          - cell "F1 0.787 → 0.928; wrong partners 82 → 6; without images 0.574 → 0.936" [ref=f3e140]
+          - cell "–" [ref=f3e141]
+          - cell "–" [ref=f3e142]
+          - cell "–" [ref=f3e143]
+        - row [ref=f3e144]:
+          - cell "1.6.1 Sat 5 Dec" [ref=f3e145]:
+            - generic [ref=f3e146]: 1.6.1
+            - text: Sat 5 Dec
+          - cell "Every decided join kept as one filament in the export" [ref=f3e147]
+          - cell "Recall 0.958 → 0.970; F1 0.930" [ref=f3e148]
+          - cell "On the four stacks together, 266 decided joins are no longer cut at export" [ref=f3e149]
+        - row [ref=f3e150]:
+          - cell "1.7.0 Sun 6 Dec" [ref=f3e151]:
+            - generic [ref=f3e152]: 1.7.0
+            - text: Sun 6 Dec
+          - cell "The volume's warp is solved exactly; volumes sit at their own origin; 8-bit volumes no longer read one voxel off" [ref=f3e153]
+          - cell "F1 0.937; wrong partners 6 → 1" [ref=f3e154]
+          - 'cell "The volume lies on its microtubules: 99% of points within 0.08 px on all four stacks (before: up to 6.6 px)" [ref=f3e155]'
+        - row [ref=f3e156]:
+          - cell "1.8.0 Mon 7 Dec" [ref=f3e157]:
+            - generic [ref=f3e158]: 1.8.0
+            - text: Mon 7 Dec
+          - cell [ref=f3e159]:
+            - code [ref=f3e160]: pandorica score
+            - text: ; a stitch record with every export; clean-up
+          - cell "Same joins; F1 0.937, without images 0.935" [ref=f3e161]
+          - cell "Without images, median pose error 1,051 → 514 Å from the hand-set poses" [ref=f3e162]
+          - 'cell "Cut sec12→sec13 makes 37 of the 41 joins its hand-set pose gives (before: 19)" [ref=f3e163]'
+          - cell "Without images, median pose error 3,226 → 630 Å" [ref=f3e164]
+        - row [ref=f3e165]:
+          - cell "1.8.1 Mon 7 Dec" [ref=f3e166]:
+            - generic [ref=f3e167]: 1.8.1
+            - text: Mon 7 Dec
+          - cell "Reproducible files; no output folder for a bad input" [ref=f3e168]
+          - cell "Results as in 1.8.0; two runs of MaleMeiosis now give byte-identical files" [ref=f3e169]
+        - row [ref=f3e170]:
+          - cell "1.9.0 Tue 8 Dec" [ref=f3e171]:
+            - generic [ref=f3e172]: 1.9.0
+            - text: Tue 8 Dec
+          - cell "Sections read slab by slab; napari plugin dropped" [ref=f3e173]
+          - cell "Same output; peak memory 1.80 → 0.73 GB (half size), 3% slower" [ref=f3e174]
+          - cell "Same output; 2.18 → 1.12 GB; 7% faster" [ref=f3e175]
+          - cell "Same output; 6.95 → 2.39 GB; 18% faster" [ref=f3e176]
+          - cell "–" [ref=f3e177]
+        - row [ref=f3e178]:
+          - cell "1.10.0 Wed 9 Dec" [ref=f3e179]:
+            - generic [ref=f3e180]: 1.10.0
+            - text: Wed 9 Dec
+          - cell "The join decision fits a depth slope on each cut" [ref=f3e181]
+          - cell "Correct joins 1,197 → 1,207, none lost; false joins 9 → 6; F1 0.940, without images 0.941" [ref=f3e182]
+          - cell "+12 and −5 joins" [ref=f3e183]
+          - cell "Unchanged" [ref=f3e184]
+          - cell "+14 and −14 joins; one of eight release checks failed on one cut, inside its noise" [ref=f3e185]
+        - row [ref=f3e186]:
+          - cell "1.12.0 Thu 10 to Fri 11 Dec, built as 1.11.0" [ref=f3e187]:
+            - generic [ref=f3e188]: 1.12.0
+            - text: Thu 10 to Fri 11 Dec, built as 1.11.0
+          - cell "One warp at a time; MRC, TIFF and IMOD files; binary graph; the image fill refuses fits pulled by false matches" [ref=f3e189]
+          - cell "Same 1,207 correct joins; last wrong partner gone (false joins 6 → 5); MRC and IMOD copies give the same 1,343 joins" [ref=f3e190]
+          - cell "Without images, 984 → 1,053 joins" [ref=f3e191]
+          - cell "Without images, 73 → 129 joins; cut 4–5's nuclear envelope back in line (31 and 36 → 10 and 18 nm apart)" [ref=f3e192]
+          - cell "Without images, 10,026 → 10,323 joins; graph file 45.0 → 10.2 MB" [ref=f3e193]
+        - row [ref=f3e194]:
+          - cell "1.12.0 Fri 11 to Sat 12 Dec, speed" [ref=f3e195]:
+            - generic [ref=f3e196]: 1.12.0
+            - text: Fri 11 to Sat 12 Dec, speed
+          - cell "Cuts run side by side, matching on arrays, the volume written once; same output, byte for byte on macOS" [ref=f3e197]
+          - cell "Full run 139 → 59 s" [ref=f3e198]
+          - cell "Full run 163 → 66 s" [ref=f3e199]
+          - cell "Full run 8.6 → 3.6 min" [ref=f3e200]
+          - cell "Full run 28.8 → 9.6 min; one rescued section moved 46 Å for consistency (EXP-015)" [ref=f3e201]
+  - generic [ref=f3e203]:
+    - heading "Around the code" [level=2] [ref=f3e204]
+    - generic [ref=f3e205]:
+      - generic [ref=f3e206]:
+        - generic [ref=f3e207]: "8"
+        - generic [ref=f3e208]: releases merged to main. 1.11.0 was built but folded into 1.12.0
+      - generic [ref=f3e209]:
+        - generic [ref=f3e210]: "14"
+        - generic [ref=f3e211]: experiments recorded, EXP-003 to EXP-016; two ideas were measured and dropped (EXP-004, EXP-008)
+      - generic [ref=f3e212]:
+        - generic [ref=f3e213]: 336 → 762
+        - generic [ref=f3e214]: tests, 1.10.0 to 1.12.0, with the replaced code kept in tests as a bit-for-bit reference
+      - generic [ref=f3e215]:
+        - generic [ref=f3e216]: "3"
+        - generic [ref=f3e217]: "new input formats: MRC volumes, TIFF stacks, IMOD models; the output keeps the input's format"
+    - heading "Still open" [level=2] [ref=f3e218]
+    - list [ref=f3e219]:
+      - listitem [ref=f3e220]: One curated stack is not enough to call the F1 general; more curated stacks are needed.
+      - listitem [ref=f3e221]: Monopoles sec10→sec11 without images has fewer joins than in 1.10.0 (994 → 975), as no safe warp exists after its second decision.
+      - listitem [ref=f3e222]: The export is still half of the Monopoles run, now limited by the disk. The 16-bit conversion on the graphics card is checked on Apple's GPU only, not yet on NVIDIA.
+  - contentinfo [ref=f3e223]:
+    - paragraph [ref=f3e225]:
+      - text: "Numbers from the pandorica repository:"
+      - code [ref=f3e226]: CHANGELOG.md
+      - text: and the experiment records
+      - code [ref=f3e227]: docs/experiments/EXP-003
+      - text: to
+      - code [ref=f3e228]: EXP-016
+      - text: . The 1.12.0 run times compare the 1.11.0 code's runs (EXP-014) with this week's last runs (EXP-016).
