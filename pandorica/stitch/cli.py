@@ -94,7 +94,7 @@ def _report_header(pandorica_version: str) -> list[str]:
 
 
 def _fmt_pose(p):
-    return f"angle={p.angle:+8.3f}°  Tx={p.tx:+10.1f}  " f"Ty={p.ty:+10.1f}  scale={p.scale:.4f}"
+    return f"angle={p.angle:+8.3f}°  Tx={p.tx:+10.1f}  Ty={p.ty:+10.1f}  scale={p.scale:.4f}"
 
 
 def _parse_objects(text: str | None):
@@ -411,6 +411,7 @@ def run_stitch(
                     cut_vertical_jog_rho=cut_vertical_jog_rho,
                     progress=_solve_progress,
                     pool=pool,
+                    section_names=ds.names,
                 )
                 t_solve = time.perf_counter() - _ts
             else:
@@ -426,6 +427,7 @@ def run_stitch(
                     lambda_scale=lambda_scale,
                     progress=_solve_progress,
                     pool=pool,
+                    section_names=ds.names,
                 )
                 t_solve = time.perf_counter() - _ts
 

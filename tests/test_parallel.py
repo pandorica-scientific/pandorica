@@ -282,3 +282,32 @@ def test_workers_stay_within_the_windows_limit(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     with par.cut_pool(100) as pool:
         assert pool.workers == 61
+
+
+def _fails_on_the_second_cut(real):
+    calls = []
+
+    def fn(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise ValueError("no matches")
+        return real(*args)
+
+    return fn
+
+
+@pytest.mark.parametrize("image_coarse", [True, False])
+def test_a_failing_cut_is_named_by_its_sections(monkeypatch, image_coarse):
+    # The fill and the log name a cut "s1->s2"; the alignment names it the same way.
+    gt = _coarse_chain(3)
+    coords = _stack(gt, m=30, seed=5, spread=(60.0, 60.0))
+    stage = "_warp_cut" if image_coarse else "_register_cut"
+    monkeypatch.setattr(core, stage, _fails_on_the_second_cut(getattr(core, stage)))
+    with pytest.raises(ValueError, match="no matches") as err:
+        stitch_sections(
+            coords,
+            coarse_poses=gt if image_coarse else None,
+            section_names=["s0", "s1", "s2"],
+            workers=1,
+        )
+    assert "in s1->s2" in err.value.__notes__

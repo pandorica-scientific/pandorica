@@ -287,9 +287,10 @@ def uncross_pairs(matches, ref, mov, rho, neighbour_rho=2.0, dir_veto_margin=0.2
     # The reference end of a pair never changes (a swap trades moving ends), so the pairs
     # whose reference ends lie within the radius of each other are known up front: the scan
     # below visits only those, in the same order as a scan over every later pair. The squared
-    # distance uses array squares (x * x) where 1.11.0 took scalar powers; the two can differ in
-    # the last bit, which changes the test only for a pair within one unit in the last place
-    # of the radius.
+    # distance uses array squares (x * x), which are exactly rounded and the same on every
+    # platform; 1.11.0 took scalar powers through the C library's pow, which on macOS is one
+    # unit in the last place off for about 1 value in 800. Only a pair that close to the
+    # radius can be decided differently from 1.11.0.
     ref_rows = np.array([m[0] for m in out], dtype=np.intp)
     pxy = ref.xy[ref_rows]
     near = cKDTree(pxy).query_ball_point(pxy, r=radius * (1.0 + _GATE_SLACK))

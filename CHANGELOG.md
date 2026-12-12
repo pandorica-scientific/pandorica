@@ -130,17 +130,19 @@ other filled cut changes on the four stacks.
     with every core for linear algebra, can round differently from one aligned in a worker, with
     one: set `OPENBLAS_NUM_THREADS=1` for results that do not depend on `--workers`. Measured in
     Linux containers: the decisions were the same.
-  * *🔧 Changed* (Python): `face_endpoints` returns a `FaceEnds` (arrays `ids`, `end`, `pos`,
-    `dir`, `zgap`; `xy`, `moved(pose)`, `take`) in place of a list of dicts. Poses are frozen `Pose`
-    objects (`angle`, `tx`, `ty`, `scale`, `l00`–`l11`; `apply`, `compose`, `inverse`, `to_pixel`,
-    `to_dict`, `from_dict`) in place of dicts; `make_pose`, `compose_poses` and the other pose
-    functions stay and return a `Pose`, and the record stores the same dicts as before. Settings
-    travel as `MatchSettings` and `WarpSettings`, bundled per cut in `CutSettings`; `match_sections`
-    and `decide_joins` return a `MatchResult` (a named tuple, so unpacking still works); the
-    image-fill outcomes are the string enum `FillOutcome`.
+  * *🔧 Changed* (Python): `face_endpoints` returns a `FaceEnds` (arrays `ids`, `end`, `pos`, `dir`,
+    `zgap`, read-only; `xy`, `moved(pose)`, `take`) in place of a list of dicts. Poses are frozen
+    `Pose` objects (`angle`, `tx`, `ty`, `scale`, `l00`–`l11`; `apply`, `compose`, `inverse`,
+    `to_pixel`, `to_dict`, `from_dict`) in place of dicts; `make_pose`, `compose_poses` and the
+    other pose functions stay and return a `Pose`, and the record stores the same dicts as before.
+    Settings travel as `MatchSettings` and `WarpSettings`, bundled per cut in `CutSettings`;
+    `match_sections` and `decide_joins` return a `MatchResult` (a named tuple, so unpacking still
+    works); the image-fill outcomes are the string enum `FillOutcome`.
   * *🔧 Changed* (Python): `stitch_sections` takes `workers` and `pool`;
     `register_section_stack` and `register_warps_to_coarse` take `pool`; their `progress` callbacks
-    fire as a cut finishes, in any order with several workers. `image_residual_warps(workers=)`
+    fire as a cut finishes, in any order with several workers. With `section_names` an error
+    raised in a cut names it as the log does (`sec01->sec02`), and the command line shows that
+    name in its error box. `image_residual_warps(workers=)`
     counts processes; an interface filled in the main process uses as many threads.
     `score.pose_errors` takes `Pose` objects.
   * *🗑️ Removed* (Python): `geometry.endpoints_xy` and `geometry.transform_endpoints`; use
@@ -232,7 +234,7 @@ other filled cut changes on the four stacks.
   (the later additions on the four stacks). EXP-013 (false matches in the image fill). EXP-014 (the
   speed-up on the four stacks at full resolution, with the output compared byte for byte). The
   READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the cuts run side by
-  side and the `workers` setting. 369 new tests (336 → 705), 192 for the formats, with fixtures
+  side and the `workers` setting. 375 new tests (336 → 711), 192 for the formats, with fixtures
   made by IMOD's own programs (`tests/data/imod/make_fixtures.sh`), and tests that check the
   speed-up against the code it replaced: bit for bit on macOS, the decisions exactly and the
   numbers to a tolerance with OpenBLAS (`tests/rounding.py`).

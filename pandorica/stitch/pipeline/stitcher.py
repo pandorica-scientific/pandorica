@@ -20,7 +20,7 @@ The **CPD coarse rotation** (``cpd_coarse=True``) is decoy-robust and recovers Â
 rotations from a cold start, routing the coarse stage through the multi-seed CPD search.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 
@@ -87,6 +87,7 @@ def stitch_sections(
     progress: Callable[[str, int, int], None] | None = None,
     workers: int = 1,
     pool: CutPool | None = None,
+    section_names: Sequence[str] | None = None,
     **match_kwargs,
 ) -> SerialStitchResult:
     """
@@ -117,6 +118,8 @@ def stitch_sections(
     :param workers: processes that register the interfaces side by side (see
         :func:`.parallel.cut_pool`); ``1`` registers them one after another, in this process.
         The results are the same.
+    :param section_names: the names of the sections, so that a cut that fails is named as
+        the log names it (``"a->b"``); by default it is named by its index.
     :param pool: a pool already open (it overrides ``workers``), so the image fill can share
         it.
     :param face_zone_A / allow_scale / lambda_scale / match_kwargs: forwarded to the
@@ -150,6 +153,7 @@ def stitch_sections(
                 coarse_poses,
                 progress=(lambda k, ntot: progress("warp", k, ntot)) if progress else None,
                 pool=pool,
+                section_names=section_names,
                 **warp_kw,
                 **match_kwargs,
             )
@@ -181,6 +185,7 @@ def stitch_sections(
                 match_gate=qc_min_match_fraction,
                 search_kwargs=rescue_sk,
                 pool=pool,
+                section_names=section_names,
                 **match_kwargs,
             )
             # Scale-gate: drop an image-coarse scale the MTs reject (rotation-only matches
@@ -207,6 +212,7 @@ def stitch_sections(
                 match_gate=qc_min_match_fraction,
                 full_match_fractions=reused_full_mf,
                 pool=pool,
+                section_names=section_names,
                 **match_kwargs,
             )
             if rescues or scale_gates:
@@ -233,6 +239,7 @@ def stitch_sections(
                     cut,
                     pool,
                     (lambda k, ntot: progress("rescue-warp", k, ntot)) if progress else None,
+                    section_names,
                 )
                 new_ifaces = list(base.interfaces)
                 for k, interface in zip(changed, redone, strict=True):
@@ -279,6 +286,7 @@ def stitch_sections(
                 qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
                 progress=((lambda k, ntot: progress("register", k, ntot)) if progress else None),
                 pool=pool,
+                section_names=section_names,
                 **match_kwargs,
             )
 

@@ -12,6 +12,8 @@ that code, kept here so the array version is checked against it value for value:
 must give byte-identical results.
 """
 
+import pickle
+
 import numpy as np
 import pytest
 
@@ -170,3 +172,31 @@ def test_with_xy_replaces_only_the_in_plane_position():
     np.testing.assert_array_equal(out.xy, xy)
     np.testing.assert_array_equal(out.pos[:, 2], ends.pos[:, 2])
     np.testing.assert_array_equal(out.dir, ends.dir)
+
+
+def _all_arrays(ends: FaceEnds):
+    return {name: getattr(ends, name) for name in ("ids", "end", "pos", "dir", "zgap", "xy")}
+
+
+def test_face_ends_cannot_be_changed_in_place():
+    # ``xy`` is cached from ``pos``: a write to ``pos`` would leave it stale.
+    ends = face_endpoints(_random_graph(np.random.default_rng(3), n_mt=20), "top")
+    made = {
+        "face_endpoints": ends,
+        "take": ends.take([2, 0]),
+        "moved": ends.moved(make_pose(10.0, 5.0, -3.0)),
+        "with_xy": ends.with_xy(ends.xy + 1.0),
+        "pickled": pickle.loads(pickle.dumps(ends)),
+    }
+    for how, e in made.items():
+        for name, array in _all_arrays(e).items():
+            with pytest.raises(ValueError, match="read-only"):
+                array[...] = 0
+            assert not array.flags.writeable, (how, name)
+
+
+def test_face_ends_leave_the_given_arrays_writable():
+    pos = np.zeros((2, 3))
+    ends = FaceEnds(np.arange(2), np.zeros(2, np.int8), pos, np.ones((2, 3)), np.zeros(2))
+    pos[0, 0] = 1.0  # the caller's own array stays theirs
+    assert pos.flags.writeable and not ends.pos.flags.writeable

@@ -259,7 +259,10 @@ def _stitch_callback(**kwargs) -> None:
         # PermissionError / read-only filesystem on output makedirs;
         # ValueError covers "nothing to stitch" and similar validation.
         pretty.close()
-        _error_panel(console, str(e), title="cannot stitch")
+        # A failure inside one cut carries the cut's name as a note ("in sec01->sec02").
+        _error_panel(
+            console, "\n".join([str(e), *getattr(e, "__notes__", ())]), title="cannot stitch"
+        )
         raise SystemExit(1) from None
     except KeyboardInterrupt:
         pretty.close()

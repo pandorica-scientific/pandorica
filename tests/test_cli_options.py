@@ -9,6 +9,8 @@
 from typing import Optional
 
 import click
+import numpy as np
+import pytest
 
 from click.testing import CliRunner
 
@@ -35,3 +37,50 @@ def test_stitch_help_runs():
     result = CliRunner().invoke(cli.main, ["stitch", "--help"])
     assert result.exit_code == 0, result.output
     assert "--workers" in result.output
+
+
+def test_a_stitch_error_names_the_cut_it_happened_in(monkeypatch, tmp_path):
+    def fail(**kwargs):
+        err = ValueError("singular matrix")
+        err.add_note("in s1->s2")
+        raise err
+
+    monkeypatch.setattr("pandorica.stitch.cli.run_stitch", fail)
+    res = CliRunner().invoke(cli.main, ["stitch", "--input-dir", str(tmp_path)])
+    assert res.exit_code == 1
+    assert "singular matrix" in res.output and "in s1->s2" in res.output
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_run_stitch_passes_the_section_names(monkeypatch, tmp_path):
+    from pandorica.stitch import cli as stitch_cli
+    from pandorica.stitch.dataset import Dataset, Section
+
+    sections = [
+        Section(
+            name=f"sec0{i}",
+            index=i,
+            image_path=None,
+            coord_path=f"sec0{i}.am",
+            coords=np.array([[i, 0.0, 0.0, 0.0], [i, 0.0, 0.0, 100.0]]),
+            pixel_size_full=23.2,
+        )
+        for i in range(3)
+    ]
+    seen = {}
+
+    def capture(coords, **kwargs):
+        seen.update(kwargs)
+        raise _Stop
+
+    monkeypatch.setattr(
+        stitch_cli, "load_dataset", lambda *a, **k: Dataset(str(tmp_path), sections)
+    )
+    monkeypatch.setattr(stitch_cli, "stack_formats_line", lambda ds: "amira")
+    monkeypatch.setattr(stitch_cli, "stitch_sections", capture)
+    with pytest.raises(_Stop):
+        stitch_cli.run_stitch(str(tmp_path), str(tmp_path / "out"), log=lambda line: None)
+    assert seen["section_names"] == ["sec00", "sec01", "sec02"]

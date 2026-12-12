@@ -35,6 +35,13 @@ DIR_SKIP_A = 150.0
 DIR_LEN_A = 1000.0
 
 
+def _read_only(array) -> np.ndarray:
+    """A read-only view of ``array``; the array itself is left writable."""
+    view = np.asarray(array).view()
+    view.flags.writeable = False
+    return view
+
+
 @dataclass(frozen=True, eq=False)
 class FaceEnds:
     """The microtubule tips at one face of a section, one row per microtubule.
@@ -46,6 +53,9 @@ class FaceEnds:
         continuing across the gap has nearly equal directions on its two sides
         (``float64 [n, 3]``).
     :param zgap: the tip's distance from the face in Å (``float64 [n]``).
+
+    The arrays are read-only views, so the cached :attr:`xy` cannot go stale; the arrays given
+    stay as they were.
     """
 
     ids: np.ndarray
@@ -53,6 +63,14 @@ class FaceEnds:
     pos: np.ndarray
     dir: np.ndarray
     zgap: np.ndarray
+
+    def __post_init__(self):
+        for name in ("ids", "end", "pos", "dir", "zgap"):
+            object.__setattr__(self, name, _read_only(getattr(self, name)))
+
+    def __reduce__(self):
+        # Rebuilt through __init__ in a worker, so the copy is read-only too.
+        return FaceEnds, (self.ids, self.end, self.pos, self.dir, self.zgap)
 
     @classmethod
     def empty(cls) -> "FaceEnds":
@@ -75,7 +93,7 @@ class FaceEnds:
         Contiguous like the array the list-of-dicts code built, so sums over it add in the
         same order.
         """
-        return np.ascontiguousarray(self.pos[:, :2])
+        return _read_only(np.ascontiguousarray(self.pos[:, :2]))
 
     def take(self, index) -> "FaceEnds":
         """The tips at ``index`` (indices or a boolean mask), in that order."""

@@ -38,7 +38,7 @@ n+1 is ``top(n) ↔ bottom(n+1)``. (Empirically validated on sec09-13: this pair
 gives the best cross-gap MT-tangent continuity.)
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -289,6 +289,7 @@ def register_section_stack(
     qc_max_shift_incoherence_rho: float = 2.5,
     progress: Callable[[int, int], None] | None = None,
     pool: CutPool = SERIAL,
+    section_names: Sequence[str] | None = None,
     **match_kwargs,
 ) -> StitchResult:
     """
@@ -304,6 +305,8 @@ def register_section_stack(
         face, in Å (see :func:`mt_endpoints.face_endpoints`).
     :param progress: optional ``(k, n_interfaces)`` callback fired as interface ``k`` is
         finished, so a long stack can stream live progress.
+    :param section_names: the names of the sections, so that a cut that fails is named as
+        the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that register the cuts (see :func:`.parallel.cut_pool`); by
         default every cut is registered in this process.
     :param match_kwargs: settings of :class:`.MatchSettings` (the thresholds of
@@ -337,7 +340,7 @@ def register_section_stack(
     cuts = pool.map(
         _register_cut,
         tasks,
-        labels=[_cut_label(k) for k in range(n - 1)],
+        labels=[_cut_label(k, section_names) for k in range(n - 1)],
         done=(lambda k: progress(k, n - 1)) if progress is not None else None,
     )
     results = [c.interface for c in cuts]
@@ -375,7 +378,9 @@ def _failed_cut(reason: str) -> RegisteredCut:
     return RegisteredCut(_failed_interface(reason), (np.empty((0, 2)), np.empty((0, 2))), 0.0)
 
 
-def _cut_label(k: int) -> str:
+def _cut_label(k: int, names: Sequence[str] | None = None) -> str:
+    if names is not None:
+        return f"{names[k]}->{names[k + 1]}"
     return f"the cut between sections {k} and {k + 1}"
 
 
@@ -610,6 +615,7 @@ def register_warps_to_coarse(
     cut_vertical_jog_rho: float = 2.0,
     progress: Callable[[int, int], None] | None = None,
     pool: CutPool = SERIAL,
+    section_names: Sequence[str] | None = None,
     **match_kwargs,
 ) -> StitchResult:
     """
@@ -639,6 +645,8 @@ def register_warps_to_coarse(
         :func:`register_section_stack`).
     :param progress: optional ``(k, n_interfaces)`` callback fired as interface ``k`` is
         finished.
+    :param section_names: the names of the sections, so that a cut that fails is named as
+        the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that warp the cuts (see :func:`.parallel.cut_pool`); by default
         every cut is warped in this process.
     :param match_kwargs: settings of :class:`.MatchSettings` (the thresholds of
@@ -660,7 +668,7 @@ def register_warps_to_coarse(
         qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
         cut_vertical_jog_rho=cut_vertical_jog_rho,
     )
-    results = warp_cuts(coords_list, coarse_poses, range(n - 1), cut, pool, progress)
+    results = warp_cuts(coords_list, coarse_poses, range(n - 1), cut, pool, progress, section_names)
     accepted = all(r.qc.accepted for r in results)
     return StitchResult(poses=list(coarse_poses), interfaces=results, accepted=accepted)
 
@@ -672,11 +680,14 @@ def warp_cuts(
     cut: CutSettings,
     pool: CutPool = SERIAL,
     progress: Callable[[int, int], None] | None = None,
+    section_names: Sequence[str] | None = None,
 ) -> list[InterfaceResult]:
     """The warp stage of :func:`register_warps_to_coarse` for the cuts ``cuts`` only (cut
     ``k`` lies between sections ``k`` and ``k + 1``), in that order.
 
     :param progress: optional ``(k, n_cuts)`` callback fired as cut ``k`` is finished.
+    :param section_names: the names of the sections, so that a cut that fails is named as
+        the log names it (``"a->b"``); by default it is named by its index.
     """
     cuts = list(cuts)
     tasks = [
@@ -691,7 +702,7 @@ def warp_cuts(
     return pool.map(
         _warp_cut,
         tasks,
-        labels=[_cut_label(k) for k in cuts],
+        labels=[_cut_label(k, section_names) for k in cuts],
         done=(lambda i: progress(cuts[i], len(cuts))) if progress is not None else None,
     )
 
@@ -833,6 +844,7 @@ def rescue_coarse_poses(
     match_gate: float = 0.3,
     search_kwargs=None,
     pool: CutPool = SERIAL,
+    section_names: Sequence[str] | None = None,
     **match_kwargs,
 ):
     """Rescue interfaces where the image coarse rotation failed, using the MTs.
@@ -851,6 +863,8 @@ def rescue_coarse_poses(
         :func:`register_warps_to_coarse` pass (length ``n-1``).
     :param search_kwargs: forwarded to :func:`global_rotation_search` (e.g.
         ``{"use_cpd": True, ...}`` for the decoy-robust multi-seed search).
+    :param section_names: the names of the sections, so that a cut that fails is named as
+        the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that re-estimate the interfaces (see
         :func:`.parallel.cut_pool`); by default all run in this process.
     :return: ``(poses, rescues)`` — the corrected absolute pose chain (unchanged
@@ -875,7 +889,7 @@ def rescue_coarse_poses(
         )
         for k in low
     ]
-    fits = pool.map(_rescue_relative, tasks, labels=[_cut_label(k) for k in low])
+    fits = pool.map(_rescue_relative, tasks, labels=[_cut_label(k, section_names) for k in low])
     rescues = []
     for k, fit in zip(low, fits, strict=True):
         if fit is None:
@@ -947,6 +961,7 @@ def gate_coarse_scale(
     min_sv_dev: float = _SCALE_GATE_MIN_SV_DEV,
     full_match_fractions=None,
     pool: CutPool = SERIAL,
+    section_names: Sequence[str] | None = None,
     **match_kwargs,
 ):
     """Drop an interface's image-coarse scale where the dense MTs match clearly better
@@ -971,6 +986,8 @@ def gate_coarse_scale(
         :func:`register_warps_to_coarse` pass, reused as the full-pose score (``None`` per
         entry forces a fresh score — pass ``None`` for any rescued interface whose rel
         changed). Saves one bootstrap registration per scored interface, exactly.
+    :param section_names: the names of the sections, so that a cut that fails is named as
+        the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that score the interfaces (see :func:`.parallel.cut_pool`); by
         default all are scored in this process.
     :return: ``(poses, gated)`` — the corrected absolute pose chain (unchanged where
@@ -998,7 +1015,7 @@ def gate_coarse_scale(
         known = None if full_match_fractions is None else full_match_fractions[k]
         scored.append(k)
         tasks.append((face_endpoints(coords_list[k], "top", face_zone_A), mov_eps, rel, known, cut))
-    scores = pool.map(_scale_scores, tasks, labels=[_cut_label(k) for k in scored])
+    scores = pool.map(_scale_scores, tasks, labels=[_cut_label(k, section_names) for k in scored])
     gated = []
     for k, (m_full, m_rot, rot_rel) in zip(scored, scores, strict=True):
         if m_rot >= match_gate and m_rot > m_full + scale_margin:
