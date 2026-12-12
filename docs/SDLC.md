@@ -75,6 +75,8 @@ gitGraph
     commit id: "docs and clean-up 3"
     commit id: "speed and structure (EXP-014)"
     commit id: "docs and clean-up 4"
+    commit id: "review clean-ups"
+    commit id: "rescue warp (EXP-015)"
     checkout main
     merge release-1.11.0 id: "1.12.0 on PyPI"
 ```

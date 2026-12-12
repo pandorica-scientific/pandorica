@@ -350,6 +350,92 @@ def test_gate_scale_reuse_matches_recompute():
     _poses_match(p_reuse, p_recompute)  # same corrected chain
 
 
+# The command line's warp settings, which differ from the library defaults.
+_RUN_WARP = {"warp_omega_max": 0.3, "warp_tangent_weight": 0.4, "cut_vertical_jog_rho": 1.5}
+
+
+def _search_score(result) -> float:
+    return result.interfaces[0].confidence["match_fraction_search"]
+
+
+def test_the_scale_check_scores_with_the_main_pass_s_warp():
+    # On this wavy stack the rotation-only score depends on the warp (1.0 with the defaults,
+    # about 0.8 with the run's settings), so the scores show which warp the check used.
+    coords, bad = _overfit_stretch(residual=_wavy, seed=6)
+    first = core.register_warps_to_coarse(coords, bad, **_RUN_WARP)
+    fixed, gated = core.gate_coarse_scale(coords, list(bad), **_RUN_WARP)
+    _, gated_reusing = core.gate_coarse_scale(
+        coords, list(bad), full_match_fractions=[_search_score(first)], **_RUN_WARP
+    )
+    rotation_only = core.register_warps_to_coarse(coords, fixed, **_RUN_WARP)
+
+    ((_k, _det, full_score, rotation_score),) = gated
+    assert full_score == _search_score(first)
+    assert rotation_score == _search_score(rotation_only)
+    assert rotation_score != _search_score(core.register_warps_to_coarse(coords, fixed))
+    assert gated_reusing == gated  # the reused score is the one it would compute
+
+
+def _overfit_stretch(residual=None, seed=5):
+    """Two sections that match under a rigid pose, and an image pose with a stretch on top."""
+    gt = _coarse_chain(2)
+    coords = _stack(gt, m=45, seed=seed, residual=residual, spread=(60.0, 60.0))
+    R, t = linear_part(gt[1]), np.array([gt[1].tx, gt[1].ty])
+    S, c0 = np.diag([1.16, 0.97]), np.array([5000.0, 0.0])
+    return coords, [gt[0], pose_from_matrix(R @ S, R @ ((np.eye(2) - S) @ c0) + t)]
+
+
+def _spun_with_a_stretch():
+    """Two sections with a real stretch, the image rotation 90° off."""
+    L = np.diag([1.12, 0.96]) @ linear_part(make_pose(0.6))
+    gt = [IDENTITY, pose_from_matrix(L, np.array([6.0, -3.0]))]
+    return _stack(gt, m=45, seed=6, spread=(60.0, 60.0)), [
+        gt[0],
+        compose_poses(gt[1], make_pose(90.0)),
+    ]
+
+
+def _real_stretch():
+    """Two sections that match under a pose with a real stretch (the scale check keeps it)."""
+    L = np.diag([1.12, 0.96]) @ linear_part(make_pose(0.6))
+    gt = [IDENTITY, pose_from_matrix(L, np.array([6.0, -3.0]))]
+    return _stack(gt, m=45, seed=6, spread=(60.0, 60.0)), gt
+
+
+@pytest.mark.parametrize(
+    "stage", ["stitch with a rescue", "stitch with a stretch", "rescue", "scale check"]
+)
+def test_every_warp_uses_the_run_s_settings(monkeypatch, stage):
+    # The rescue and the scale check judge a pose by warping with it; they warp as the main
+    # pass and the re-warp do, with the run's settings.
+    seen = set()
+    real = core._warp_cut
+
+    def spy(ref_eps, mov_eps, rel, cut):
+        seen.add((cut.warp, cut.cut_vertical_jog_rho))
+        return real(ref_eps, mov_eps, rel, cut)
+
+    monkeypatch.setattr(core, "_warp_cut", spy)
+    if stage == "stitch with a rescue":
+        coords, bad = _overfit_stretch()
+        assert stitch_sections(coords, coarse_poses=bad, workers=1, **_RUN_WARP).rescues
+    elif stage == "stitch with a stretch":
+        # The scale check scores rotation alone with a fresh warp, and keeps the stretch.
+        coords, poses = _real_stretch()
+        result = stitch_sections(coords, coarse_poses=poses, workers=1, **_RUN_WARP)
+        assert not result.rescues and not result.scale_gates
+    elif stage == "rescue":
+        coords, bad = _spun_with_a_stretch()
+        _, rescues = core.rescue_coarse_poses(
+            coords, bad, [0.0], match_gate=0.3, search_kwargs={"use_cpd": True}, **_RUN_WARP
+        )
+        assert rescues
+    else:
+        coords, bad = _overfit_stretch()
+        assert core.gate_coarse_scale(coords, bad, **_RUN_WARP)[1]
+    assert seen == {(WarpSettings(omega_max=0.3, tangent_weight=0.4), 1.5)}
+
+
 def test_rescue_recovers_anisotropy_when_image_failed():
     # Image coarse failed (section 1 spun 90° wrong) AND the dense MTs correspond under a
     # genuine ANISOTROPIC gt. The rescue must recover BOTH the rotation and the anisotropy,

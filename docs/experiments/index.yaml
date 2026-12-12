@@ -116,3 +116,11 @@ experiments:
     refs: ["docs/experiments/EXP-014-speed-with-the-same-output.md", "CHANGELOG.md [1.12.0]"]
     output: "Shipped in 1.12.0. Time was in per-end Python loops (duplicate ends, cost matrix, join decision on every pair of ends) and in cuts run one after another. Arrays with a k-d tree, the join decision on candidate pairs only (sums still over full rows, same rounding; one Monopoles cut 13.8 -> 2.1 s), and one cut per worker process. On macOS output byte-identical to 1.11.0 on four stacks at downscale 4 (8 workers and one) and at full resolution. Full resolution, Monopoles: mt-warp 601.6 -> 63.7 s, image fill 249.1 -> 65.4 s, run 28.8 -> 16.8 min; the export (unchanged) is now 75% of it. With OpenBLAS (Linux containers, x86 Haswell kernels and ARM) last bits can differ from 1.11.0 and between the main process and a worker; tests compare with a tolerance there, 697 passed."
     source: local-scratch
+  - id: EXP-015
+    date: "2026-12-12"
+    intent: "The rotation rescue and the stretch check warped with the library's default settings while the run used its own: what changes when they warp as the run does?"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-015-rescue-and-stretch-check-with-the-run-s-warp.md", "CHANGELOG.md [1.12.0]"]
+    output: "Shipped in 1.12.0. Curated, MaleMeiosis and FemalePN byte-identical. Monopoles changes at its one rescue (sec01->sec02): stretch 1.030 x 0.926 -> 1.031 x 0.928, the same 1,038 joins and 86% match, sec02 moved by a median of 46 Å (corners up to 349 Å). Pose from the joins' affine 225 -> 239 Å RMS (joins scatter 313 Å): consistency, not accuracy."
+    source: local-scratch

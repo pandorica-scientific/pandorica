@@ -315,6 +315,7 @@ def register_section_stack(
         overall accept flag (all interfaces certified).
     """
     n = len(coords_list)
+    check_section_names(section_names, n)
     if n < 2:
         return StitchResult(poses=[IDENTITY] * max(n, 1), interfaces=[], accepted=n <= 1)
 
@@ -376,6 +377,12 @@ class RegisteredCut(NamedTuple):
 
 def _failed_cut(reason: str) -> RegisteredCut:
     return RegisteredCut(_failed_interface(reason), (np.empty((0, 2)), np.empty((0, 2))), 0.0)
+
+
+def check_section_names(section_names: Sequence[str] | None, n: int) -> None:
+    """Raise a ``ValueError`` unless ``section_names`` is ``None`` or names all ``n`` sections."""
+    if section_names is not None and len(section_names) != n:
+        raise ValueError(f"{len(section_names)} section names for {n} sections")
 
 
 def _cut_label(k: int, names: Sequence[str] | None = None) -> str:
@@ -656,6 +663,7 @@ def register_warps_to_coarse(
         warp-less (but pose-accepted) record — the image-fill stage covers them.
     """
     n = len(coords_list)
+    check_section_names(section_names, n)
     if n < 2:
         base = list(coarse_poses) if coarse_poses else [IDENTITY]
         return StitchResult(poses=base, interfaces=[], accepted=n <= 1)
@@ -689,6 +697,7 @@ def warp_cuts(
     :param section_names: the names of the sections, so that a cut that fails is named as
         the log names it (``"a->b"``); by default it is named by its index.
     """
+    check_section_names(section_names, len(coords_list))
     cuts = list(cuts)
     tasks = [
         (
@@ -843,6 +852,12 @@ def rescue_coarse_poses(
     face_zone_A: float = FACE_ZONE_A,
     match_gate: float = 0.3,
     search_kwargs=None,
+    warp_eps: float = 0.05,
+    warp_omega_max: float = 1.0,
+    warp_tangent_weight: float = 0.0,
+    cut_vertical_jog_rho: float = 2.0,
+    warp_grid_n: int = 48,
+    warp_pad: float = 0.1,
     pool: CutPool = SERIAL,
     section_names: Sequence[str] | None = None,
     **match_kwargs,
@@ -863,6 +878,9 @@ def rescue_coarse_poses(
         :func:`register_warps_to_coarse` pass (length ``n-1``).
     :param search_kwargs: forwarded to :func:`global_rotation_search` (e.g.
         ``{"use_cpd": True, ...}`` for the decoy-robust multi-seed search).
+    :param warp_eps / warp_omega_max / warp_tangent_weight / cut_vertical_jog_rho / warp_grid_n /
+        warp_pad: the warp of the main pass (see :func:`register_warps_to_coarse`): a pose is
+        judged by warping with it as the main pass does.
     :param section_names: the names of the sections, so that a cut that fails is named as
         the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that re-estimate the interfaces (see
@@ -873,10 +891,16 @@ def rescue_coarse_poses(
         where ``aniso`` is the recovered ``(sx, sy)`` or ``None``.
     """
     n = len(coords_list)
+    check_section_names(section_names, n)
     if n < 2:
         return list(coarse_poses), []
     rels = [compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1]) for k in range(n - 1)]
-    cut = CutSettings(face_zone_A=face_zone_A, match=MatchSettings(**match_kwargs))
+    cut = CutSettings(
+        face_zone_A=face_zone_A,
+        match=MatchSettings(**match_kwargs),
+        warp=WarpSettings(warp_eps, warp_omega_max, warp_grid_n, warp_pad, warp_tangent_weight),
+        cut_vertical_jog_rho=cut_vertical_jog_rho,
+    )
     low = [
         k for k in range(min(n - 1, len(match_fractions))) if not match_fractions[k] >= match_gate
     ]
@@ -960,6 +984,12 @@ def gate_coarse_scale(
     scale_margin: float = _SCALE_GATE_MARGIN,
     min_sv_dev: float = _SCALE_GATE_MIN_SV_DEV,
     full_match_fractions=None,
+    warp_eps: float = 0.05,
+    warp_omega_max: float = 1.0,
+    warp_tangent_weight: float = 0.0,
+    cut_vertical_jog_rho: float = 2.0,
+    warp_grid_n: int = 48,
+    warp_pad: float = 0.1,
     pool: CutPool = SERIAL,
     section_names: Sequence[str] | None = None,
     **match_kwargs,
@@ -985,7 +1015,11 @@ def gate_coarse_scale(
     :param full_match_fractions: optional per-interface ``match_fraction_search`` from the first
         :func:`register_warps_to_coarse` pass, reused as the full-pose score (``None`` per
         entry forces a fresh score — pass ``None`` for any rescued interface whose rel
-        changed). Saves one bootstrap registration per scored interface, exactly.
+        changed). Saves one bootstrap registration per scored interface, exactly: the main
+        pass warped with the same settings.
+    :param warp_eps / warp_omega_max / warp_tangent_weight / cut_vertical_jog_rho / warp_grid_n /
+        warp_pad: the warp of the main pass (see :func:`register_warps_to_coarse`): a pose is
+        judged by warping with it as the main pass does.
     :param section_names: the names of the sections, so that a cut that fails is named as
         the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that score the interfaces (see :func:`.parallel.cut_pool`); by
@@ -995,10 +1029,16 @@ def gate_coarse_scale(
         logging.
     """
     n = len(coords_list)
+    check_section_names(section_names, n)
     if n < 2:
         return list(coarse_poses), []
     rels = [compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1]) for k in range(n - 1)]
-    cut = CutSettings(face_zone_A=face_zone_A, match=MatchSettings(**match_kwargs))
+    cut = CutSettings(
+        face_zone_A=face_zone_A,
+        match=MatchSettings(**match_kwargs),
+        warp=WarpSettings(warp_eps, warp_omega_max, warp_grid_n, warp_pad, warp_tangent_weight),
+        cut_vertical_jog_rho=cut_vertical_jog_rho,
+    )
     scored, tasks = [], []
     for k in range(n - 1):
         rel = rels[k]

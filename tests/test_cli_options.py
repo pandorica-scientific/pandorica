@@ -55,15 +55,18 @@ class _Stop(Exception):
     pass
 
 
-def test_run_stitch_passes_the_section_names(monkeypatch, tmp_path):
+@pytest.mark.parametrize("with_volumes", [False, True])
+def test_run_stitch_passes_the_section_names(monkeypatch, tmp_path, with_volumes):
     from pandorica.stitch import cli as stitch_cli
+    from pandorica.stitch import image_pose
     from pandorica.stitch.dataset import Dataset, Section
+    from pandorica.stitch.transform.solver import IDENTITY
 
     sections = [
         Section(
             name=f"sec0{i}",
             index=i,
-            image_path=None,
+            image_path=str(tmp_path / f"sec0{i}.am") if with_volumes else None,
             coord_path=f"sec0{i}.am",
             coords=np.array([[i, 0.0, 0.0, 0.0], [i, 0.0, 0.0, 100.0]]),
             pixel_size_full=23.2,
@@ -81,6 +84,21 @@ def test_run_stitch_passes_the_section_names(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(stitch_cli, "stack_formats_line", lambda ds: "amira")
     monkeypatch.setattr(stitch_cli, "stitch_sections", capture)
+    monkeypatch.setattr(image_pose, "image_only_poses", lambda ds, **kw: [IDENTITY] * len(ds))
     with pytest.raises(_Stop):
         stitch_cli.run_stitch(str(tmp_path), str(tmp_path / "out"), log=lambda line: None)
     assert seen["section_names"] == ["sec00", "sec01", "sec02"]
+
+
+def test_an_error_with_square_brackets_is_printed_as_it_is(monkeypatch, tmp_path):
+    # Rich reads [word] as a style and [/x] as a closing tag: a folder named like that must
+    # still show in the message, and must not raise a second error over the first.
+    def fail(**kwargs):
+        err = ValueError("cannot read /data/[sec]/f.am [/x]")
+        err.add_note("in [b]s1->s2")
+        raise err
+
+    monkeypatch.setattr("pandorica.stitch.cli.run_stitch", fail)
+    res = CliRunner().invoke(cli.main, ["stitch", "--input-dir", str(tmp_path)])
+    assert res.exit_code == 1
+    assert "/data/[sec]/f.am [/x]" in res.output and "in [b]s1->s2" in res.output

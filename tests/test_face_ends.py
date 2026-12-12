@@ -12,6 +12,7 @@ that code, kept here so the array version is checked against it value for value:
 must give byte-identical results.
 """
 
+import copy
 import pickle
 
 import numpy as np
@@ -187,6 +188,9 @@ def test_face_ends_cannot_be_changed_in_place():
         "moved": ends.moved(make_pose(10.0, 5.0, -3.0)),
         "with_xy": ends.with_xy(ends.xy + 1.0),
         "pickled": pickle.loads(pickle.dumps(ends)),
+        # Protocol 5 keeps a read-only array read-only by itself; these two need __reduce__.
+        "pickled with protocol 4": pickle.loads(pickle.dumps(ends, protocol=4)),
+        "deep copy": copy.deepcopy(ends),
     }
     for how, e in made.items():
         for name, array in _all_arrays(e).items():
@@ -195,8 +199,9 @@ def test_face_ends_cannot_be_changed_in_place():
             assert not array.flags.writeable, (how, name)
 
 
-def test_face_ends_leave_the_given_arrays_writable():
+def test_face_ends_keep_their_own_copy_of_the_given_arrays():
     pos = np.zeros((2, 3))
     ends = FaceEnds(np.arange(2), np.zeros(2, np.int8), pos, np.ones((2, 3)), np.zeros(2))
-    pos[0, 0] = 1.0  # the caller's own array stays theirs
-    assert pos.flags.writeable and not ends.pos.flags.writeable
+    assert ends.xy[0, 0] == 0.0
+    pos[0, 0] = 1.0  # the caller's array stays theirs and writable; the ends do not change
+    assert ends.pos[0, 0] == 0.0 and ends.xy[0, 0] == 0.0

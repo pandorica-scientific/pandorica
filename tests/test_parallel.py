@@ -311,3 +311,58 @@ def test_a_failing_cut_is_named_by_its_sections(monkeypatch, image_coarse):
             workers=1,
         )
     assert "in s1->s2" in err.value.__notes__
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "stitch_sections",
+        "register_section_stack",
+        "register_warps_to_coarse",
+        "warp_cuts",
+        "rescue_coarse_poses",
+        "gate_coarse_scale",
+    ],
+)
+def test_section_names_must_name_every_section(stage):
+    gt = _coarse_chain(3)
+    coords = _stack(gt, m=30, seed=5, spread=(60.0, 60.0))
+    names = ["s0", "s1"]
+    calls = {
+        "stitch_sections": lambda: stitch_sections(coords, coarse_poses=gt, section_names=names),
+        "register_section_stack": lambda: core.register_section_stack(
+            coords, [0.0, 0.0], section_names=names
+        ),
+        "register_warps_to_coarse": lambda: core.register_warps_to_coarse(
+            coords, gt, section_names=names
+        ),
+        "warp_cuts": lambda: core.warp_cuts(
+            coords, gt, [0], core.CutSettings(), section_names=names
+        ),
+        "rescue_coarse_poses": lambda: core.rescue_coarse_poses(
+            coords, gt, [1.0, 1.0], section_names=names
+        ),
+        "gate_coarse_scale": lambda: core.gate_coarse_scale(coords, gt, section_names=names),
+    }
+    with pytest.raises(ValueError, match="2 section names for 3 sections"):
+        calls[stage]()
+
+
+def test_the_re_warp_after_a_rescue_names_its_cuts(monkeypatch):
+    from pandorica.stitch.pipeline import stitcher
+
+    seen = []
+    real = stitcher.warp_cuts
+
+    def spy(*args, **kwargs):
+        seen.append(args[6] if len(args) > 6 else kwargs.get("section_names"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(stitcher, "warp_cuts", spy)
+    gt = _coarse_chain(2)
+    coords = _stack(gt, m=45, seed=5, spread=(60.0, 60.0))
+    R, t = linear_part(gt[1]), np.array([gt[1].tx, gt[1].ty])
+    S, c0 = np.diag([1.16, 0.97]), np.array([5000.0, 0.0])
+    bad = [gt[0], pose_from_matrix(R @ S, R @ ((np.eye(2) - S) @ c0) + t)]
+    assert stitch_sections(coords, coarse_poses=bad, section_names=["a", "b"], workers=1).rescues
+    assert seen == [["a", "b"]]

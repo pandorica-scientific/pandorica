@@ -12,7 +12,9 @@
   32 GB, export on the MPS graphics device. Scripts (local, not in git): `scratch-workspace/speed/`
   (`profile_mt_fill.py`, `profile_cut.py`, `run_set.sh`, `check_all.sh`, `check_workers1.sh`,
   `bench_full.sh`, `compare_runs.py`); outputs on the external drive under
-  `pandorica_data/scratch-workspace/speed/` and `pandorica_data/<stack>/output_1.12.0/`.
+  `pandorica_data/scratch-workspace/speed/` and `pandorica_data/<stack>/output_1.12.0/`. The
+  outputs of this work were byte-identical to `output_1.11.0/`; `output_1.12.0/` was later
+  replaced by the run of EXP-015, which differs on Monopoles.
 
 ## Question
 

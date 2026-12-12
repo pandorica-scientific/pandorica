@@ -201,7 +201,8 @@ interface (a near-round slice with no clear outline) the image can occasionally
 read the rotation badly wrong. The fibres are the safety net: when the matched
 fraction collapses — the tell-tale of a wrong coarse move — the tool re-estimates
 the rotation *and* the x/y stretch straight from the dense microtubule stubs, and
-adopts that only when it clearly matches better. So a single bad image reading
+adopts that only when it clearly matches better, judged with the same warp the rest of
+the run uses. So a single bad image reading
 does not sink the interface; the fibres correct it.
 
 ---

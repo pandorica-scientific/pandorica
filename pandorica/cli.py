@@ -162,7 +162,8 @@ def _summary_panel(console: Console, written: dict) -> None:
 
 
 def _error_panel(console: Console, message: str, title: str = "error") -> None:
-    console.print(Panel(message, title=title, border_style="red", expand=False))
+    # Plain text, not markup: a path or a note can hold square brackets.
+    console.print(Panel(Text(message), title=title, border_style="red", expand=False))
 
 
 # ---------------------------------------------------------------------------

@@ -36,10 +36,10 @@ DIR_LEN_A = 1000.0
 
 
 def _read_only(array) -> np.ndarray:
-    """A read-only view of ``array``; the array itself is left writable."""
-    view = np.asarray(array).view()
-    view.flags.writeable = False
-    return view
+    """A read-only copy of ``array``; the array given is left as it was."""
+    own = np.array(array)
+    own.flags.writeable = False
+    return own
 
 
 @dataclass(frozen=True, eq=False)
@@ -54,8 +54,8 @@ class FaceEnds:
         (``float64 [n, 3]``).
     :param zgap: the tip's distance from the face in Å (``float64 [n]``).
 
-    The arrays are read-only views, so the cached :attr:`xy` cannot go stale; the arrays given
-    stay as they were.
+    The arrays are read-only copies of the ones given, so the cached :attr:`xy` cannot go
+    stale; the arrays given stay as they were.
     """
 
     ids: np.ndarray
@@ -70,7 +70,7 @@ class FaceEnds:
 
     def __reduce__(self):
         # Rebuilt through __init__ in a worker, so the copy is read-only too.
-        return FaceEnds, (self.ids, self.end, self.pos, self.dir, self.zgap)
+        return type(self), (self.ids, self.end, self.pos, self.dir, self.zgap)
 
     @classmethod
     def empty(cls) -> "FaceEnds":

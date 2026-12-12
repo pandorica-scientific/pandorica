@@ -1009,7 +1009,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
           <p><b>Scale gate.</b> For every interface whose relative pose stretches or shrinks by more than 5% along either axis, the bootstrapped match is scored with the full pose and with rotation alone (rotated in place about the ends' centre). If rotation alone reaches 0.30 and beats the full pose by more than 0.10, the stretch is dropped. This is the only check on the stretch: real sections can differ in area by up to 17% (FemalePN), so a stretch is not judged by its size.</p>
         </div>
       </div>
-      <p>Afterwards only the changed interfaces are matched and warped again; the others keep their first-pass result, because their relative poses did not change.</p>
+      <p>Both checks match and warp with the run's own settings, as the main pass does (from 1.12.0; before, with the library's defaults, EXP-015). Afterwards only the changed interfaces are matched and warped again; the others keep their first-pass result, because their relative poses did not change.</p>
     </div>
 
     <!-- Image fill -->
@@ -1169,6 +1169,10 @@ pandorica stitch --input-dir path/to/sections --dev    # and stream every detail
       <div class="stand-row">
         <span class="status ok">Measured</span>
         <p><b>Speed with the same output</b> (EXP-014): matching on arrays with a k-d tree, the join decision fitted on candidate pairs only, and one cut per worker process. On Monopoles at full resolution the microtubule warp takes 64 s in place of 602 and the image fill 65 s in place of 249; the run 16.8 minutes in place of 28.8. On macOS the four test stacks give the same bytes as before, with one worker or eight; with OpenBLAS (Linux, Windows) the last bits of a few numbers can differ, the decisions measured in Linux containers did not.</p>
+      </div>
+      <div class="stand-row">
+        <span class="status ok">Measured</span>
+        <p><b>Rescue and stretch check with the run's warp</b> (EXP-015): the two checks used the library's default warp settings while the run used its own. With the run's settings three test stacks do not change; on Monopoles the one rescued cut keeps its 1,038 joins and sec02 moves by a median of 46 Å. The new pose is no closer to the joins than the old one: the change is for consistency.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
