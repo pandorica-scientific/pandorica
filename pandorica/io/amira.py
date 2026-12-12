@@ -39,7 +39,7 @@ from os.path import isfile, join, split, splitext
 import numpy as np
 
 from pandorica._version import version as __version__
-from pandorica.io._raw import RawVolume
+from pandorica.io._raw import PartialFileWriter, RawVolume, copy_slab_files
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -1405,6 +1405,37 @@ def _lattice_header_lines(
     return out
 
 
+class AmiraVolumeWriter(PartialFileWriter):
+    """A binary little-endian AmiraMesh lattice, written as its slices come.
+
+    :meth:`write` takes raw C-order little-endian bytes of ``dtype`` (``uint8``, ``int16``,
+    ``uint16`` or ``float32``) in Z order; the file is ``path`` only once all of
+    ``shape`` = ``(nz, ny, nx)`` came (see :class:`~pandorica.io._raw.PartialFileWriter`).
+    The header is written with ``"\\n"`` line ends on every system.
+    """
+
+    def __init__(
+        self,
+        path: str,
+        shape: tuple[int, int, int],
+        pixel_size_A: float,
+        *,
+        dtype=np.uint8,
+        header: list[str] | None = None,
+    ):
+        if not str(path).endswith(".am"):
+            raise ValueError(f"volume path must end in .am: {path!r}")
+        nz, ny, nx = (int(v) for v in shape)
+        self._head = _lattice_header_lines(nz, ny, nx, pixel_size_A, header, dtype=dtype)
+        super().__init__(path, nz * ny * nx * np.dtype(dtype).itemsize)
+
+    def _begin(self, f) -> None:
+        f.write("".join(line + "\n" for line in self._head).encode("utf-8"))
+
+    def _finish(self, f) -> None:
+        f.write(b"\n")
+
+
 def write_amira_volume_streamed(
     p: str,
     slabs: Iterable[str],
@@ -1419,22 +1450,11 @@ def write_amira_volume_streamed(
     Each path in ``slabs`` is a raw C-order little-endian dump of ``dtype`` (``uint8``,
     ``int16``, ``uint16`` or ``float32``) holding a contiguous block of Z-slices;
     concatenated in order they form the ``(nz, ny, nx)`` lattice. The header names the
-    type. Peak memory is a small constant — no array is materialised in RAM.
+    type. Peak memory is a small constant — no array is materialised in RAM. Slabs that do
+    not hold exactly the lattice's bytes raise ``ValueError`` (see :class:`AmiraVolumeWriter`).
     """
-    import shutil
-
-    if not p.endswith(".am"):
-        raise ValueError(f"volume path must end in .am: {p!r}")
-    nz, ny, nx = shape
-    head_lines = _lattice_header_lines(nz, ny, nx, pixel_size_A, header, dtype=dtype)
-    with open(p, "w", encoding="utf-8") as f:
-        for line in head_lines:
-            f.write(line + "\n")
-    with open(p, "ab") as out:
-        for sp in slabs:
-            with open(sp, "rb") as src:
-                shutil.copyfileobj(src, out, length=1 << 20)
-        out.write(b"\n")
+    with AmiraVolumeWriter(p, shape, pixel_size_A, dtype=dtype, header=header) as w:
+        copy_slab_files(slabs, w)
 
 
 # ---------------------------------------------------------------------------
@@ -1549,6 +1569,7 @@ def sort_tomogram_files(path: str) -> tuple[list[str], list[str | None]]:
 
 __all__ = [
     "AmiraFormatError",
+    "AmiraVolumeWriter",
     "LazyAmiraVolume",
     "SerialSectionStack",
     "SpatialGraph",

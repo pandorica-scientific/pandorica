@@ -30,7 +30,7 @@ from os import path as _osp
 
 import numpy as np
 
-from pandorica.io._raw import RawVolume, f32, is_placeholder
+from pandorica.io._raw import PartialFileWriter, RawVolume, copy_slab_files, f32, is_placeholder
 
 IMOD_STAMP = 1146047817  # "IMOD" stamp at byte 152: the file was written by IMOD
 
@@ -336,6 +336,92 @@ def _header_bytes(
     return bytes(h)
 
 
+class MrcVolumeWriter(PartialFileWriter):
+    """A little-endian MRC volume, as IMOD writes them, written as its slices come.
+
+    :meth:`write` takes raw C-order little-endian bytes of ``dtype`` in Z order. The mode
+    follows ``dtype`` (``uint8`` 0, ``int16`` 1, ``float32`` 2, ``uint16`` 6, ``float16``
+    12). 8-bit data are stored as signed bytes (value − 128) with IMOD's signed-byte flag, as
+    IMOD 5.1 writes them, so IMOD reads back the same 0–255 values. The minimum, maximum, mean
+    and standard deviation of the stored values are gathered while writing, in pieces of
+    1 MiB counted from the start of each slab (:meth:`end_slab` marks a slab's end), and the
+    header is rewritten at the end. The file is ``path`` only once all of ``shape`` came (see
+    :class:`~pandorica.io._raw.PartialFileWriter`).
+
+    :param label: text for the first header label, after ``pandorica <version>``.
+    """
+
+    def __init__(
+        self,
+        path: str,
+        shape: tuple[int, int, int],
+        pixel_size_A: float,
+        *,
+        dtype,
+        label: str | None = None,
+    ):
+        from pandorica._version import version
+
+        self._mode = _write_mode(dtype)
+        self._stored = np.dtype("i1") if self._mode == 0 else np.dtype(dtype).newbyteorder("<")
+        self._text = f"pandorica {version}" + (f": {label}" if label else "")
+        self._shape = tuple(int(v) for v in shape)
+        self._px = pixel_size_A
+        # Pieces as 1.11.0 read them back from its slab files, so the float64 sums, and the
+        # header, come out the same.
+        self._piece = (1 << 20) - ((1 << 20) % self._stored.itemsize)
+        self._left = b""  # the start of a piece, carried to the next write
+        self._n = 0
+        self._lo, self._hi, self._total, self._total_sq = np.inf, -np.inf, 0.0, 0.0
+        nz, ny, nx = self._shape
+        super().__init__(path, nz * ny * nx * self._stored.itemsize)
+
+    def _begin(self, f) -> None:
+        f.write(bytes(1024))
+
+    def _data(self, view: memoryview) -> None:
+        at = 0
+        if self._left:
+            at = self._piece - len(self._left)
+            self._left += bytes(view[:at])
+            if len(self._left) < self._piece:
+                return
+            self._add_piece(self._left)
+            self._left = b""
+        while len(view) - at >= self._piece:
+            self._add_piece(view[at : at + self._piece])
+            at += self._piece
+        if at < len(view):
+            self._left = bytes(view[at:])
+
+    def _slab_end(self) -> None:
+        if self._left:
+            self._add_piece(self._left)
+            self._left = b""
+
+    def _add_piece(self, buf) -> None:
+        if self._mode == 0:  # unsigned 0..255 -> signed -128..127
+            buf = (np.frombuffer(buf, dtype=np.uint8) ^ np.uint8(0x80)).tobytes()
+        vals = np.frombuffer(buf, dtype=self._stored).astype(np.float64)
+        if vals.size:
+            self._lo, self._hi = min(self._lo, vals.min()), max(self._hi, vals.max())
+            self._total += vals.sum()
+            self._total_sq += np.square(vals).sum()
+            self._n += vals.size
+        self._f.write(buf)
+
+    def _finish(self, f) -> None:
+        n = self._n
+        mean = self._total / n if n else 0.0
+        rms = float(np.sqrt(max(self._total_sq / n - mean * mean, 0.0))) if n else 0.0
+        f.seek(0)
+        f.write(
+            _header_bytes(
+                self._shape, self._mode, self._px, (self._lo, self._hi, mean, rms), self._text
+            )
+        )
+
+
 def write_mrc_volume_streamed(
     p: str,
     slabs: Iterable[str],
@@ -349,44 +435,11 @@ def write_mrc_volume_streamed(
 
     Each path in ``slabs`` is a raw C-order little-endian dump of ``dtype`` holding a
     contiguous block of Z-slices; concatenated in order they form the ``(nz, ny, nx)``
-    volume. Peak memory is one 1 MiB chunk. The mode follows ``dtype`` (``uint8`` 0,
-    ``int16`` 1, ``float32`` 2, ``uint16`` 6, ``float16`` 12). 8-bit data are stored as
-    signed bytes (value − 128) with IMOD's signed-byte flag, as IMOD 5.1 writes them, so IMOD
-    reads back the same 0–255 values. The minimum, maximum, mean and standard deviation of
-    the stored values are gathered while writing and the header is rewritten at the end.
+    volume. Peak memory is one 1 MiB chunk. See :class:`MrcVolumeWriter` for the mode, the
+    8-bit storage and the header statistics; slabs that do not hold exactly the volume's
+    bytes raise ``ValueError``.
 
     :param label: text for the first header label, after ``pandorica <version>``.
     """
-    from pandorica._version import version
-
-    mode = _write_mode(dtype)
-    stored = np.dtype("i1") if mode == 0 else np.dtype(dtype).newbyteorder("<")
-    text = f"pandorica {version}" + (f": {label}" if label else "")
-    nz, ny, nx = shape
-    n = 0
-    lo, hi, total, total_sq = np.inf, -np.inf, 0.0, 0.0
-    chunk = (1 << 20) - ((1 << 20) % stored.itemsize)
-    with open(p, "wb") as out:
-        out.write(bytes(1024))
-        for sp in slabs:
-            with open(sp, "rb") as src:
-                while True:
-                    buf = src.read(chunk)
-                    if not buf:
-                        break
-                    if mode == 0:  # unsigned 0..255 -> signed -128..127
-                        u = np.frombuffer(buf, dtype=np.uint8) ^ np.uint8(0x80)
-                        buf = u.tobytes()
-                    vals = np.frombuffer(buf, dtype=stored).astype(np.float64)
-                    if vals.size:
-                        lo, hi = min(lo, vals.min()), max(hi, vals.max())
-                        total += vals.sum()
-                        total_sq += np.square(vals).sum()
-                        n += vals.size
-                    out.write(buf)
-        if n != nz * ny * nx:
-            raise ValueError(f"{_osp.basename(p)}: slabs hold {n} values, expected {nz * ny * nx}")
-        mean = total / n if n else 0.0
-        rms = float(np.sqrt(max(total_sq / n - mean * mean, 0.0))) if n else 0.0
-        out.seek(0)
-        out.write(_header_bytes(shape, mode, pixel_size_A, (lo, hi, mean, rms), text))
+    with MrcVolumeWriter(p, shape, pixel_size_A, dtype=dtype, label=label) as w:
+        copy_slab_files(slabs, w)

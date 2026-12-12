@@ -18,7 +18,12 @@ Arrays always come out in this machine's byte order, whatever the file's.
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Iterable
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
 from os import path as _osp
+from os import remove, replace
 
 import numpy as np
 
@@ -41,6 +46,204 @@ def f32(x: float) -> float:
     header gives it, and the same data stitch the same in either format.
     """
     return float(str(np.float32(x)))
+
+
+class PartialFileWriter:
+    """A file written as its data come, that exists under its name only when complete.
+
+    The base of the volume writers. The bytes go to ``<path>.partial``; :meth:`close` checks
+    that all ``nbytes`` data bytes came and then renames the file to ``path``, replacing an
+    earlier file there only at that moment. An error, a wrong byte count or :meth:`abort`
+    removes the partial file. If the rename itself fails (on Windows, an earlier file open in
+    another program), the partial file is kept and the error names it.
+
+    Subclasses implement ``_begin(f)`` (the header, before any data), ``_data(view)`` (a flat
+    byte view of one :meth:`write`), ``_slab_end()`` and ``_finish(f)`` (after the last data).
+    A context manager: leaving it normally closes, leaving it with an error aborts.
+    """
+
+    def __init__(self, path: str, nbytes: int):
+        self.path = str(path)
+        self.partial_path = self.path + ".partial"
+        self.nbytes = int(nbytes)
+        self.written = 0
+        self._done = False
+        self._f = open(self.partial_path, "wb")  # noqa: SIM115 - closed by close() or abort()
+        try:
+            self._begin(self._f)
+        except BaseException:
+            self.abort()
+            raise
+
+    def write(self, buf) -> None:
+        """Append the data bytes of ``buf`` (bytes, or any C-contiguous array or buffer)."""
+        view = memoryview(buf).cast("B")
+        if self.written + view.nbytes > self.nbytes:
+            raise ValueError(
+                f"{_osp.basename(self.path)}: {self.written + view.nbytes} data bytes, "
+                f"expected {self.nbytes}"
+            )
+        self._data(view)
+        self.written += view.nbytes
+
+    def end_slab(self) -> None:
+        """Mark the end of one slab of slices (a section): see the subclass."""
+        self._slab_end()
+
+    def close(self) -> None:
+        """Finish the file and give it its name; raises if a data byte is missing."""
+        if self._done:
+            return
+        try:
+            self._slab_end()
+            if self.written != self.nbytes:
+                raise ValueError(
+                    f"{_osp.basename(self.path)}: {self.written} data bytes written, "
+                    f"expected {self.nbytes}"
+                )
+            self._finish(self._f)
+            self._f.close()
+        except BaseException:
+            self.abort()
+            raise
+        self._done = True
+        try:
+            replace(self.partial_path, self.path)
+        except OSError as e:
+            raise OSError(
+                f"{_osp.basename(self.path)} is complete but could not replace the file of "
+                f"that name ({e}); the new volume is in {self.partial_path}"
+            ) from e
+
+    def abort(self) -> None:
+        """Stop writing and remove the partial file (nothing once the file was renamed)."""
+        if self._done:
+            return
+        self._done = True
+        with suppress(OSError):
+            self._f.close()
+        with suppress(OSError):
+            remove(self.partial_path)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if exc_type is None:
+            self.close()
+        else:
+            self.abort()
+        return False
+
+    def _begin(self, f) -> None:
+        pass
+
+    def _data(self, view: memoryview) -> None:
+        self._f.write(view)
+
+    def _slab_end(self) -> None:
+        pass
+
+    def _finish(self, f) -> None:
+        pass
+
+
+class BackgroundWriter:
+    """Hand a writer's ``write`` and ``end_slab`` calls to one background thread.
+
+    The caller goes on (warping the next chunk) while the drive writes. One worker runs
+    the calls in the order given, so the file cannot depend on timing. The caller waits
+    only while the bytes not yet written, plus the new buffer, would pass
+    ``max_pending_bytes``; one buffer is always accepted, however large. A buffer handed to
+    :meth:`write` belongs to the writer from then on: the caller must not change it.
+
+    A call that fails in the worker raises its own exception in the caller, at the next
+    :meth:`write`, :meth:`end_slab` or :meth:`close`; the caller never waits on a dead
+    worker, as it waits on the calls, not on a queue. Then, and on :meth:`abort` or an error
+    inside the ``with`` block, the calls not started are cancelled and the worker is waited
+    for before the sink is aborted, so the sink's file is not removed while it is written.
+
+    :param sink: a writer with ``write``, ``end_slab``, ``close`` and ``abort``, such as
+        :class:`PartialFileWriter`.
+    """
+
+    def __init__(self, sink, max_pending_bytes: int = 512 << 20):
+        self._sink = sink
+        self._max = int(max_pending_bytes)
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pandorica-writer")
+        self._pending: deque[tuple[Future, int]] = deque()
+        self._bytes = 0
+        self._closed = False
+
+    def write(self, buf) -> None:
+        self._submit(self._sink.write, buf, nbytes=memoryview(buf).nbytes)
+
+    def end_slab(self) -> None:
+        self._submit(self._sink.end_slab)
+
+    def close(self) -> None:
+        """Wait for every call, stop the worker and close the sink."""
+        if self._closed:
+            return
+        self._collect(wait_all=True)
+        self._closed = True
+        self._pool.shutdown(wait=True)
+        self._sink.close()
+
+    def abort(self) -> None:
+        """Cancel the calls not started, wait for the worker, then abort the sink."""
+        if self._closed:
+            return
+        self._closed = True
+        for fut, _ in self._pending:
+            fut.cancel()
+        self._pending.clear()
+        self._bytes = 0
+        try:
+            self._pool.shutdown(wait=True, cancel_futures=True)
+        finally:  # a second Ctrl-C while waiting must not leave the partial file behind
+            self._sink.abort()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if exc_type is None:
+            self.close()
+        else:
+            self.abort()
+        return False
+
+    def _submit(self, fn, *args, nbytes: int = 0) -> None:
+        if self._closed:
+            raise ValueError("the writer is closed")
+        self._collect(need=nbytes)
+        self._pending.append((self._pool.submit(fn, *args), nbytes))
+        self._bytes += nbytes
+
+    def _collect(self, need: int = 0, wait_all: bool = False) -> None:
+        """Take finished calls off the list, and wait for the oldest while ``need`` more
+        bytes would pass the bound (or for all, with ``wait_all``). A failed call aborts
+        the writer and raises its exception here."""
+        while self._pending and (
+            wait_all or self._pending[0][0].done() or self._bytes + need > self._max
+        ):
+            fut, n = self._pending.popleft()
+            self._bytes -= n
+            try:
+                fut.result()
+            except BaseException:
+                self.abort()
+                raise
+
+
+def copy_slab_files(slabs: Iterable[str], writer, block: int = 1 << 20) -> None:
+    """Feed each raw slab file to ``writer`` in ``block``-byte reads, ``end_slab()`` after each."""
+    for sp in slabs:
+        with open(sp, "rb") as src:
+            for buf in iter(lambda f=src: f.read(block), b""):
+                writer.write(buf)
+        writer.end_slab()
 
 
 class ZIndexedVolume:

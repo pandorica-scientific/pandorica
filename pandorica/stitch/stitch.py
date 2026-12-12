@@ -16,8 +16,7 @@ microtubule graphs, writing a single stitched ``.am`` volume + merged
 
 import json
 from collections.abc import Callable, Sequence
-from contextlib import suppress
-from os import makedirs, remove
+from os import makedirs
 from os.path import join
 
 import numpy as np
@@ -317,9 +316,10 @@ def _warp_volume_zblend(
     :param dtype: output data type. Linear interpolation stays within the input's range,
         and scipy rounds integer outputs to the nearest value, so no clipping is needed.
     :param out: optional writable binary file (anything with ``.write``): each warped
-        slice's bytes are written in order and only one slice is held in memory; the
-        file is returned. ``None`` returns the warped ``[Z, Hc, Wc]`` array. Unlike
-        :func:`pandorica.stitch.accel.warp_volume_torch`, an array is not accepted.
+        slice is handed to ``out.write`` in order as a fresh C-contiguous array that is not
+        used again (so a writer may keep it until written), and only one slice is held in
+        memory here; ``out`` is returned. ``None`` returns the warped ``[Z, Hc, Wc]`` array.
+        Unlike :func:`pandorica.stitch.accel.warp_volume_torch`, an array is not accepted.
     """
     z = volume.shape[0]
     hc, wc = grid.out_hw
@@ -343,7 +343,7 @@ def _warp_volume_zblend(
             .astype(dtype)
         )
         if stream:
-            out.write(np.ascontiguousarray(sl).tobytes())
+            out.write(np.ascontiguousarray(sl))
         else:
             out[k] = sl
     return out
@@ -441,12 +441,10 @@ def export_stitched(
         An Amira graph is written in binary (little-endian; float fields as 32-bit floats),
         as the Amira volume is.
     """
-    from pandorica.io.amira import (
-        write_amira_volume_streamed,
-        write_spatial_graph,
-    )
+    from pandorica.io._raw import BackgroundWriter
+    from pandorica.io.amira import AmiraVolumeWriter, write_spatial_graph
     from pandorica.io.imod import write_imod_model
-    from pandorica.io.mrc import write_mrc_volume_streamed
+    from pandorica.io.mrc import MrcVolumeWriter
     from pandorica.stitch.dataset import graph_output_format, stack_volume_type
 
     def _tick(msg: str, frac: float) -> None:
@@ -470,13 +468,16 @@ def export_stitched(
 
     # -- pixel size + nominal frame from the first section that has a volume ---
     # Opening a section reads only its header. When a volume is written, every section
-    # is opened here, so a bad file fails before any section is warped.
+    # is opened here, so a bad file fails before any section is warped, and the slice
+    # counts give the stitched volume's size before its first byte is written.
     px = 1.0
     h = w = None
-    for s in dataset.sections:
+    n_slices = [0] * len(dataset.sections)
+    for i, s in enumerate(dataset.sections):
         if not s.has_volume():
             continue
         v0 = s.open_volume(downscale=downscale)
+        n_slices[i] = v0.shape[0]
         if h is None:
             px = s.pixel_size
             h, w = v0.shape[1], v0.shape[2]
@@ -570,40 +571,56 @@ def export_stitched(
             else:
                 log.append(f"GPU chunk    : {effective_chunk} slices  (manual)")
 
-        full_z = 0
-        temp = []
-        for i, s in enumerate(dataset.sections):
-            _tick(f"warping {s.name}", i / max(n, 1))
-            if not s.has_volume():
-                log.append(f"  [{i}] {s.name}: no volume — skipped")
-                continue
-            # Read slab by slab: the warp asks for one slice (CPU) or one chunk (GPU) at a
-            # time, so the whole input volume is never in memory.
-            vol = s.open_volume(downscale=downscale)
-            z_thickness[i] = vol.shape[0]
-            z_origin[i] = float(s.origin[2])
-            on_slices[i] = True
-            wb, wt = _section_warp(i), _upper_warp(i)
-            # Stream the warped section straight to a raw temp via f.write — regular
-            # file I/O goes through the OS page cache, NOT process RSS, so nothing
-            # larger than one GPU chunk is held in memory (a memmap, by contrast,
-            # keeps its pages resident). Assembled into the output file by the writer below.
-            tf = join(output_dir, f"_tmp_sec{i:02d}.dat")
-            with open(tf, "wb") as fout:
-                # The warp fields of this section on the node grid (canvas px): the low-Z
-                # face carries +½·W[i-1] (its own interface), the high-Z face -½·W[i] (the
-                # next interface), blended linearly through Z with the weight the graph
-                # uses. The volume samples through the EXACT inverse of the displacement
-                # the graph applies (_SliceInverse), so a microtubule and the image of it
-                # land on the same output pixel.
-                bottom = (
-                    0.5 * grid.field(FramedWarp(wb, _frame_off(i - 1), px))
-                    if wb is not None
-                    else None
-                )
-                top = (
-                    -0.5 * grid.field(FramedWarp(wt, _frame_off(i), px)) if wt is not None else None
-                )
+        full_z = sum(n_slices)
+        # Every section is warped straight into the stitched volume's file, in Z order: the
+        # writer streams the bytes to "<name>.partial" and gives the file its name only once
+        # complete (an error removes it). It writes on a background thread, so the next
+        # chunk is warped while the drive writes; it holds at most 512 MiB of warped slices
+        # (or one chunk) not yet written.
+        if vol_fmt == "mrc":
+            vol_path = join(output_dir, "stitched_volume.mrc")
+            sink = MrcVolumeWriter(
+                vol_path, (full_z, hc, wc), px, dtype=out_dtype, label="stitched volume"
+            )
+        else:
+            vol_path = join(output_dir, "stitched_volume.am")
+            sink = AmiraVolumeWriter(vol_path, (full_z, hc, wc), px, dtype=out_dtype)
+        writer = BackgroundWriter(sink)
+
+        # The warp field of interface k on the node grid, in section k's frame (canvas px).
+        # It serves two faces, the top of section k and the bottom of section k+1, so it is
+        # evaluated once and dropped when both are done.
+        fields: dict[int, np.ndarray | None] = {}
+
+        def _face_field(k: int) -> np.ndarray | None:
+            if k not in fields:
+                wk = _iface_warp(k)
+                fields[k] = None if wk is None else grid.field(FramedWarp(wk, _frame_off(k), px))
+            return fields[k]
+
+        with writer:
+            for i, s in enumerate(dataset.sections):
+                _tick(f"warping {s.name}", i / max(n, 1))
+                if not s.has_volume():
+                    log.append(f"  [{i}] {s.name}: no volume — skipped")
+                    continue
+                # Read slab by slab: the warp asks for one slice (CPU) or one chunk (GPU) at
+                # a time, so the whole input volume is never in memory.
+                vol = s.open_volume(downscale=downscale)
+                z_thickness[i] = vol.shape[0]
+                z_origin[i] = float(s.origin[2])
+                on_slices[i] = True
+                wb, wt = _section_warp(i), _upper_warp(i)
+                # The warp fields of this section: the low-Z face carries +½·W[i-1] (its own
+                # interface), the high-Z face -½·W[i] (the next interface), blended linearly
+                # through Z with the weight the graph uses. The volume samples through the
+                # EXACT inverse of the displacement the graph applies (_SliceInverse), so a
+                # microtubule and the image of it land on the same output pixel.
+                f_low, f_high = _face_field(i - 1), _face_field(i)
+                for k in [k for k in fields if k < i]:
+                    del fields[k]
+                bottom = 0.5 * f_low if f_low is not None else None
+                top = -0.5 * f_high if f_high is not None else None
                 inverse = _SliceInverse(grid, bottom, top, vol.shape[0])
 
                 inv_i = invert_pose(_frame_off(i))
@@ -619,12 +636,13 @@ def export_stitched(
                         device=gpu_device,
                         chunk=effective_chunk,
                         dtype=out_dtype,
-                        out=fout,
+                        out=writer,
                     )
                 else:
                     _warp_volume_zblend(
-                        vol, inv_i, out_pts, grid, inverse, dtype=out_dtype, out=fout
+                        vol, inv_i, out_pts, grid, inverse, dtype=out_dtype, out=writer
                     )
+                writer.end_slab()
                 if not inverse.converged:
                     log.append(
                         f"  [{i}] {s.name}: WARNING the warp inverse did not converge "
@@ -637,29 +655,12 @@ def export_stitched(
                     tag = "  (+GPU)" if on_gpu else ""
                 else:
                     tag = "  (+Zblend/GPU)" if on_gpu else "  (+Zblend)"
-            z = vol.shape[0]
-            s.drop_volume()
-            temp.append((tf, z))
-            full_z += z
-            log.append(f"  [{i}] {s.name}: warped -> {(z, hc, wc)}{tag}")
-
-        _tick("assembling volume", 0.9)
-        # Concatenate the raw section slabs into the output file (file -> file in
-        # chunks): no full volume in RAM, no resident memmap pages.
-        slabs, shape = [tf for tf, _ in temp], (full_z, hc, wc)
-        if vol_fmt == "mrc":
-            vol_path = join(output_dir, "stitched_volume.mrc")
-            write_mrc_volume_streamed(
-                vol_path, slabs, shape, px, dtype=out_dtype, label="stitched volume"
-            )
-        else:
-            vol_path = join(output_dir, "stitched_volume.am")
-            write_amira_volume_streamed(vol_path, slabs, shape, px, dtype=out_dtype)
+                z = vol.shape[0]
+                s.drop_volume()
+                log.append(f"  [{i}] {s.name}: warped -> {(z, hc, wc)}{tag}")
+            _tick("writing volume", 0.9)
         written["volume"] = vol_path
         log.append(f"\nstitched volume: {(full_z, hc, wc)} -> {vol_path}")
-        for tf, _ in temp:
-            with suppress(OSError):
-                remove(tf)
     else:
         # No volume export: still need an XY offset/px for graph placement.
         offset = np.zeros(2)

@@ -22,6 +22,18 @@ import numpy as np
 
 from pandorica.stitch.transform.solver import Pose, linear_part
 
+# The integer types the warp converts on the device, both ways: uploaded as they are and
+# turned into float32 there (exact for these types), and the clamped samples turned back
+# into the type there (truncation, as numpy's cast) before they are downloaded. Measured on
+# MPS to give the bytes of the processor conversion; it moves a quarter of the bytes for
+# 8-bit data. 16- and 32-bit floats keep the processor conversion (16-bit subnormals,
+# infinities and NaN were not measured on the device).
+_DEVICE_CASTS = {
+    np.dtype("uint8"): "uint8",
+    np.dtype("int16"): "int16",
+    np.dtype("uint16"): "uint16",
+}
+
 
 def pick_device(prefer_gpu: bool = True) -> str:
     """Choose a torch device string: 'cuda' > 'mps' > 'cpu'."""
@@ -146,9 +158,9 @@ def warp_volume_torch(
     :param slice_inverse: callable ``k -> [n_y, n_x, 2]`` node field or ``None``.
     :param out: optional destination. An ``[Z, Hc, Wc]`` array written in place, OR
         a writable **binary file** (anything with ``.write``) — in which case each
-        Z-chunk's bytes are streamed out in order (C-order, row-major) and nothing
-        larger than one chunk is held in RAM (file writes go through the OS page
-        cache, not process RSS). If ``None``, a host array is allocated and returned.
+        Z-chunk is handed to ``out.write`` in order as a fresh C-contiguous array that is
+        not used again (so a writer may keep it until written), and nothing larger than
+        one chunk is held here. If ``None``, a host array is allocated and returned.
     :return: the warped array, or the file handle when streaming.
     """
     import torch
@@ -178,6 +190,8 @@ def warp_volume_torch(
     bounds = (
         (float(np.iinfo(out_dt).min), float(np.iinfo(out_dt).max)) if out_dt.kind in "iu" else None
     )
+    up = _DEVICE_CASTS.get(np.dtype(volume.dtype).newbyteorder("="))
+    down = _DEVICE_CASTS.get(out_dt.newbyteorder("="))
     for z0 in range(0, z, chunk):
         z1 = min(z0 + chunk, z)
         fields = [slice_inverse(k) for k in range(z0, z1)]
@@ -194,18 +208,30 @@ def warp_volume_torch(
         gx = 2.0 * src[..., 0] / max(w_in - 1, 1) - 1.0
         gy = 2.0 * src[..., 1] / max(h_in - 1, 1) - 1.0
         grid_xy = torch.stack([gx, gy], dim=-1).reshape(z1 - z0, hc, wc, 2)
-        vin = torch.as_tensor(np.asarray(volume[z0:z1], np.float32), device=dev).unsqueeze(
-            1
-        )  # [n,1,Hin,Win]
+        if up is not None:
+            # torch takes neither negative strides nor a foreign byte order. numpy counts an
+            # axis of length 1 as contiguous whatever its stride, so check the strides too.
+            raw = np.asarray(volume[z0:z1])
+            raw = np.ascontiguousarray(raw, dtype=raw.dtype.newbyteorder("="))
+            if min(raw.strides) < 0:
+                raw = raw.copy()
+            vin = torch.as_tensor(raw, device=dev).float().unsqueeze(1)  # [n,1,Hin,Win]
+        else:
+            vin = torch.as_tensor(np.asarray(volume[z0:z1], np.float32), device=dev).unsqueeze(1)
         sampled = F.grid_sample(
             vin, grid_xy, mode="bilinear", padding_mode="zeros", align_corners=True
         )
         chunk_out = sampled.squeeze(1)
         if bounds is not None:
             chunk_out = chunk_out.clamp(*bounds)
-        chunk_arr = chunk_out.to("cpu").numpy().astype(dtype)
+        if down is not None:
+            chunk_arr = chunk_out.to(getattr(torch, down)).cpu().numpy()
+            if chunk_arr.dtype != out_dt:
+                chunk_arr = chunk_arr.astype(out_dt)
+        else:
+            chunk_arr = chunk_out.to("cpu").numpy().astype(dtype)
         if stream:
-            out.write(np.ascontiguousarray(chunk_arr).tobytes())
+            out.write(np.ascontiguousarray(chunk_arr))
         else:
             out[z0:z1] = chunk_arr
         del src, gx, gy, grid_xy, vin, sampled, chunk_out, chunk_arr
