@@ -485,6 +485,17 @@ gets a bigger chunk than an 8 GB card, automatically. (Apple's MPS cannot
 report free memory, so it uses a small, safe chunk.) Pass an integer to
 override.
 
+### Writing — no knob
+
+On a large stack most of the export's time is the disk: the stitched Monopoles
+volume is 16.6 GB. Each warped chunk goes straight into the output file, written
+by a second thread while the next chunk is warped, so the volume is written once
+and the disk and the warp work at the same time. (Before 1.12.0 each section went
+to a temporary file first, and the files were then copied into the output: the
+volume was written twice and read once, and the Monopoles export took 765 s in
+place of 310 s.) The file is called `stitched_volume.am.partial` until it is complete, so
+a run that stops half way never leaves a file that looks finished.
+
 ---
 
 ## Running the cuts side by side — `workers`

@@ -124,3 +124,11 @@ experiments:
     refs: ["docs/experiments/EXP-015-rescue-and-stretch-check-with-the-run-s-warp.md", "CHANGELOG.md [1.12.0]"]
     output: "Shipped in 1.12.0. Curated, MaleMeiosis and FemalePN byte-identical. Monopoles changes at its one rescue (sec01->sec02): stretch 1.030 x 0.926 -> 1.031 x 0.928, the same 1,038 joins and 86% match, sec02 moved by a median of 46 Å (corners up to 349 Å). Pose from the joins' affine 225 -> 239 Å RMS (joins scatter 313 Å): consistency, not accuracy."
     source: local-scratch
+  - id: EXP-016
+    date: "2026-12-12"
+    intent: "The export is three quarters of a full-resolution Monopoles run: where does its time go, and can it be cut without changing a byte of the output?"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-016-export-written-once.md", "CHANGELOG.md [1.12.0]"]
+    output: "Shipped in 1.12.0. Profile (Monopoles, 2ff5844): copying the per-section temporary files 322 s, writing them about 200 s, warp fields 99 s, graphics device about 90 s, of 776 s; 16.6 GB written twice on a 100 MB/s drive. Now: chunks written straight into the output (.partial, renamed when complete) on a background thread, each interface field evaluated once, uint8/int16/uint16 converted on the device. Whole files byte-identical on four Amira stacks and the curated MRC copies (8 and 16 bit). Export Monopoles 765.4 -> 310.2 s (run 17.1 -> 9.6 min), FemalePN 390.0 -> 163.7, MaleMeiosis 125.5 -> 48.7, curated 91.5 -> 41.1, MRC 8-bit 77.3 -> 44.9, 16-bit 184.6 -> 87.1 s. Without the background thread Monopoles 408.7 s."
+    source: local-scratch

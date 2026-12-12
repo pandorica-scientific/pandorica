@@ -1032,7 +1032,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
       <p class="small muted">Code: <code>export_stitched</code> in <code>stitch.py</code>; <code>accel.py</code> (GPU); <code>chain.py</code> (filaments); <code>pandorica/io/</code> (writing, in the input's format).</p>
       <figure>
         <div class="diagram inner">
-<svg viewBox="0 0 1010 300" role="img" aria-label="Inside the export. Left, three sections seen from the side with Z up. Each interface's warp is split in half: the section above takes plus half on its bottom face, the section below minus half on its top face. Inside a section the displacement blends linearly from its bottom face to its top face. Right, the wiring: the MT warp and the fill warp of an interface are summed if accepted, evaluated on an 8 pixel grid of the canvas and upsampled bilinearly, blended per slice and sampled, on the GPU in chunks of slices, then each section's slab is written to a temporary file and the slabs are joined into the stitched volume, an Amira or MRC file in the input's data type.">
+<svg viewBox="0 0 1010 300" role="img" aria-label="Inside the export. Left, three sections seen from the side with Z up. Each interface's warp is split in half: the section above takes plus half on its bottom face, the section below minus half on its top face. Inside a section the displacement blends linearly from its bottom face to its top face. Right, the wiring: the MT warp and the fill warp of an interface are summed if accepted, evaluated on an 8 pixel grid of the canvas and upsampled bilinearly, blended per slice and sampled, on the GPU in chunks of slices, and each chunk is written straight into the stitched volume, an Amira or MRC file in the input's data type, on a background thread.">
   <text class="sec" x="10" y="14">ONE SECTION'S Z-BLEND, SEEN FROM THE SIDE (Z UP)</text>
   <rect class="slab" x="90" y="30" width="240" height="60"/>
   <rect class="slab" x="90" y="104" width="240" height="80"/>
@@ -1080,7 +1080,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
   <text class="op-t" x="775" y="224" text-anchor="middle">GPU: chunks of slices (CUDA, then Apple MPS); else CPU</text>
   <line class="a-s" x1="775" y1="238" x2="775" y2="252" marker-end="url(#ahs)"/>
   <rect class="op-fx" x="560" y="252" width="430" height="36" rx="4"/>
-  <text class="op-t" x="775" y="274" text-anchor="middle">write each slab to a temporary file; join them into the .am or .mrc</text>
+  <text class="op-t" x="775" y="274" text-anchor="middle">write each chunk straight into the .am or .mrc, in the background</text>
 </svg>
         </div>
         <figcaption><b>Z-blend</b> (always on). Each interface's warp is split between its two faces and blended through Z, so warping one joint does not move the next, at the cost of bending every face, section 0's top face included. Arrow lengths are illustrative.</figcaption>
@@ -1089,7 +1089,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <li><b>Canvas.</b> The box around every section's corners under its pose.</li>
         <li><b>Warp grid.</b> 8 canvas pixels (<code>warp_coarse_px</code>); 0 evaluates the spline at every pixel.</li>
         <li><b>GPU chunk.</b> With CUDA, as many slices as fit in half the free memory, from 1 to 64; Apple MPS reports no free memory, so it uses 4.</li>
-        <li><b>Memory.</b> Volumes are read slab by slab (the coarse pose and the image-fill read only the face slices); each warped slab is written straight to a temporary file and the files are joined into the output file, so the stitched volume is never in memory.</li>
+        <li><b>Memory.</b> Volumes are read slab by slab (the coarse pose and the image-fill read only the face slices); each warped slice or chunk is written straight into the output file, on a background thread while the next chunk is warped, so the stitched volume is never in memory and is written once (before 1.12.0 it went through temporary files that were then copied). The file is called <code>stitched_volume.am.partial</code> (or <code>.mrc.partial</code>) until it is complete; a run that fails removes it and leaves an earlier output in place.</li>
         <li><b>Formats.</b> Amira volumes give <code>stitched_volume.am</code>, MRC and TIFF volumes <code>stitched_volume.mrc</code>, in the input's data type (the GPU clamps to that type's range, not to 0–255). Amira graphs give <code>stitched_spatialGraph.am</code>, binary, with the labels below; IMOD models give <code>stitched_model.mod</code>, which IMOD's programs place on the stitched MRC.</li>
         <li><b>The graph.</b> Each section's points get its pose, the same Z-blended warp and a Z offset that stacks the sections by their slice counts. Microtubules paired across chainable interfaces are joined into one filament id (union–find); each joined filament is oriented so it reads continuously, and every decided join is kept (no joint is cut at export); single-point filaments are dropped. The graph carries labels for checking chains in a viewer: <code>SectionIdx</code>, <code>AtJoint</code>, <code>JointAngleDeg</code>, <code>ChainLength</code>, <code>NJoints</code> and others.</li>
       </ul>

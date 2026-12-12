@@ -504,11 +504,13 @@ deformation modes, and biological priors all differ.
   joint of a path is known, it explains about 1% of what happens at the next, so a path is
   decided joint by joint and a whole-stack decision can only repeat the per-gap ones. The earlier
   advice to pick this up with a path term is withdrawn.
-- [x] **Stream volume writing** — the warp output streams to raw temps via
-  `f.write` and the output file is assembled with `write_amira_volume_streamed` or
-  `write_mrc_volume_streamed` (chunked copies), so
-  the full stitched volume is never held in RAM. Since 1.9.0 the CPU warp also writes
-  slice by slice.
+- [x] **Stream volume writing** — the warp hands each slice (CPU) or chunk (GPU) to a
+  writer that streams it into the output file (`io.amira.AmiraVolumeWriter`,
+  `io.mrc.MrcVolumeWriter`) on a background thread (`io._raw.BackgroundWriter`), so the
+  full stitched volume is never held in RAM and is written once. The file is written as
+  `<name>.partial` and renamed when complete. Since 1.12.0; before, each section went to a
+  temporary file and the files were copied into the output. Since 1.9.0 the CPU warp also
+  writes slice by slice.
 - [x] **Lazy input slabs** — since 1.9.0 each section volume is read slab by slab
   (`io.amira.LazyAmiraVolume`, and since 1.12.0 the MRC and TIFF readers and ASCII Amira volumes,
   after one scan of the file; `Section.open_volume`): the coarse pose and the image-fill read

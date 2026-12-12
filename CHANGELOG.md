@@ -16,9 +16,16 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
 
 📊 Speed (EXP-014): on Monopoles (11 sections, about 1,500 microtubules a section) the microtubule
 warp takes 64 s in place of 602 and the image fill 65 s in place of 249, and the full-resolution
-run 16.8 minutes in place of 28.8; the export is now three quarters of it. On macOS the speed-up
+run 16.8 minutes in place of 28.8; the export was then three quarters of it. On macOS the speed-up
 leaves the output of the four test stacks byte-identical to the code before: at full resolution
 with 8 workers, and at a quarter of it with 8 workers and with one.
+
+📊 Export (EXP-016): the stitched volume is written once, straight into its file, while the next
+chunk is warped. On Monopoles the export takes 310 s in place of 765, and the full-resolution run
+9.6 minutes in place of 17.1; on the curated stack, MaleMeiosis and FemalePN 41, 49 and 164 s in
+place of 92, 126 and 390, and on the curated stack's MRC copies 45 s in place of 77 (8-bit) and 87
+in place of 185 (16-bit). The output files are byte-identical on macOS. Without the background
+writing the Monopoles export takes 409 s.
 
 📊 Rescue and stretch check with the run's warp (EXP-015): three of the four test stacks do not
 change. On Monopoles the one rescued cut (sec01→sec02) keeps its 1,038 joins and its 86% match;
@@ -81,6 +88,13 @@ other filled cut changes on the four stacks.
     their range on the CPU and the GPU; the GPU warp used to clip to 0–255. An 8-bit MRC is stored
     as signed bytes, as the MRC standard and IMOD do: open it in Fiji with the Bio-Formats
     Importer, as Fiji's File > Open reads 8-bit MRC as unsigned and wraps the darker values.
+  * *🐛 Fixed*: on Windows the header of a stitched Amira volume was written with Windows line ends
+    (`\r\n`); it is now `\n` on every system, as on macOS and Linux.
+  * *✨ New* (Python): `io.amira.AmiraVolumeWriter` and `io.mrc.MrcVolumeWriter` stream a volume into
+    its file a slice or a chunk at a time (`write`, `end_slab` at each section's end, `close`), and
+    `io._raw.BackgroundWriter` runs either on a worker thread. `write_amira_volume_streamed` and
+    `write_mrc_volume_streamed` keep their arguments and now stop with a `ValueError` when the slab
+    files hold more or fewer bytes than the shape.
   * *🔧 Changed*: **the stitched Amira graph is binary** (little-endian, in Amira's own layout),
     about 4.4 times smaller than the text graph of before, with the same points and fields. Tools
     that read the graph as text cannot read it any more; Amira and pandorica read both.
@@ -130,6 +144,16 @@ other filled cut changes on the four stacks.
     each worker process starts by running the script's top level; without it the run stops with an
     error that says so. A stitch run inside a daemon process (a `multiprocessing.Pool` worker)
     runs its cuts in that process, and on Windows at most 61 workers start.
+  * *🔧 Changed*: **the export writes the volume once.** Each warped slice (CPU) or chunk (GPU) is
+    written straight into the output file on a background thread, with at most 512 MiB waiting, in
+    place of a temporary file per section copied into the output afterwards. Each interface's warp
+    field is evaluated once, not twice, and 8- and 16-bit volumes are converted to and from float
+    on the graphics device. The output is the same, byte for byte, on macOS (EXP-016).
+  * *🔧 Changed*: the volume is written as `stitched_volume.am.partial` (or `.mrc.partial`) and
+    renamed when it is complete. An export that fails (a full disk, Ctrl-C) removes the partial file
+    and leaves an earlier `stitched_volume` in place; it used to leave the temporary files of the
+    sections written so far. If the rename itself fails, the error names the partial file, which
+    holds the complete volume.
   * *🔧 Changed*: **faster matching, same numbers.** Duplicate ends, the search matcher's cost
     matrix, its crossing repair and its smoothness filter work on arrays with a k-d tree; the join
     decision fits its model on the candidate pairs (a few per end) in place of every pair of ends,
@@ -256,7 +280,9 @@ other filled cut changes on the four stacks.
   (the later additions on the four stacks). EXP-013 (false matches in the image fill). EXP-014 (the
   speed-up on the four stacks at full resolution, with the output compared byte for byte). The
   READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the cuts run side by
-  side and the `workers` setting. 389 new tests (336 → 725), 192 for the formats, with fixtures
+  side and the `workers` setting. EXP-015 (the rescue and stretch check with the run's warp).
+  EXP-016 (the export written once). 426 new tests (336 → 762), 192 for the formats and 37 for the
+  export writing, with fixtures
   made by IMOD's own programs (`tests/data/imod/make_fixtures.sh`), and tests that check the
   speed-up against the code it replaced: bit for bit on macOS, the decisions exactly and the
   numbers to a tolerance with OpenBLAS (`tests/rounding.py`).

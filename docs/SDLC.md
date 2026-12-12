@@ -77,6 +77,8 @@ gitGraph
     commit id: "docs and clean-up 4"
     commit id: "review clean-ups"
     commit id: "rescue warp (EXP-015)"
+    commit id: "export written once (EXP-016)"
+    commit id: "docs and clean-up 5"
     checkout main
     merge release-1.11.0 id: "1.12.0 on PyPI"
 ```
@@ -136,7 +138,8 @@ with a GitHub security alert.
 - **Speed-ups keep the result.** A change made only for speed is checked bit for bit: the old
   code is kept as a reference inside a test (`tests/test_matcher_arrays.py`), and the four real
   stacks are stitched with the old and the new code and their outputs compared byte for byte
-  (EXP-014). The worker count is checked the same way, with one worker and with many. Bytes are
+  (EXP-014; the export's writers in `tests/test_volume_writers.py` and the whole files in EXP-016).
+  The worker count is checked the same way, with one worker and with many. Bytes are
   compared on macOS, where numpy uses Apple's Accelerate; with OpenBLAS (CI on Linux) the tests
   compare the decisions exactly and the numbers to a tolerance (`tests/rounding.py`), because
   OpenBLAS rounds some products differently by processor and by thread count.
