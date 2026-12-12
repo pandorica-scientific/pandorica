@@ -26,7 +26,6 @@ from __future__ import annotations
 import re
 import struct
 from os import path as _osp
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -40,7 +39,7 @@ class TiffFormatError(ValueError):
     """A TIFF file that cannot be read correctly as one volume."""
 
 
-def _imagej_images(path: str) -> Optional[int]:
+def _imagej_images(path: str) -> int | None:
     """The ``images=N`` count of an ImageJ description in the first directory, if any.
 
     ImageJ writes stacks over 4 GB with one directory entry and the page count in the
@@ -130,7 +129,7 @@ class LazyTiffVolume(ZIndexedVolume):
         d = self.downscale
         self.shape = tuple(-(-k // d) for k in self.dims)
         self.dtype = np.dtype(np.uint8) if self._shift else first.dtype
-        self.pixel_size: Optional[float] = None
+        self.pixel_size: float | None = None
         self.spacing = (1.0, 1.0, 1.0)
         self.origin = np.zeros(3)
         self.imod_origin = (0.0, 0.0, 0.0)

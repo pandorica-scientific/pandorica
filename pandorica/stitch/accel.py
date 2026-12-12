@@ -18,8 +18,6 @@ and top field ``t_grid`` (high-Z); a uniform warp is just ``b_grid == t_grid``.
 mode='constant', cval=0)`` so GPU and CPU outputs agree (verified in tests).
 """
 
-from typing import Optional, Tuple
-
 import numpy as np
 
 from pandorica.stitch.transform.solver import Pose, linear_part
@@ -38,7 +36,7 @@ def pick_device(prefer_gpu: bool = True) -> str:
     return "cpu"
 
 
-def _per_slice_bytes(out_hw: Tuple[int, int], in_hw: Tuple[int, int]) -> int:
+def _per_slice_bytes(out_hw: tuple[int, int], in_hw: tuple[int, int]) -> int:
     """
     Bytes per Z-slice that :func:`warp_volume_torch` allocates on the device.
 
@@ -55,7 +53,7 @@ def _per_slice_bytes(out_hw: Tuple[int, int], in_hw: Tuple[int, int]) -> int:
     return 32 * int(hc) * int(wc) + 4 * int(hin) * int(win)
 
 
-def device_free_bytes(device: str) -> Optional[int]:
+def device_free_bytes(device: str) -> int | None:
     """
     Free device memory in bytes, or ``None`` when the device has no query API.
 
@@ -76,8 +74,8 @@ def device_free_bytes(device: str) -> Optional[int]:
 
 def auto_gpu_chunk(
     device: str,
-    out_hw: Tuple[int, int],
-    in_hw: Tuple[int, int],
+    out_hw: tuple[int, int],
+    in_hw: tuple[int, int],
     safety_frac: float = 0.5,
     max_chunk: int = 64,
     min_chunk: int = 1,
@@ -117,9 +115,7 @@ def auto_gpu_chunk(
 
     frac = max(0.05, min(0.95, float(safety_frac)))
     budget = int(free_bytes * frac)
-    chunk = budget // per_slice
-    chunk = max(int(min_chunk), min(int(max_chunk), int(chunk)))
-    return chunk
+    return max(int(min_chunk), min(int(max_chunk), int(budget // per_slice)))
 
 
 def warp_volume_torch(
@@ -128,10 +124,10 @@ def warp_volume_torch(
     out_pts: np.ndarray,
     grid,
     slice_inverse,
-    device: Optional[str] = None,
+    device: str | None = None,
     chunk: int = 4,
     dtype=np.uint8,
-    out: Optional[np.ndarray] = None,
+    out: np.ndarray | None = None,
 ):
     """
     Warp a ``[Z, Y, X]`` volume on the GPU, ``chunk`` slices at a time.
@@ -169,7 +165,7 @@ def warp_volume_torch(
     rt = torch.tensor(
         np.ascontiguousarray(linear_part(inv_pose).T), dtype=torch.float32, device=dev
     )  # L.T
-    tt = torch.tensor([inv_pose["Tx"], inv_pose["Ty"]], dtype=torch.float32, device=dev)
+    tt = torch.tensor([inv_pose.tx, inv_pose.ty], dtype=torch.float32, device=dev)
     out_t = torch.as_tensor(np.asarray(out_pts, np.float32), device=dev)  # [M,2]
     zero = np.zeros((n_y, n_x, 2), np.float32)
 

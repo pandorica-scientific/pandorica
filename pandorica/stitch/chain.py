@@ -30,20 +30,20 @@ The matcher's Hungarian assignment guarantees ≤1 partner per stub at each
 interface, so each chain is linear by construction.
 """
 
-from typing import Dict, Iterable, List, Set, Tuple
+from collections.abc import Iterable
 
 import numpy as np
 
-_Node = Tuple[int, int]
-_Pair = Tuple[int, int, float]
+_Node = tuple[int, int]
+_Pair = tuple[int, int, float]
 
 
 class _UnionFind:
     """Minimal union-find with path compression + union-by-rank."""
 
     def __init__(self) -> None:
-        self.parent: Dict[_Node, _Node] = {}
-        self.rank: Dict[_Node, int] = {}
+        self.parent: dict[_Node, _Node] = {}
+        self.rank: dict[_Node, int] = {}
 
     def add(self, x: _Node) -> None:
         if x not in self.parent:
@@ -71,10 +71,10 @@ class _UnionFind:
 
 
 def chain_filaments(
-    sections_mt_ids: List[Iterable[int]],
-    interface_id_pairs: List[List[_Pair]],
-    interface_accepted: List[bool],
-) -> Tuple[Dict[_Node, int], int]:
+    sections_mt_ids: list[Iterable[int]],
+    interface_id_pairs: list[list[_Pair]],
+    interface_accepted: list[bool],
+) -> tuple[dict[_Node, int], int]:
     """
     Build per-MT global filament IDs from per-interface match pairs.
 
@@ -114,8 +114,8 @@ def chain_filaments(
     for k in range(n_interfaces):
         if not interface_accepted[k]:
             continue
-        section_k_ids: Set[int] = {int(i) for i in sections_mt_ids[k]}
-        section_kp1_ids: Set[int] = {int(i) for i in sections_mt_ids[k + 1]}
+        section_k_ids: set[int] = {int(i) for i in sections_mt_ids[k]}
+        section_kp1_ids: set[int] = {int(i) for i in sections_mt_ids[k + 1]}
         for ref_id, mov_id, _cost in interface_id_pairs[k]:
             ref_node = (k, int(ref_id))
             mov_node = (k + 1, int(mov_id))
@@ -130,8 +130,8 @@ def chain_filaments(
 
     # Assign contiguous global IDs by stable order: section first, then mt_id.
     # Determinism matters for reproducible exports and snapshot tests.
-    root_to_gid: Dict[_Node, int] = {}
-    id_map: Dict[_Node, int] = {}
+    root_to_gid: dict[_Node, int] = {}
+    id_map: dict[_Node, int] = {}
     next_gid = 0
     for k in range(n_sections):
         for mt_id in sorted(int(i) for i in sections_mt_ids[k]):
@@ -188,7 +188,7 @@ def orient_chain_blocks(coords: np.ndarray, section_idx: np.ndarray) -> np.ndarr
     chain_id = np.cumsum(first) - 1
     multi = np.bincount(chain_id)[chain_id] > 1
     out = coords.copy()
-    for s, e, m, f in zip(starts, ends, multi, first):
+    for s, e, m, f in zip(starts, ends, multi, first, strict=True):
         z_first, z_last = coords[s, 3], coords[e - 1, 3]
         # face_endpoints: the last point is the top-face tip when z_last >= z_first, and the
         # bottom-face tip when z_last <= z_first.
@@ -201,7 +201,7 @@ def compute_chain_labels(
     coords: np.ndarray,
     section_idx: np.ndarray,
     local_window: int = 5,
-) -> Dict[str, np.ndarray]:
+) -> dict[str, np.ndarray]:
     """
     Per-filament + per-point diagnostic labels for the chained spatial graph.
 
@@ -260,10 +260,10 @@ def compute_chain_labels(
     point_at_joint = np.zeros(n, dtype=np.int32)
     point_joint_angle_deg = np.zeros(n, dtype=np.float32)
     point_joint_overall_deg = np.zeros(n, dtype=np.float32)
-    chain_length: List[int] = []
-    n_joints: List[int] = []
-    max_local: List[float] = []
-    max_overall: List[float] = []
+    chain_length: list[int] = []
+    n_joints: list[int] = []
+    max_local: list[float] = []
+    max_overall: list[float] = []
 
     # All angle calculations operate in XY only — that is the projection
     # the eye sees in a viewer when looking down the Z axis (the usual
@@ -343,11 +343,8 @@ def compute_chain_labels(
         while i < n and gid[i] == g0:
             i += 1
         chain_end = i
-        boundaries = [chain_start]
-        for j in range(chain_start + 1, chain_end):
-            if sec[j] != sec[j - 1]:
-                boundaries.append(j)
-        boundaries.append(chain_end)
+        changes = [j for j in range(chain_start + 1, chain_end) if sec[j] != sec[j - 1]]
+        boundaries = [chain_start, *changes, chain_end]
         n_subs = len(boundaries) - 1
         chain_length.append(int(n_subs))
         n_joints.append(int(max(0, n_subs - 1)))

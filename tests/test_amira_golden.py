@@ -5,7 +5,7 @@
 # See LICENSE for details.
 
 """
-Existing Amira 8-bit data must stitch exactly as before the file-format work (1.11.0).
+Existing Amira 8-bit data must stitch exactly as before the file-format work (1.12.0).
 
 The digests below were recorded with the code of commit 8f7b342, before MRC, TIFF and IMOD
 support was added. A synthetic three-section Amira stack is written with the project's own
@@ -16,6 +16,7 @@ digests because they name the version.
 
 import hashlib
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -77,11 +78,11 @@ def _synthetic_amira_stack(tmp_path) -> str:
 
 def _stitched_digests(folder: str, out: str, downscale: int):
     ds = load_dataset(folder)
-    poses = [dict(IDENTITY), make_pose(3.0, 25.0, -40.0, 1.0), make_pose(-2.0, -15.0, 30.0, 1.0)]
+    poses = [IDENTITY, make_pose(3.0, 25.0, -40.0, 1.0), make_pose(-2.0, -15.0, 30.0, 1.0)]
     written = st.export_stitched(
         ds, poses, out, downscale=downscale, write_volume=True, use_gpu=False
     )
-    data = open(written["volume"], "rb").read()
+    data = Path(written["volume"]).read_bytes()
     voxels = data[data.index(b"\n@1\n") + 4 :]
     graph = np.round(read_segmented_points(written["graph"]), 3)
     return (

@@ -9,6 +9,7 @@
 import contextlib
 import os
 import tracemalloc
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -218,22 +219,22 @@ def test_lazy_ascii_offsets_belong_to_the_layout(tmp_path):  # Review Focus 2
 @pytest.mark.parametrize("whole", [False, True])
 def test_ascii_text_that_is_not_a_number_names_the_file(tmp_path, whole):
     p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7), name="bad.am")
-    raw = open(p, "rb").read()
+    raw = Path(p).read_bytes()
     cut = raw.index(b"@1\n") + 3
     vals = raw[cut:].split(b" ")
     vals[100] = b"x"
     with open(p, "wb") as f:
         f.write(raw[:cut] + b" ".join(vals))
-    with pytest.raises(AmiraFormatError, match="bad.am"):
+    with pytest.raises(AmiraFormatError, match=r"bad\.am"):
         read_amira_volume(p) if whole else LazyAmiraVolume(p)[0]
 
 
 def test_lazy_ascii_short_lattice_before_a_second_block_names_the_file(tmp_path):
     p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7), name="short.am")
-    raw = open(p, "rb").read()
+    raw = Path(p).read_bytes()
     with open(p, "wb") as f:
         f.write(raw[: len(raw) - 40] + b"\n@2\n1 2 3\n")
-    with pytest.raises(AmiraFormatError, match="short.am"):
+    with pytest.raises(AmiraFormatError, match=r"short\.am"):
         LazyAmiraVolume(p)[0]
 
 

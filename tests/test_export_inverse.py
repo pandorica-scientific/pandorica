@@ -180,7 +180,7 @@ def _blob_volume(z, hw, cx, cy, sigma=1.5):
 
 
 def _centroid(img, x, y, r=6):
-    x0, y0 = int(round(x)), int(round(y))
+    x0, y0 = round(x), round(y)
     win = img[y0 - r : y0 + r + 1, x0 - r : x0 + r + 1].astype(float)
     yy, xx = np.mgrid[y0 - r : y0 + r + 1, x0 - r : x0 + r + 1]
     return np.array([(win * xx).sum(), (win * yy).sum()]) / win.sum()
@@ -204,7 +204,7 @@ def test_export_puts_microtubule_image_under_its_graph_point(tmp_path, monkeypat
     )
     lin = _Field(lambda u: 0.2 * (u - 20.0))
     written = st.export_stitched(
-        ds, [dict(IDENTITY), dict(IDENTITY)], str(tmp_path / "out"), write_volume=True, warps=[lin]
+        ds, [IDENTITY, IDENTITY], str(tmp_path / "out"), write_volume=True, warps=[lin]
     )
 
     vol = read_amira_volume(written["volume"])[0]
@@ -212,7 +212,7 @@ def test_export_puts_microtubule_image_under_its_graph_point(tmp_path, monkeypat
     sec1 = pts[pts[:, 3] >= z * px - 1e-6]  # section 1 is stacked on top of section 0
     assert len(sec1) == z
     for row in sec1:
-        k = int(round(row[3] / px)) - z  # slice within section 1
+        k = round(row[3] / px) - z  # slice within section 1
         share = 0.5 * (1.0 - k / (z - 1))  # +½ W at the low-Z face, none at the top
         assert np.allclose(row[1:3], 60.0 + share * 0.2 * 40.0, atol=1e-6)
         c = _centroid(vol[z + k], row[1], row[2])
@@ -231,7 +231,7 @@ def test_export_graph_z_starts_at_volume_origin(tmp_path, monkeypatch):
             _mem_section("s0", 0, np.zeros((5, 30, 30), np.uint8), px, c, origin=[0, 0, 4.0]),
         ],
     )
-    written = st.export_stitched(ds, [dict(IDENTITY)], str(tmp_path / "out"), write_volume=True)
+    written = st.export_stitched(ds, [IDENTITY], str(tmp_path / "out"), write_volume=True)
     z = np.sort(read_segmented_points(written["graph"])[:, 3])
     np.testing.assert_allclose(z, [0.0, 8.0], atol=1e-4)
 
@@ -331,7 +331,7 @@ def _file_stack(tmp_path):
         np.array([[0, 60.0, 60.0, float(k)] for k in range(z)]),
     ]
     secs = []
-    for i, (v, mt) in enumerate(zip(vols, mts)):
+    for i, (v, mt) in enumerate(zip(vols, mts, strict=True)):
         p = _write_byte_am(tmp_path / f"s{i}.am", v)
         secs.append(io.Section(name=f"s{i}", index=i, image_path=p, coord_path=None, coords=mt))
     return io.Dataset(folder=str(tmp_path), sections=secs)
@@ -343,7 +343,7 @@ def _data_bytes(path):
     return raw[raw.index(b"\n@1\n") + 4 :]
 
 
-_POSES = [dict(IDENTITY), {**IDENTITY, "Tx": 7.0, "Ty": -3.0}]
+_POSES = [IDENTITY, IDENTITY.shifted(7.0, -3.0)]
 
 
 def test_export_does_not_load_whole_volumes(tmp_path, monkeypatch):
@@ -376,7 +376,7 @@ def test_cpu_warp_streamed_equals_returned():
     grid = st._CanvasGrid((hc, wc), 8)
     pts = _canvas_pts(hc, wc)
     b = 0.5 * grid.field(_Field(_wave))
-    inv = {**IDENTITY, "Tx": -3.0, "Ty": -2.0}
+    inv = IDENTITY.shifted(-3.0, -2.0)
     ref = st._warp_volume_zblend(vol, inv, pts, grid, st._SliceInverse(grid, b, -b, z))
     buf = io_bytes.BytesIO()
     got = st._warp_volume_zblend(vol, inv, pts, grid, st._SliceInverse(grid, b, -b, z), out=buf)
@@ -402,7 +402,8 @@ def test_export_of_in_memory_sections_needs_no_patching(tmp_path, monkeypatch):
 
     def stack():
         secs = [
-            _mem_section(f"s{i}", i, v.copy(), px, mt) for i, (v, mt) in enumerate(zip(vols, mts))
+            _mem_section(f"s{i}", i, v.copy(), px, mt)
+            for i, (v, mt) in enumerate(zip(vols, mts, strict=True))
         ]
         return io.Dataset(folder=str(tmp_path), sections=secs)
 
@@ -452,20 +453,20 @@ def test_export_same_from_lazy_and_whole_downscaled_mixed_frames(tmp_path, monke
         for i, sh in enumerate(shapes)
     ]
     poses = [
-        dict(IDENTITY),
-        {**IDENTITY, "Tx": 7.0, "Ty": -3.0},
-        {**IDENTITY, "Tx": -4.0, "Ty": 5.0},
+        IDENTITY,
+        IDENTITY.shifted(7.0, -3.0),
+        IDENTITY.shifted(-4.0, 5.0),
     ]
     lin = _Field(lambda u: 0.05 * (u - 20.0))
 
     def stack():
         secs = [
             io.Section(name=f"m{i}", index=i, image_path=p, coord_path=None, coords=mt.copy())
-            for i, (p, mt) in enumerate(zip(paths, mts))
+            for i, (p, mt) in enumerate(zip(paths, mts, strict=True))
         ]
         return io.Dataset(folder=str(tmp_path), sections=secs)
 
-    kw = dict(downscale=2, write_volume=True, warps=[lin, lin])
+    kw = {"downscale": 2, "write_volume": True, "warps": [lin, lin]}
     lazy = st.export_stitched(stack(), poses, str(tmp_path / "lazy"), **kw)
     monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
     ds = stack()
@@ -487,7 +488,7 @@ def test_torch_warp_of_lazy_volume_equals_array(tmp_path):
     grid = st._CanvasGrid((hc, wc), 8)
     pts = _canvas_pts(hc, wc)
     b = 0.5 * grid.field(_Field(_wave))
-    inv = {**IDENTITY, "Tx": -3.0, "Ty": -2.0}
+    inv = IDENTITY.shifted(-3.0, -2.0)
     z = arr.shape[0]
     ref = accel.warp_volume_torch(
         arr, inv, pts, grid, st._SliceInverse(grid, b, -b, z), device="cpu", chunk=2

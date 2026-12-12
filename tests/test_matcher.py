@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from pandorica.stitch.matching import matcher as mt
+from tests.ends import ends
 
 
 def _ep(mt_id, pos, direction=(1.0, 0.0, 0.0)):
@@ -45,7 +46,7 @@ def test_vmf_cost_extremes():
 # --------------------------------------------------------------------------- #
 def test_dedupe_removes_near_coincident():
     eps = [_ep(0, (0, 0, 0)), _ep(1, (0.01, 0, 0)), _ep(2, (5, 0, 0))]
-    kept = mt.dedupe_endpoints(eps, rho=1.0, dup_frac=0.1)
+    kept = mt.dedupe_endpoints(ends(eps), rho=1.0, dup_frac=0.1)
     assert len(kept) == 2  # the 0.01-apart duplicate is dropped
 
 
@@ -57,7 +58,7 @@ def test_matches_known_correspondence_under_small_shift():
     rho = 10.0
     # moving = same grid shifted by less than the distance gate
     mov = [_ep(e["id"], e["pos"] + np.array([1.0, 1.0, 0.0]), e["dir"]) for e in ref]
-    matches, ref_xy, mov_xy, conf, id_pairs = mt.match_sections(ref, mov, rho)
+    matches, ref_xy, mov_xy, conf, id_pairs = mt.match_sections(ends(ref), ends(mov), rho)
     assert conf["match_fraction"] == pytest.approx(1.0)
     # every matched pair is the same grid node (ref == mov - shift)
     assert np.allclose(ref_xy, mov_xy - np.array([1.0, 1.0]))
@@ -70,9 +71,9 @@ def test_distance_gate_blocks_far_points():
     rho = 1.0
     ref = [_ep(0, (0, 0, 0))]
     mov = [_ep(0, (100, 0, 0))]  # way beyond max_dist_rho * rho
-    matches, ref_xy, _, conf, _ = mt.match_sections(
-        ref,
-        mov,
+    matches, _ref_xy, _, conf, _ = mt.match_sections(
+        ends(ref),
+        ends(mov),
         rho,
         max_dist_rho=5.0,
         min_dist_A=0.0,
@@ -90,8 +91,8 @@ def test_distance_gate_clamps_to_physical_max():
     ref = [_ep(0, (0, 0, 0))]
     mov = [_ep(0, (3000, 0, 0))]
     matches, *_, _ = mt.match_sections(
-        ref,
-        mov,
+        ends(ref),
+        ends(mov),
         rho,
         max_dist_rho=5.0,
         min_dist_A=500.0,
@@ -107,8 +108,8 @@ def test_distance_gate_clamps_to_physical_min():
     ref = [_ep(0, (0, 0, 0))]
     mov = [_ep(0, (200, 0, 0))]
     matches, *_, _ = mt.match_sections(
-        ref,
-        mov,
+        ends(ref),
+        ends(mov),
         rho,
         max_dist_rho=5.0,
         min_dist_A=500.0,
@@ -121,7 +122,7 @@ def test_angle_gate_blocks_misaligned_directions():
     rho = 1.0
     ref = [_ep(0, (0, 0, 0), (1, 0, 0))]
     mov = [_ep(0, (0.5, 0, 0), (0, 1, 0))]  # perpendicular tangent
-    matches, *_ = mt.match_sections(ref, mov, rho, max_angle_deg=30.0)
+    matches, *_ = mt.match_sections(ends(ref), ends(mov), rho, max_angle_deg=30.0)
     assert matches == []
 
 
@@ -135,7 +136,9 @@ def test_outlier_match_is_rejected():
     # Corrupt one moving endpoint so its post-fit residual is large but it still
     # falls inside the distance gate of its true partner's neighbourhood.
     mov[12]["pos"] = mov[12]["pos"] + np.array([6.0, -6.0, 0.0])
-    matches, ref_xy, mov_xy, conf, _ = mt.match_sections(ref, mov, rho, max_resid_rho=0.5)
+    _matches, ref_xy, mov_xy, conf, _ = mt.match_sections(
+        ends(ref), ends(mov), rho, max_resid_rho=0.5
+    )
     # The corrupted pair should be dropped; the rest survive.
     assert conf["n_matches"] >= len(ref) - 2
     # No surviving pair has a large residual to the consensus shift.
@@ -152,11 +155,11 @@ def test_sign_gate_rejects_fold_back():
     rho = 1.0
     ref = [_ep(0, (0, 0, 0), (1, 0, 0))]
     mov = [_ep(0, (1, 0, 0), (-1, 0, 0))]  # within distance, anti-parallel
-    matches, *_ = mt.match_sections(ref, mov, rho)
+    matches, *_ = mt.match_sections(ends(ref), ends(mov), rho)
     assert matches == []  # rejected by the orientation gate
     # Disabling the orientation gate (very negative threshold) lets it match again,
     # confirming it was the sign gate (not distance/angle) that dropped it.
-    matches2, *_ = mt.match_sections(ref, mov, rho, sign_min_cos=-2.0)
+    matches2, *_ = mt.match_sections(ends(ref), ends(mov), rho, sign_min_cos=-2.0)
     assert len(matches2) == 1
 
 
@@ -166,7 +169,7 @@ def test_sign_gate_exempts_near_vertical():
     rho = 1.0
     ref = [_ep(0, (0, 0, 0), (0.1, 0.0, 0.99))]
     mov = [_ep(0, (1, 0, 0), (-0.1, 0.0, 0.99))]  # in-plane anti-parallel but |d_xy|<0.2
-    matches, *_ = mt.match_sections(ref, mov, rho)
+    matches, *_ = mt.match_sections(ends(ref), ends(mov), rho)
     assert len(matches) == 1  # exempt from the orientation gate
 
 
@@ -181,9 +184,9 @@ def test_uncrosser_fixes_parallel_rung_swap():
     mov = [_ep(0, (0, 5, 0), (0, 1, 0)), _ep(1, (20, 5, 0), (0, 1, 0))]
     crossed = [(0, 1, 0.0), (1, 0, 0.0)]  # A->Q, B->P  (segments cross)
     rho = 20.0
-    kept = mt.uncross_pairs(crossed, ref, mov, rho, dir_veto_margin=0.0)
+    kept = mt.uncross_pairs(crossed, ends(ref), ends(mov), rho, dir_veto_margin=0.0)
     assert [(r, c) for r, c, _ in kept] == [(0, 1), (1, 0)]  # old rule: unchanged
-    fixed = mt.uncross_pairs(crossed, ref, mov, rho, dir_veto_margin=0.2)
+    fixed = mt.uncross_pairs(crossed, ends(ref), ends(mov), rho, dir_veto_margin=0.2)
     assert [(r, c) for r, c, _ in fixed] == [(0, 0), (1, 1)]  # geometry: uncrossed
 
 
@@ -193,7 +196,7 @@ def test_uncrosser_keeps_a_genuine_crossing():
     ref = [_ep(0, (0, 0, 0), (1, 1, 0)), _ep(1, (20, 0, 0), (-1, 1, 0))]
     mov = [_ep(0, (0, 5, 0), (-1, 1, 0)), _ep(1, (20, 5, 0), (1, 1, 0))]
     crossed = [(0, 1, 0.0), (1, 0, 0.0)]  # A->Q, B->P: tangents continue across
-    kept = mt.uncross_pairs(crossed, ref, mov, 20.0, dir_veto_margin=0.2)
+    kept = mt.uncross_pairs(crossed, ends(ref), ends(mov), 20.0, dir_veto_margin=0.2)
     assert [(r, c) for r, c, _ in kept] == [(0, 1), (1, 0)]  # veto: stays crossed
 
 
@@ -201,11 +204,11 @@ def test_confidence_separates_good_from_incoherent():
     ref = _grid_endpoints()
     rho = 10.0
     good = [_ep(e["id"], e["pos"] + np.array([1.0, 1.0, 0.0]), e["dir"]) for e in ref]
-    _, _, _, conf_good, _ = mt.match_sections(ref, good, rho)
+    _, _, _, conf_good, _ = mt.match_sections(ends(ref), ends(good), rho)
     # Incoherent: random per-endpoint shifts inside the gate.
     rng = np.random.default_rng(0)
     bad = [_ep(e["id"], e["pos"] + np.r_[rng.uniform(-15, 15, 2), 0.0], e["dir"]) for e in ref]
-    _, _, _, conf_bad, _ = mt.match_sections(ref, bad, rho, max_resid_rho=100.0)
+    _, _, _, conf_bad, _ = mt.match_sections(ends(ref), ends(bad), rho, max_resid_rho=100.0)
     assert conf_good["shift_incoherence_rho"] < conf_bad["shift_incoherence_rho"]
 
 
@@ -264,15 +267,15 @@ def _interface(
                 "zgap": rng.uniform(300, 900),
             }
         )
-    for k in range(n_end):
-        mov.append(
-            {
-                "id": 2000 + k,
-                "pos": np.r_[rng.uniform(0, 6000, 2), 500.0],
-                "dir": _unit(np.r_[rng.normal(0, 0.4, 2), 1.0]),
-                "zgap": rng.uniform(300, 900),
-            }
-        )
+    mov.extend(
+        {
+            "id": 2000 + k,
+            "pos": np.r_[rng.uniform(0, 6000, 2), 500.0],
+            "dir": _unit(np.r_[rng.normal(0, 0.4, 2), 1.0]),
+            "zgap": rng.uniform(300, 900),
+        }
+        for k in range(n_end)
+    )
     return ref, mov
 
 
@@ -284,19 +287,19 @@ def _true_false(id_pairs):
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_decide_joins_keeps_continuations_and_leaves_real_ends(seed):
     ref, mov = _interface(seed)
-    *_, conf, id_pairs = mt.decide_joins(ref, mov, rho=500.0)
+    *_, conf, id_pairs = mt.decide_joins(ends(ref), ends(mov), rho=500.0)
     true, false = _true_false(id_pairs)
     assert true >= 76 and false <= 3
     assert conf["match_fraction"] == pytest.approx(len(id_pairs) / 120, abs=0.01)  # dedupe
     # The search matcher pairs as many ends as its gates allow: it joins real ends too.
-    *_, search_pairs = mt.match_sections(ref, mov, rho=500.0)
+    *_, search_pairs = mt.match_sections(ends(ref), ends(mov), rho=500.0)
     assert _true_false(search_pairs)[1] >= 10
 
 
 @pytest.mark.parametrize("side, along, lo, hi", [(50.0, 150.0, 2.4, 3.4), (100.0, 100.0, 1.0, 1.3)])
 def test_decide_joins_learns_the_along_sideways_slack(side, along, lo, hi):
     ref, mov = _interface(seed=1, side=side, along=along)
-    *_, conf, _ = mt.decide_joins(ref, mov, rho=500.0)
+    *_, conf, _ = mt.decide_joins(ends(ref), ends(mov), rho=500.0)
     assert lo <= conf["along_ratio"] <= hi
 
 
@@ -307,7 +310,7 @@ def test_decide_joins_absorbs_a_shared_local_shift():
         return np.array([350.0, 0.0]) if xy[0] > 3000.0 else np.zeros(2)
 
     ref, mov = _interface(seed=3, shift=shift)
-    true, false = _true_false(mt.decide_joins(ref, mov, rho=500.0)[4])
+    true, false = _true_false(mt.decide_joins(ends(ref), ends(mov), rho=500.0)[4])
     assert true >= 76 and false <= 3
 
 
@@ -317,14 +320,17 @@ def test_decide_joins_with_all_tips_on_the_face(seed):
     # the face must be fitted without also fitting its growth with depth (a joint fit on
     # one bin collapsed the spread to its floor and lost 10-15 of these 80 joins).
     ref, mov = _interface(seed=seed, side=150.0, along=150.0, cont_zgap=(0.0, 0.0))
-    true, false = _true_false(mt.decide_joins(ref, mov, rho=500.0)[4])
+    true, false = _true_false(mt.decide_joins(ends(ref), ends(mov), rho=500.0)[4])
     assert true >= 76 and false <= 3
 
 
 def test_decide_joins_does_not_need_unit_directions():
     ref, mov = _interface(seed=2)
     shrunk = [{**e, "dir": 0.9 * e["dir"]} for e in mov]
-    got, want = mt.decide_joins(ref, shrunk, rho=500.0)[4], mt.decide_joins(ref, mov, rho=500.0)[4]
+    got, want = (
+        mt.decide_joins(ends(ref), ends(shrunk), rho=500.0)[4],
+        mt.decide_joins(ends(ref), ends(mov), rho=500.0)[4],
+    )
     assert [(a, b) for a, b, _ in got] == [(a, b) for a, b, _ in want]
     assert [c for *_, c in got] == pytest.approx([c for *_, c in want])
 
@@ -332,7 +338,10 @@ def test_decide_joins_does_not_need_unit_directions():
 def test_decide_joins_with_no_candidates_returns_nothing():
     ref = [_ep(0, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0))]
     far = [_ep(1, (10000.0, 0.0, 0.0), (0.0, 0.0, 1.0))]
-    for out in (mt.decide_joins(ref, far, rho=500.0), mt.decide_joins([], far, rho=500.0)):
+    for out in (
+        mt.decide_joins(ends(ref), ends(far), rho=500.0),
+        mt.decide_joins(ends([]), ends(far), rho=500.0),
+    ):
         matches, ref_xy, mov_xy, conf, id_pairs = out
         assert matches == [] and id_pairs == []
         assert ref_xy.shape == mov_xy.shape == (0, 2)
@@ -402,13 +411,13 @@ def test_depth_slope_without_lever_is_zero_and_undetermined():
 
 
 # Tips up to 40 nm below each face, and little noise: the depth offset is there to be seen.
-_DEEP = dict(side=50.0, along=50.0, cont_zgap=(0.0, 400.0))
+_DEEP = {"side": 50.0, "along": 50.0, "cont_zgap": (0.0, 400.0)}
 
 
 @pytest.mark.parametrize("true_slope, lo, hi", [(0.6, 0.45, 0.75), (1.0, 0.85, 1.0)])
 def test_decide_joins_fits_the_depth_slope(true_slope, lo, hi):
     ref, mov = _interface(seed=1, depth_slope=true_slope, **_DEEP)
-    *_, conf, id_pairs = mt.decide_joins(ref, mov, rho=500.0)
+    *_, conf, id_pairs = mt.decide_joins(ends(ref), ends(mov), rho=500.0)
     true, false = _true_false(id_pairs)
     assert lo <= conf["depth_slope"] <= hi
     assert true >= 76 and false <= 3
@@ -417,23 +426,27 @@ def test_decide_joins_fits_the_depth_slope(true_slope, lo, hi):
 
 def test_decide_joins_depth_slope_stays_small_without_a_depth_effect():
     ref, mov = _interface(seed=1, **_DEEP)
-    assert mt.decide_joins(ref, mov, rho=500.0)[3]["depth_slope"] <= 0.1
+    assert mt.decide_joins(ends(ref), ends(mov), rho=500.0)[3]["depth_slope"] <= 0.1
 
 
 @pytest.mark.parametrize(
     "kwargs",
     [
-        dict(cont_zgap=(0.0, 0.0), depth_slope=1.0),  # every continuing tip on its face
-        dict(n_cont=8, n_end=4, cont_zgap=(0.0, 400.0), depth_slope=1.0),  # too few pairs
-        dict(tilt_deg=(0.0, 5.0), cont_zgap=(0.0, 400.0), depth_slope=1.0),  # no in-plane direction
+        {"cont_zgap": (0.0, 0.0), "depth_slope": 1.0},  # every continuing tip on its face
+        {"n_cont": 8, "n_end": 4, "cont_zgap": (0.0, 400.0), "depth_slope": 1.0},  # too few pairs
+        {
+            "tilt_deg": (0.0, 5.0),
+            "cont_zgap": (0.0, 400.0),
+            "depth_slope": 1.0,
+        },  # no in-plane direction
     ],
 )
 @pytest.mark.parametrize("seed", [2, 16])
 def test_decide_joins_undetermined_depth_slope_changes_nothing(kwargs, seed, monkeypatch):
     ref, mov = _interface(seed=seed, **kwargs)
-    *_, conf, got = mt.decide_joins(ref, mov, rho=500.0)
+    *_, conf, got = mt.decide_joins(ends(ref), ends(mov), rho=500.0)
     monkeypatch.setattr(mt, "_SLOPE_BOUNDS", (0.0, 0.0))  # the term disabled
-    assert conf["depth_slope"] == 0.0 and got == mt.decide_joins(ref, mov, rho=500.0)[4]
+    assert conf["depth_slope"] == 0.0 and got == mt.decide_joins(ends(ref), ends(mov), rho=500.0)[4]
 
 
 def _scripted(monkeypatch, script):
@@ -452,9 +465,9 @@ def test_depth_slope_stays_off_until_a_round_finds_it_determined(monkeypatch):
     ref, mov = _interface(seed=1, depth_slope=0.6, **_DEEP)
     with monkeypatch.context() as patch:
         patch.setattr(mt, "_SLOPE_BOUNDS", (0.0, 0.0))  # the term disabled
-        want = mt.decide_joins(ref, mov, rho=500.0)[4]
+        want = mt.decide_joins(ends(ref), ends(mov), rho=500.0)[4]
     calls = _scripted(monkeypatch, [(0.6, False)])
-    *_, conf, got = mt.decide_joins(ref, mov, rho=500.0)
+    *_, conf, got = mt.decide_joins(ends(ref), ends(mov), rho=500.0)
     assert len(calls) == mt._EM_ITERATIONS - 1  # fitted in every round from the second on
     assert conf["depth_slope"] == 0.0 and got == want
 
@@ -463,19 +476,19 @@ def test_depth_slope_once_determined_is_refitted_in_every_remaining_round(monkey
     # Determined in one round only: the fits of the later rounds are used all the same.
     ref, mov = _interface(seed=1, depth_slope=0.6, **_DEEP)
     _scripted(monkeypatch, [(0.9, False), (0.9, False), (0.5, True), (0.6, False)])
-    assert mt.decide_joins(ref, mov, rho=500.0)[3]["depth_slope"] == 0.6
+    assert mt.decide_joins(ends(ref), ends(mov), rho=500.0)[3]["depth_slope"] == 0.6
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_decide_joins_reach_is_the_tangent_of_the_tilt(seed):
     # At 40-60° from the section normal a sine in place of the tangent would fit about 0.9.
     ref, mov = _interface(seed=seed, depth_slope=0.6, tilt_deg=(40.0, 60.0), **_DEEP)
-    assert 0.5 <= mt.decide_joins(ref, mov, rho=500.0)[3]["depth_slope"] <= 0.7
+    assert 0.5 <= mt.decide_joins(ends(ref), ends(mov), rho=500.0)[3]["depth_slope"] <= 0.7
 
 
 def test_decide_joins_without_ends_on_one_side_reports_no_fitted_values():
     _, mov = _interface(seed=0)
-    conf = mt.decide_joins([], mov, rho=500.0)[3]
+    conf = mt.decide_joins(ends([]), ends(mov), rho=500.0)[3]
     assert "depth_slope" not in conf and "along_ratio" not in conf
 
 
@@ -485,7 +498,7 @@ def test_decide_joins_with_directions_in_the_section_plane():
     for e in ref[:10] + mov[:10]:
         e["dir"] = _unit(np.r_[e["dir"][:2], 0.0])
     with np.errstate(divide="raise", invalid="raise"):
-        *_, conf, id_pairs = mt.decide_joins(ref, mov, rho=500.0)
+        *_, conf, id_pairs = mt.decide_joins(ends(ref), ends(mov), rho=500.0)
     assert 0.0 <= conf["depth_slope"] <= 1.0  # not a not-a-number
     assert _true_false(id_pairs)[0] >= 75
 

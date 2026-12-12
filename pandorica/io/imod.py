@@ -25,7 +25,6 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 from os import path as _osp
-from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -61,7 +60,7 @@ class ImodContour:
 class ImodObject:
     name: str
     flags: int
-    contours: List[ImodContour] = field(default_factory=list)
+    contours: list[ImodContour] = field(default_factory=list)
 
     @property
     def is_open(self) -> bool:
@@ -99,8 +98,8 @@ class ImodModel:
     flags: int
     pixsize: float
     units: int
-    objects: List[ImodObject]
-    minx: Optional[ImodMinx] = None
+    objects: list[ImodObject]
+    minx: ImodMinx | None = None
     source: str = ""  # the file name it was read from, for messages
 
 
@@ -178,7 +177,7 @@ def write_imod_model(
     p: str,
     coords_A: np.ndarray,
     pixel_size_A: float,
-    size_xyz: Tuple[int, int, int],
+    size_xyz: tuple[int, int, int],
     *,
     name: str = "microtubules",
 ) -> None:
@@ -293,7 +292,7 @@ def _object_list(model: ImodModel) -> str:
     )
 
 
-def microtubule_contours(model: ImodModel, objects=None) -> List[np.ndarray]:
+def microtubule_contours(model: ImodModel, objects=None) -> list[np.ndarray]:
     """The model-coordinate points of each microtubule: one contour of an open, not
     scattered object with at least two points.
 
@@ -333,7 +332,7 @@ def model_points_A(model: ImodModel, pixel_size_A: float, objects=None) -> np.nd
     return np.vstack(rows) if rows else np.empty((0, 4))
 
 
-def model_pixel_size_A(model: ImodModel) -> Optional[float]:
+def model_pixel_size_A(model: ImodModel) -> float | None:
     """The pixel size a model records, in Å: the header's ``pixsize`` in its ``units`` when
     those are not pixels, else the ``MINX`` spacing in X. ``None`` when it is missing or a
     placeholder (IMOD writes 1.0 for an image without calibration)."""
@@ -347,7 +346,7 @@ def model_pixel_size_A(model: ImodModel) -> Optional[float]:
     return None if is_placeholder(px) else float(px)
 
 
-def check_model_frame(model: ImodModel, model_path: str, fix: Optional[str] = None) -> None:
+def check_model_frame(model: ImodModel, model_path: str, fix: str | None = None) -> None:
     """Refuse a model whose points are not stored in its image's index frame: the old Z
     convention (header flag bit 10 missing) or the Y/Z-flipped view (flag bit 16).
 
@@ -370,7 +369,7 @@ def check_model_frame(model: ImodModel, model_path: str, fix: Optional[str] = No
 
 def check_model_on_volume(
     model: ImodModel, vol, model_path: str, volume_path: str, objects=None
-) -> List[str]:
+) -> list[str]:
     """Check that ``model`` was drawn on ``vol`` (an MRC or TIFF volume) as it is stored.
 
     The stitcher does not convert models between image frames; IMOD does
@@ -391,7 +390,7 @@ def check_model_on_volume(
 
     mod, img = _osp.basename(model_path), _osp.basename(volume_path)
     fix = _FIX.format(vol=volume_path, mod=model_path)
-    notes: List[str] = []
+    notes: list[str] = []
     check_model_frame(model, model_path, f"to use it with {img}, {fix}")
     mx = model.minx
     if mx is not None:

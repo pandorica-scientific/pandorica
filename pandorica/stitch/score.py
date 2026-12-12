@@ -46,14 +46,18 @@ precision is correct joins over all scored predicted joins (the unsure ones are 
 """
 
 import json
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from os.path import isdir, join
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-Join = Tuple[int, int, int, int, int]  # (interface, edge_a, end_a, edge_b, end_b)
-End = Tuple[int, int, int, int]  # (interface, side, edge, end)
+if TYPE_CHECKING:
+    from pandorica.stitch.transform.solver import Pose
+
+Join = tuple[int, int, int, int, int]  # (interface, edge_a, end_a, edge_b, end_b)
+End = tuple[int, int, int, int]  # (interface, side, edge, end)
 
 CATEGORIES = ("correct", "ignored", "wrong_partner", "unmatched_end", "no_evidence")
 
@@ -62,12 +66,12 @@ CATEGORIES = ("correct", "ignored", "wrong_partner", "unmatched_end", "no_eviden
 class Truth:
     """A curated ground truth (see the module docstring for the fields)."""
 
-    joins: Set[Join]
-    unmatched_ends: Set[End] = field(default_factory=set)
-    ignore: Set[Tuple[int, int]] = field(default_factory=set)
-    unsure: Set[Join] = field(default_factory=set)
-    poses: Dict[str, Dict[str, float]] = field(default_factory=dict)
-    sections: Optional[List[str]] = None
+    joins: set[Join]
+    unmatched_ends: set[End] = field(default_factory=set)
+    ignore: set[tuple[int, int]] = field(default_factory=set)
+    unsure: set[Join] = field(default_factory=set)
+    poses: dict[str, dict[str, float]] = field(default_factory=dict)
+    sections: list[str] | None = None
 
 
 def truth_from_serial_section_stack(path: str) -> Truth:
@@ -79,8 +83,8 @@ def truth_from_serial_section_stack(path: str) -> Truth:
 
     stack = read_serial_section_stack(path)
     joins, unsure = set(), set()
-    for k, (m, types) in enumerate(zip(stack.matches, stack.match_types)):
-        for row, t in zip(m, types):
+    for k, (m, types) in enumerate(zip(stack.matches, stack.match_types, strict=True)):
+        for row, t in zip(m, types, strict=True):
             (unsure if int(t) == 2 else joins).add((k, *map(int, row)))
     unmatched = {
         (k, side, int(i) // 2, int(i) % 2)
@@ -130,7 +134,7 @@ def load_record(path: str) -> dict:
         return json.load(f)
 
 
-def record_joins(record: dict) -> Set[Join]:
+def record_joins(record: dict) -> set[Join]:
     """The joins in the merged graph, as ``(interface, edge_a, end_a, edge_b, end_b)``."""
     return {(k, *map(int, j)) for k, it in enumerate(record["interfaces"]) for j in it["joins"]}
 
@@ -151,7 +155,7 @@ def score_joins(predicted: Iterable[Join], truth: Truth) -> dict:
         partner[(j[0], 0, j[1], j[2])] = j
         partner[(j[0], 1, j[3], j[4])] = j
     counts = dict.fromkeys(CATEGORIES, 0)
-    per_k: Dict[int, List[int]] = {}
+    per_k: dict[int, list[int]] = {}
     for j in predicted:
         a, b = (j[0], 0, j[1], j[2]), (j[0], 1, j[3], j[4])
         if j in truth.joins:
@@ -190,7 +194,7 @@ def score_joins(predicted: Iterable[Join], truth: Truth) -> dict:
     }
 
 
-def recorded_pose(r: Dict[str, float], label: str):
+def recorded_pose(r: dict[str, float], label: str):
     """
     The pose of one hand-recorded entry: ``x' = R(angle) · diag(sx, sy) · (x − c) + c + (tx, ty)``
     with ``c = (cx, cy)``.
@@ -210,11 +214,11 @@ def recorded_pose(r: Dict[str, float], label: str):
 
 
 def pose_errors(
-    poses: Sequence[dict],
-    truth_poses: Dict[str, Dict[str, float]],
+    poses: Sequence["Pose"],
+    truth_poses: dict[str, dict[str, float]],
     coords_list: Sequence[np.ndarray],
     labels: Sequence[str],
-) -> Dict[str, float]:
+) -> dict[str, float]:
     """
     RMS distance (Å) between the moving section's bottom-face ends mapped by the truth's
     relative pose and by the stitch's relative pose ``inv(P_k) ∘ P_{k+1}``.
@@ -227,14 +231,13 @@ def pose_errors(
     :return: ``{label: rms}`` for every interface with a truth pose and boundary ends.
     :raises ValueError: a truth pose has no rotation centre.
     """
-    from pandorica.stitch.geometry import endpoints_xy
     from pandorica.stitch.matching.mt_endpoints import face_endpoints
     from pandorica.stitch.transform.solver import apply_pose, compose_poses, invert_pose
 
     out = {}
     for k, label in enumerate(labels):
         r = truth_poses.get(label)
-        p = endpoints_xy(face_endpoints(coords_list[k + 1], "bottom"))
+        p = face_endpoints(coords_list[k + 1], "bottom").xy
         if r is None or not len(p):
             continue
         gt = recorded_pose(r, label)
@@ -271,7 +274,8 @@ def score(record: dict, truth: Truth, dataset=None) -> dict:
                 f"dataset sections {dataset.names} do not match the record's {record['sections']}"
             )
         labels = [it["label"] for it in record["interfaces"]]
-        result["pose_rms_A"] = pose_errors(
-            record["poses"], truth.poses, dataset.coords_list(), labels
-        )
+        from pandorica.stitch.transform.solver import Pose
+
+        poses = [Pose.from_dict(p) for p in record["poses"]]
+        result["pose_rms_A"] = pose_errors(poses, truth.poses, dataset.coords_list(), labels)
     return result

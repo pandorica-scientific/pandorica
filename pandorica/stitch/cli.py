@@ -19,16 +19,17 @@ lazy volume loading), so the same call runs on a workstation, a Mac, or a CUDA b
 """
 
 import time
+from contextlib import suppress
 from datetime import datetime
 from os import makedirs
 from os.path import join
-from typing import Optional
 
 from pandorica._version import version as _VERSION
 from pandorica.stitch.dataset import load_dataset, stack_formats_line
 from pandorica.stitch import stitch as stitch
 from pandorica.stitch import image_warp as imgwarp
 from pandorica.stitch import accel as accel
+from pandorica.stitch.pipeline.parallel import check_not_starting_worker, cut_pool
 from pandorica.stitch.pipeline.stitcher import stitch_sections
 
 _BANNER_WIDTH = 75  # total chars per header line (sized for the BibTeX block)
@@ -93,13 +94,10 @@ def _report_header(pandorica_version: str) -> list[str]:
 
 
 def _fmt_pose(p):
-    return (
-        f"angle={p['Angle']:+8.3f}°  Tx={p['Tx']:+10.1f}  "
-        f"Ty={p['Ty']:+10.1f}  scale={p['Scale']:.4f}"
-    )
+    return f"angle={p.angle:+8.3f}°  Tx={p.tx:+10.1f}  " f"Ty={p.ty:+10.1f}  scale={p.scale:.4f}"
 
 
-def _parse_objects(text: Optional[str]):
+def _parse_objects(text: str | None):
     """``"1,3"`` -> ``(1, 3)``; ``None`` stays ``None``."""
     if text is None or not str(text).strip():
         return None
@@ -134,16 +132,14 @@ def _ascii_volume_summary(sections):
             continue
         if b"AmiraMesh 3D ASCII" in head:
             n_ascii += 1
-            try:
+            with suppress(OSError):
                 total_bytes += getsize(s.image_path)
-            except OSError:
-                pass
     return n_ascii, total_bytes
 
 
 def run_stitch(
     input_dir: str,
-    output_dir: Optional[str] = None,
+    output_dir: str | None = None,
     *,
     image_fill: bool = True,
     method: str = "ncc",
@@ -152,15 +148,15 @@ def run_stitch(
     cut_vertical_jog_rho: float = 2.0,
     cpd_coarse: bool = True,
     downscale: int = 1,
-    use_gpu: Optional[bool] = None,
-    gpu_chunk: Optional[int] = None,
+    use_gpu: bool | None = None,
+    gpu_chunk: int | None = None,
     warp_coarse_px: int = 8,
-    workers: Optional[int] = None,
+    workers: int | None = None,
     allow_scale: bool = False,
     lambda_scale: float = 1.0,
-    pixel_size: Optional[float] = None,
-    force_pixel_size: Optional[float] = None,
-    imod_objects: Optional[str] = None,
+    pixel_size: float | None = None,
+    force_pixel_size: float | None = None,
+    imod_objects: str | None = None,
     dev: bool = False,
     log=print,
 ) -> dict:
@@ -197,7 +193,8 @@ def run_stitch(
         bilinearly interpolated to full resolution — sub-pixel error, but cuts
         the dominant export cost from minutes to seconds. ``0`` forces the
         original per-pixel evaluation.
-    :param workers: CPU processes for image-fill matching (``None`` = cpu_count − 2).
+    :param workers: CPU workers (``None`` = cpu_count − 2): threads for the image coarse,
+        processes that align and fill the interfaces side by side.
     :param allow_scale: also estimate a per-section isotropic scale in the
         Procrustes fit and the global solve. Default ``False`` keeps Scale=1.0
         for every section (matches the prior behavior). Enable when you
@@ -226,6 +223,7 @@ def run_stitch(
     """
     import os as _os
 
+    check_not_starting_worker()
     t0 = time.perf_counter()
     out = output_dir or join(input_dir, "stitched_output")
     if workers is None:
@@ -233,7 +231,8 @@ def run_stitch(
     device = "cpu" if use_gpu is False else accel.pick_device(True)
     gpu_on = device != "cpu"
 
-    report = _report_header(_VERSION) + [
+    report = [
+        *_report_header(_VERSION),
         "--- Settings (full kwargs for reproduction) ---",
         f"input_dir      : {input_dir}",
         f"output_dir     : {out}",
@@ -356,207 +355,220 @@ def run_stitch(
     mode = "MT-based" if use_mt else "image-only"
     _say(f"  mode: {mode}\n")
 
-    # --- poses: MT-based or image-only ------------------------------------- #
-    t = time.perf_counter()
-    t_solve = 0.0
-    t_coarse = 0.0
-    if use_mt:
+    # One pool of worker processes for the interfaces, shared by the solve and the fill. Its
+    # processes start when the first interfaces are mapped.
+    with cut_pool(workers) as pool:
+        # --- poses: MT-based or image-only ------------------------------------- #
+        t = time.perf_counter()
+        t_solve = 0.0
+        t_coarse = 0.0
+        if use_mt:
 
-        def _solve_progress(phase, k, ntot):
-            _dev(f"  [{phase}] interface {k + 1}/{ntot}")
-            verb = "re-aligning" if phase == "rescue-warp" else "aligning"
-            _clean(f"  {verb} {ds.interface_label(k).replace('->', ' → ')}  ({k + 1}/{ntot})")
+            finished = {}
 
-        if has_vol:
-            # COARSE -> FINE (default): the image fixes the global pose — translation,
-            # rotation, AND anisotropic scale — and that one pose is applied to the
-            # microtubules too; the MTs then only fit the fine residual warp on top of
-            # it (the spatially-varying baking deformation a single global affine
-            # cannot hold). The MT pose solve is the no-volume path below.
+            def _solve_progress(phase, k, ntot):
+                # Fired as interface k is finished; with several workers they finish in any
+                # order, so the count is of interfaces finished in this phase.
+                finished[phase] = finished.get(phase, 0) + 1
+                i = finished[phase]
+                _dev(f"  [{phase}] interface {i}/{ntot}")
+                verb = "re-aligned" if phase == "rescue-warp" else "aligned"
+                _clean(f"  {verb} {ds.interface_label(k).replace('->', ' → ')}  ({i}/{ntot})")
+
+            if has_vol:
+                # COARSE -> FINE (default): the image fixes the global pose — translation,
+                # rotation, AND anisotropic scale — and that one pose is applied to the
+                # microtubules too; the MTs then only fit the fine residual warp on top of
+                # it (the spatially-varying baking deformation a single global affine
+                # cannot hold). The MT pose solve is the no-volume path below.
+                from pandorica.stitch.image_pose import image_only_poses
+
+                _say(
+                    "--- Coarse poses from image (rotation + shift + anisotropic scale; "
+                    "applied to MTs) ---"
+                )
+                _dev(
+                    "    NOTE: the inter-section ROTATION is image-derived; the MT match "
+                    "fraction below validates it (a wrong rotation collapses the match)."
+                )
+                _tc = time.perf_counter()
+                coarse_poses = image_only_poses(
+                    ds,
+                    metric=method if method != "mi" else "ncc",
+                    workers=workers,
+                    log=_dev,
+                    on_interface=_coarse_clean,
+                )
+                t_coarse = time.perf_counter() - _tc
+                _say("")
+                _say("--- MT fine residual warp (relative to the image coarse; live) ---")
+                _ts = time.perf_counter()
+                result = stitch_sections(
+                    coords,
+                    coarse_poses=coarse_poses,
+                    warp_omega_max=warp_omega,
+                    warp_tangent_weight=warp_tangent_weight,
+                    cut_vertical_jog_rho=cut_vertical_jog_rho,
+                    progress=_solve_progress,
+                    pool=pool,
+                )
+                t_solve = time.perf_counter() - _ts
+            else:
+                _say("--- No volumes: MT pose solve (coarse rotation -> register; live) ---")
+                _ts = time.perf_counter()
+                result = stitch_sections(
+                    coords,
+                    warp_omega_max=warp_omega,
+                    warp_tangent_weight=warp_tangent_weight,
+                    cut_vertical_jog_rho=cut_vertical_jog_rho,
+                    cpd_coarse=cpd_coarse,
+                    allow_scale=allow_scale,
+                    lambda_scale=lambda_scale,
+                    progress=_solve_progress,
+                    pool=pool,
+                )
+                t_solve = time.perf_counter() - _ts
+
+            poses = stitch.result_poses(result)
+            mt_warps = stitch.result_warps(result)
+            chain_pairs = [iface.id_pairs for iface in result.base.interfaces]
+            # Chain on match trustworthiness, NOT the full QC: an interface whose warp is
+            # too twisty to apply to pixels (rejected) but whose MT matches are coherent
+            # is still safe to CONNECT. The volume already falls back to coarse for the
+            # rejected warp.
+            chain_accepted = [bool(iface.qc.chainable) for iface in result.base.interfaces]
+            # What the join decision fitted on each interface, for the record.
+            chain_fit = [
+                {
+                    key: float(iface.confidence[key])
+                    for key in ("along_ratio", "depth_slope")
+                    if key in iface.confidence
+                }
+                for iface in result.base.interfaces
+            ]
+            _say("--- Joints ---")
+            rows = stitch.interface_rows(result, ds)
+            for row in rows:
+                _dev(
+                    f"  {row['interface']:>16}: coarse={row['coarse_deg']:+7.1f}°  "
+                    f"rel={row['relative_deg']:+7.2f}°  match={row['match_frac'] * 100:4.0f}%"
+                    f"  along={row['along_ratio']:.2f}  depth_slope={row['depth_slope']:.2f}"
+                    f"  rounds={row['join_rounds']}"
+                    + (f" ({row['join_stop']})" if row["join_stop"] not in ("", "repeat") else "")
+                    + f"  warp_ok={row['warp_ok']!s:5}  qc_ok={row['qc_ok']!s:5}"
+                    f"  chained={row['chained']!s:5}"
+                    f"  coarse_flag={row['hybrid_flag']!s:5}"
+                    + (f"  [{row['reasons']}]" if row["reasons"] else "")
+                    + (
+                        "  [warp flagged but MTs chained]"
+                        if row["chained"] and not row["qc_ok"]
+                        else ""
+                    )
+                )
+                _joint_status(row)
+            _say(f"  overall accepted: {result.accepted}")
+            # Decompose the accept gate so a False is explained, not just reported.
+            # accepted = base.accepted AND no coarse-flagged interface.
+            if not result.accepted:
+                flagged = [r["interface"] for r in rows if r["hybrid_flag"]]
+                _say("  why not accepted:")
+                if not result.base.accepted:
+                    _say("    - base QC rejected an interface (see warp_ok / qc_ok above)")
+                if flagged:
+                    _say(
+                        "    - coarse rotation flagged as ambiguous (sign / 180° "
+                        f"unresolved): {', '.join(flagged)}"
+                    )
+                if not (flagged or not result.base.accepted):
+                    _say("    - (no gating interface failed; check above)")
+                _say(
+                    "    NOTE: flagged = needs human review, NOT proven wrong "
+                    "(large rotations the pipeline can't auto-verify are flagged)."
+                )
+
+            if result.rescues:
+                _say("")
+                _say(
+                    f"--- MT rotation rescue: {len(result.rescues)} interface(s) where "
+                    "the image coarse rotation failed (the dense MTs re-estimated it) ---"
+                )
+                for k, img_a, mt_a, img_m, mt_m, aniso in result.rescues:
+                    aniso_s = (
+                        f"  aniso=({aniso[0]:.3f},{aniso[1]:.3f})" if aniso is not None else ""
+                    )
+                    _say(
+                        f"  {ds.interface_label(k):>16}: image {img_a:+.1f}° "
+                        f"(match {img_m * 100:.0f}%)  ->  MT {mt_a:+.1f}° "
+                        f"(match {mt_m * 100:.0f}%){aniso_s}"
+                    )
+
+            if result.scale_gates:
+                _say("")
+                _say(
+                    f"--- MT scale-gate: {len(result.scale_gates)} interface(s) where the "
+                    "image-coarse scale was dropped (the dense MTs matched better "
+                    "rotation-only — an overfit stretch that warps the volume corner) ---"
+                )
+                for k, det, m_full, m_rot in result.scale_gates:
+                    _say(
+                        f"  {ds.interface_label(k):>16}: image scale det={det:.3f} "
+                        f"(match {m_full * 100:.0f}%)  ->  rotation-only "
+                        f"(match {m_rot * 100:.0f}%)"
+                    )
+        else:
             from pandorica.stitch.image_pose import image_only_poses
 
-            _say(
-                "--- Coarse poses from image (rotation + shift + anisotropic scale; "
-                "applied to MTs) ---"
-            )
-            _dev(
-                "    NOTE: the inter-section ROTATION is image-derived; the MT match "
-                "fraction below validates it (a wrong rotation collapses the match)."
-            )
-            _tc = time.perf_counter()
-            coarse_poses = image_only_poses(
+            _say("!" * 71)
+            _say("! WARNING: image-only stitching (no microtubule graphs).")
+            _say("! The inter-section ROTATION is recovered from image content alone.")
+            _say("! For symmetric / near-circular cross-sections the image carries no")
+            _say("! rotational cue, so the rotation can be unreliable — VERIFY VISUALLY,")
+            _say("! and prefer providing *_spatialGraph.am (MT-based) when possible.")
+            _say("!" * 71)
+            _say("--- Image-only coarse poses (weighted-RANSAC rigid: rotation + shift) ---")
+            _ts = time.perf_counter()
+            poses = image_only_poses(
                 ds,
                 metric=method if method != "mi" else "ncc",
                 workers=workers,
                 log=_dev,
                 on_interface=_coarse_clean,
             )
-            t_coarse = time.perf_counter() - _tc
-            _say("")
-            _say("--- MT fine residual warp (relative to the image coarse; live) ---")
-            _ts = time.perf_counter()
-            result = stitch_sections(
-                coords,
-                coarse_poses=coarse_poses,
-                warp_omega_max=warp_omega,
-                warp_tangent_weight=warp_tangent_weight,
-                cut_vertical_jog_rho=cut_vertical_jog_rho,
-                progress=_solve_progress,
-            )
             t_solve = time.perf_counter() - _ts
-        else:
-            _say("--- No volumes: MT pose solve (coarse rotation -> register; live) ---")
-            _ts = time.perf_counter()
-            result = stitch_sections(
-                coords,
-                warp_omega_max=warp_omega,
-                warp_tangent_weight=warp_tangent_weight,
-                cut_vertical_jog_rho=cut_vertical_jog_rho,
-                cpd_coarse=cpd_coarse,
-                allow_scale=allow_scale,
-                lambda_scale=lambda_scale,
-                progress=_solve_progress,
-            )
-            t_solve = time.perf_counter() - _ts
+            mt_warps = None
+            chain_pairs = None
+            chain_accepted = None
+            chain_fit = None
+        t_stitch = time.perf_counter() - t
+        _dev("")
+        _dev("--- Global per-section poses (section 0 = gauge) ---")
+        for name, p in zip(ds.names, poses, strict=True):
+            _dev(f"  {name:>16}: {_fmt_pose(p)}")
+        _dev("")
 
-        poses = stitch.result_poses(result)
-        mt_warps = stitch.result_warps(result)
-        chain_pairs = [iface.id_pairs for iface in result.base.interfaces]
-        # Chain on match trustworthiness, NOT the full QC: an interface whose warp is
-        # too twisty to apply to pixels (rejected) but whose MT matches are coherent
-        # is still safe to CONNECT. The volume already falls back to coarse for the
-        # rejected warp.
-        chain_accepted = [bool(iface.qc.chainable) for iface in result.base.interfaces]
-        # What the join decision fitted on each interface, for the record.
-        chain_fit = [
-            {
-                key: float(iface.confidence[key])
-                for key in ("along_ratio", "depth_slope")
-                if key in iface.confidence
-            }
-            for iface in result.base.interfaces
-        ]
-        _say("--- Joints ---")
-        rows = stitch.interface_rows(result, ds)
-        for row in rows:
-            _dev(
-                f"  {row['interface']:>16}: coarse={row['coarse_deg']:+7.1f}°  "
-                f"rel={row['relative_deg']:+7.2f}°  match={row['match_frac'] * 100:4.0f}%"
-                f"  along={row['along_ratio']:.2f}  depth_slope={row['depth_slope']:.2f}"
-                f"  rounds={row['join_rounds']}"
-                + (f" ({row['join_stop']})" if row["join_stop"] not in ("", "repeat") else "")
-                + f"  warp_ok={row['warp_ok']!s:5}  qc_ok={row['qc_ok']!s:5}"
-                f"  chained={row['chained']!s:5}"
-                f"  coarse_flag={row['hybrid_flag']!s:5}"
-                + (f"  [{row['reasons']}]" if row["reasons"] else "")
-                + (
-                    "  [warp flagged but MTs chained]"
-                    if row["chained"] and not row["qc_ok"]
-                    else ""
-                )
+        # --- image-fill (MT-free regions; also the fine warp for image-only) --- #
+        image_warps = None
+        t_fill = 0.0
+        if image_fill and not has_vol:
+            _say("--- Image-fill skipped (no volumes) ---\n")
+        if image_fill and has_vol:
+            t = time.perf_counter()
+            fill = imgwarp.image_residual_warps(
+                ds,
+                poses,
+                mt_warps=mt_warps,
+                method=method,
+                omega_max=warp_omega,
+                progress=lambda m, fr: None,
+                pool=pool,
             )
-            _joint_status(row)
-        _say(f"  overall accepted: {result.accepted}")
-        # Decompose the accept gate so a False is explained, not just reported.
-        # accepted = base.accepted AND no coarse-flagged interface.
-        if not result.accepted:
-            flagged = [r["interface"] for r in rows if r["hybrid_flag"]]
-            _say("  why not accepted:")
-            if not result.base.accepted:
-                _say("    - base QC rejected an interface (see warp_ok / qc_ok above)")
-            if flagged:
-                _say(
-                    "    - coarse rotation flagged as ambiguous (sign / 180° "
-                    f"unresolved): {', '.join(flagged)}"
-                )
-            if not (flagged or not result.base.accepted):
-                _say("    - (no gating interface failed; check above)")
-            _say(
-                "    NOTE: flagged = needs human review, NOT proven wrong "
-                "(large rotations the pipeline can't auto-verify are flagged)."
-            )
-
-        if result.rescues:
+            image_warps = fill.warps
+            t_fill = time.perf_counter() - t
+            _say(f"--- Image-fill: {fill.summary()} (metric={method}) ---")
+            _say(f"  settings: {fill.settings.describe()}")
+            for note in fill.notes():
+                _say(f"  note: {note}")
             _say("")
-            _say(
-                f"--- MT rotation rescue: {len(result.rescues)} interface(s) where "
-                "the image coarse rotation failed (the dense MTs re-estimated it) ---"
-            )
-            for k, img_a, mt_a, img_m, mt_m, aniso in result.rescues:
-                aniso_s = f"  aniso=({aniso[0]:.3f},{aniso[1]:.3f})" if aniso is not None else ""
-                _say(
-                    f"  {ds.interface_label(k):>16}: image {img_a:+.1f}° "
-                    f"(match {img_m * 100:.0f}%)  ->  MT {mt_a:+.1f}° "
-                    f"(match {mt_m * 100:.0f}%){aniso_s}"
-                )
-
-        if result.scale_gates:
-            _say("")
-            _say(
-                f"--- MT scale-gate: {len(result.scale_gates)} interface(s) where the "
-                "image-coarse scale was dropped (the dense MTs matched better "
-                "rotation-only — an overfit stretch that warps the volume corner) ---"
-            )
-            for k, det, m_full, m_rot in result.scale_gates:
-                _say(
-                    f"  {ds.interface_label(k):>16}: image scale det={det:.3f} "
-                    f"(match {m_full * 100:.0f}%)  ->  rotation-only "
-                    f"(match {m_rot * 100:.0f}%)"
-                )
-    else:
-        from pandorica.stitch.image_pose import image_only_poses
-
-        _say("!" * 71)
-        _say("! WARNING: image-only stitching (no microtubule graphs).")
-        _say("! The inter-section ROTATION is recovered from image content alone.")
-        _say("! For symmetric / near-circular cross-sections the image carries no")
-        _say("! rotational cue, so the rotation can be unreliable — VERIFY VISUALLY,")
-        _say("! and prefer providing *_spatialGraph.am (MT-based) when possible.")
-        _say("!" * 71)
-        _say("--- Image-only coarse poses (weighted-RANSAC rigid: rotation + shift) ---")
-        _ts = time.perf_counter()
-        poses = image_only_poses(
-            ds,
-            metric=method if method != "mi" else "ncc",
-            workers=workers,
-            log=_dev,
-            on_interface=_coarse_clean,
-        )
-        t_solve = time.perf_counter() - _ts
-        mt_warps = None
-        chain_pairs = None
-        chain_accepted = None
-        chain_fit = None
-    t_stitch = time.perf_counter() - t
-    _dev("")
-    _dev("--- Global per-section poses (section 0 = gauge) ---")
-    for name, p in zip(ds.names, poses):
-        _dev(f"  {name:>16}: {_fmt_pose(p)}")
-    _dev("")
-
-    # --- image-fill (MT-free regions; also the fine warp for image-only) --- #
-    image_warps = None
-    t_fill = 0.0
-    if image_fill and not has_vol:
-        _say("--- Image-fill skipped (no volumes) ---\n")
-    if image_fill and has_vol:
-        t = time.perf_counter()
-        fill = imgwarp.image_residual_warps(
-            ds,
-            poses,
-            mt_warps=mt_warps,
-            method=method,
-            workers=workers,
-            omega_max=warp_omega,
-            progress=lambda m, fr: None,
-        )
-        image_warps = fill.warps
-        t_fill = time.perf_counter() - t
-        _say(f"--- Image-fill: {fill.summary()} (metric={method}) ---")
-        _say(f"  settings: {fill.settings.describe()}")
-        for note in fill.notes():
-            _say(f"  note: {note}")
-        _say("")
 
     # --- export ------------------------------------------------------------ #
     t = time.perf_counter()

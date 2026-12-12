@@ -33,7 +33,7 @@ def _rms(poses, interfaces):
 def _build_chain(n=6, m=8, noise=0.0, scale_noise=0.0, seed=0):
     """GT poses (constant step, unit scale) + matched interfaces (+ optional noise)."""
     rng = np.random.default_rng(seed)
-    gt = [dict(sv.IDENTITY)]
+    gt = [sv.IDENTITY]
     # Realistic serial-section step: small rotation (<1°).
     step = sv.make_pose(0.5, 6.0, -3.0)
     for _ in range(n - 1):
@@ -62,8 +62,8 @@ def test_noiseless_recovers_ground_truth():
     gt, interfaces = _build_chain(noise=0.0)
     poses = sv.global_pose_refine(interfaces)
     assert _rms(poses, interfaces) < 1e-5
-    assert poses[-1]["Angle"] == pytest.approx(gt[-1]["Angle"], abs=1e-4)
-    assert poses[-1]["Tx"] == pytest.approx(gt[-1]["Tx"], abs=1e-3)
+    assert poses[-1].angle == pytest.approx(gt[-1].angle, abs=1e-4)
+    assert poses[-1].tx == pytest.approx(gt[-1].tx, abs=1e-3)
 
 
 def test_gauge_anchor_is_identity():
@@ -131,18 +131,18 @@ def test_make_pose_is_a_similarity():
     L_exp = 1.3 * sv.rotation_matrix(25.0)
     xy = _rand_pts(seed=4)
     assert np.allclose(sv.apply_pose(P, xy), xy @ L_exp.T + np.array([1.0, 2.0]))
-    assert P["Angle"] == pytest.approx(25.0)
-    assert P["Scale"] == pytest.approx(1.3)
+    assert P.angle == pytest.approx(25.0)
+    assert P.scale == pytest.approx(1.3)
 
 
 def test_polar_view_is_rotation_and_sqrt_det():
     # The derived (Angle, Scale) view of an aniso L is its polar rotation and
     # sqrt|det| — the lossy similarity readout used for logging.
     P = sv.pose_from_matrix(_L_ANISO, _T_ANISO)
-    assert P["Scale"] == pytest.approx(np.sqrt(abs(np.linalg.det(_L_ANISO))))
+    assert P.scale == pytest.approx(np.sqrt(abs(np.linalg.det(_L_ANISO))))
     U, _s, Vt = np.linalg.svd(_L_ANISO)
     Rp = U @ Vt
-    assert P["Angle"] == pytest.approx(np.degrees(np.arctan2(Rp[1, 0], Rp[0, 0])))
+    assert P.angle == pytest.approx(np.degrees(np.arctan2(Rp[1, 0], Rp[0, 0])))
 
 
 # --------------------------------------------------------------------------- #
@@ -159,8 +159,8 @@ def test_unregularised_solve_equals_greedy():
 # Priors reduce drift
 # --------------------------------------------------------------------------- #
 def test_scale_prior_controls_scale_drift():
-    gt, interfaces = _build_chain(n=8, m=12, scale_noise=0.03, seed=1)
+    _gt, interfaces = _build_chain(n=8, m=12, scale_noise=0.03, seed=1)
     greedy = sv.greedy_chain(interfaces, allow_scale=True)
     refined = sv.global_pose_refine(interfaces, allow_scale=True, lambda_scale=50.0)
     # GT scale is 1 everywhere; greedy compounds the per-interface scale errors.
-    assert abs(refined[-1]["Scale"] - 1.0) < abs(greedy[-1]["Scale"] - 1.0)
+    assert abs(refined[-1].scale - 1.0) < abs(greedy[-1].scale - 1.0)

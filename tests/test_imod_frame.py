@@ -13,6 +13,7 @@ points (``imodmop``), and converted models from ``imodtrans -i``.
 
 import os
 import struct
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -86,7 +87,7 @@ def test_converted_model_matches_imodtrans():
         np.vstack([c.points for c in _model("sub_on_full.mod").objects[0].contours])
     )
     b = index_from_model(np.vstack([c.points for c in _model("on_sub.mod").objects[0].contours]))
-    np.testing.assert_allclose(a, b + [10, 5, 2], atol=1e-3)
+    np.testing.assert_allclose(a, b + np.array([10, 5, 2]), atol=1e-3)
 
 
 def test_rotated_volume_model_accepted():
@@ -154,9 +155,9 @@ def test_short_contours_dropped(tmp_path):
 
 
 def _set_units(p, pixsize, units):
-    b = bytearray(open(p, "rb").read())
+    b = bytearray(Path(p).read_bytes())
     struct.pack_into(">fi", b, 8 + 128 + 4 * 20, pixsize, units)  # after 20 header words
-    open(p, "wb").write(bytes(b))
+    Path(p).write_bytes(bytes(b))
 
 
 def test_model_pixel_size_units(tmp_path):

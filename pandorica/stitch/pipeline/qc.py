@@ -24,7 +24,6 @@ passes**; otherwise it is **flagged** with reasons, never silently stitched.
 """
 
 from dataclasses import dataclass, field
-from typing import List
 
 import numpy as np
 
@@ -54,7 +53,7 @@ def tangent_discontinuity_deg(
     if len(ref) == 0:
         return 0.0
     angles, weights = [], []
-    for r, m in zip(ref, mov):
+    for r, m in zip(ref, mov, strict=True):
         nr, nm = np.linalg.norm(r[:2]), np.linalg.norm(m[:2])
         if nr < 1e-8 or nm < 1e-8:
             continue
@@ -75,7 +74,7 @@ class InterfaceQC:
     match_fraction: float
     shift_incoherence_rho: float
     tangent_discontinuity_deg: float
-    reasons: List[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
 
 
 def assess_interface(
@@ -97,7 +96,7 @@ def assess_interface(
     :param max_shift_incoherence_rho: maximum acceptable shift incoherence (ρ).
     :return: an ``InterfaceQC``; ``accepted`` iff every check passes.
     """
-    reasons: List[str] = []
+    reasons: list[str] = []
 
     if not field_certificate.passed:
         reasons.append(

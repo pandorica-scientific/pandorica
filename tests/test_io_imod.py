@@ -8,6 +8,7 @@
 
 import os
 import struct
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -61,7 +62,7 @@ def test_skips_mesh_and_other_chunks():
 
 
 def test_skips_unknown_sized_chunk(tmp_path):
-    b = open(_fx("on_full.mod"), "rb").read()
+    b = Path(_fx("on_full.mod")).read_bytes()
     i = b.rindex(b"IEOF")
     p = tmp_path / "extra.mod"
     p.write_bytes(b[:i] + b"ZZZZ" + struct.pack(">i", 8) + bytes(8) + b[i:])
@@ -78,7 +79,7 @@ def test_refuses_not_imod(tmp_path, head):
 
 
 def test_refuses_cut_file(tmp_path):
-    b = open(_fx("on_full.mod"), "rb").read()
+    b = Path(_fx("on_full.mod")).read_bytes()
     p = tmp_path / "cut.mod"
     p.write_bytes(b[: len(b) // 2])
     with pytest.raises(ImodFormatError, match="ends"):

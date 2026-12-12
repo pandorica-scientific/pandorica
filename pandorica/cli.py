@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import types
 import typing
 import warnings
 from datetime import datetime
@@ -170,8 +171,11 @@ def _error_panel(console: Console, message: str, title: str = "error") -> None:
 
 
 def _unwrap_optional(ann):
-    """``Optional[T]`` → ``T``; pass-through otherwise."""
-    if typing.get_origin(ann) is typing.Union:
+    """``Optional[T]`` or ``T | None`` → ``T``; pass-through otherwise.
+
+    Before Python 3.14 ``T | None`` is a :class:`types.UnionType`, not a ``typing.Union``.
+    """
+    if typing.get_origin(ann) in (typing.Union, types.UnionType):
         args = [a for a in typing.get_args(ann) if a is not type(None)]
         if len(args) == 1:
             return args[0]
@@ -181,9 +185,7 @@ def _unwrap_optional(ann):
 def _is_exposable(p: inspect.Parameter) -> bool:
     if p.annotation is inspect.Parameter.empty:
         return False
-    if callable(p.default) and not isinstance(p.default, type):
-        return False
-    return True
+    return not (callable(p.default) and not isinstance(p.default, type))
 
 
 def _help_map(fn) -> dict[str, str]:
@@ -225,12 +227,12 @@ def _build_stitch_options() -> list[click.Option]:
             # click only enforces ``required`` when no ``default`` is passed at all;
             # an explicit ``default=None`` silently satisfies it (the callback would
             # then run with None). So omit ``default`` for required params.
-            opt_kwargs = dict(
-                type=ann,
-                required=required,
-                show_default=True,
-                help=help_text,
-            )
+            opt_kwargs = {
+                "type": ann,
+                "required": required,
+                "show_default": True,
+                "help": help_text,
+            }
             if has_default:
                 opt_kwargs["default"] = default
             options.append(click.Option([f"--{flag}"], **opt_kwargs))
@@ -258,11 +260,11 @@ def _stitch_callback(**kwargs) -> None:
         # ValueError covers "nothing to stitch" and similar validation.
         pretty.close()
         _error_panel(console, str(e), title="cannot stitch")
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     except KeyboardInterrupt:
         pretty.close()
         _error_panel(console, "interrupted by user", title="aborted")
-        raise SystemExit(130)
+        raise SystemExit(130) from None
     pretty.close()
     _summary_panel(console, written)
 
@@ -324,11 +326,11 @@ def _score_command(output: str, truth: str, data: str | None, as_json: bool) -> 
             f"no stitch_record.json in {output}: it is written by pandorica 1.8.0 and later",
             title="cannot score",
         )
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     try:
         gt = sc.load_truth(truth)
         dataset = None
-        # The options the stitch loaded the stack with (records from 1.11.0 on).
+        # The options the stitch loaded the stack with (records from 1.12.0 on).
         opts = {k: v for k, v in (record.get("load_options") or {}).items() if v is not None}
         if "imod_objects" in opts:
             opts["imod_objects"] = tuple(opts["imod_objects"])
@@ -343,7 +345,7 @@ def _score_command(output: str, truth: str, data: str | None, as_json: bool) -> 
         result = sc.score(record, gt, dataset)
     except (OSError, ValueError, KeyError) as e:  # AmiraFormatError is a ValueError
         _error_panel(Console(), f"{type(e).__name__}: {e}", title="cannot score")
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     if as_json:
         if data is not None:
             result["load_options"] = record.get("load_options")

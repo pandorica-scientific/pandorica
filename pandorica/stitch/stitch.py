@@ -15,9 +15,10 @@ microtubule graphs, writing a single stitched ``.am`` volume + merged
 """
 
 import json
+from collections.abc import Callable, Sequence
+from contextlib import suppress
 from os import makedirs, remove
 from os.path import join
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.ndimage import map_coordinates
@@ -33,18 +34,18 @@ from pandorica.stitch.transform.solver import (
 from pandorica.stitch.geometry import pose_to_pixel
 from pandorica.stitch.dataset import Dataset
 
-ProgressCb = Optional[Callable[[str, float], None]]
+ProgressCb = Callable[[str, float], None] | None
 
 
 # --------------------------------------------------------------------------- #
 # Result accessors
 # --------------------------------------------------------------------------- #
-def result_poses(result) -> List[Pose]:
+def result_poses(result) -> list[Pose]:
     """Absolute per-section poses from a stitch result."""
     return list(result.poses)
 
 
-def result_warps(result) -> List:
+def result_warps(result) -> list:
     """Per-interface guarded TPS warps from a stitch result (length n-1)."""
     return [it.warp for it in result.base.interfaces]
 
@@ -100,7 +101,7 @@ class _SumWarp:
         return d
 
 
-def interface_rows(result, dataset: Dataset) -> List[Dict]:
+def interface_rows(result, dataset: Dataset) -> list[dict]:
     """
     Flatten a stitch result into per-interface rows for the QC table.
 
@@ -112,12 +113,12 @@ def interface_rows(result, dataset: Dataset) -> List[Dict]:
     ``limit``. An interface that carries no decided joins has ``0`` and ``""``.
     """
     base = result.base
-    rows: List[Dict] = []
+    rows: list[dict] = []
     for k, iface in enumerate(base.interfaces):
         row = {
             "interface": dataset.interface_label(k),
-            "coarse_deg": iface.coarse.get("Angle", 0.0),
-            "relative_deg": iface.relative.get("Angle", 0.0),
+            "coarse_deg": iface.coarse.angle,
+            "relative_deg": iface.relative.angle,
             "match_frac": iface.qc.match_fraction,
             "along_ratio": float(iface.confidence.get("along_ratio", np.nan)),
             "depth_slope": float(iface.confidence.get("depth_slope", np.nan)),
@@ -163,7 +164,7 @@ class _CanvasGrid:
     at least the canvas' short side, puts a node on every pixel.
     """
 
-    def __init__(self, out_hw: Tuple[int, int], coarse_px: int = 8):
+    def __init__(self, out_hw: tuple[int, int], coarse_px: int = 8):
         hc, wc = int(out_hw[0]), int(out_hw[1])
         if coarse_px <= 0 or coarse_px >= min(hc, wc):
             n_y, n_x = hc, wc
@@ -207,7 +208,7 @@ class _CanvasGrid:
 def _invert_field(
     grid: _CanvasGrid,
     field: np.ndarray,
-    start: Optional[np.ndarray] = None,
+    start: np.ndarray | None = None,
     max_iter: int = 50,
     tol: float = 0.01,
 ):
@@ -260,14 +261,14 @@ class _SliceInverse:
         self.n = int(n_slices)
         self.uniform = bottom is top
         self.converged = True
-        self._k: Optional[int] = None
-        self._e: Optional[np.ndarray] = None
+        self._k: int | None = None
+        self._e: np.ndarray | None = None
 
     def weight(self, k: int) -> float:
         """Share of the bottom field at slice ``k``."""
         return 1.0 - k / (self.n - 1) if self.n > 1 else 1.0
 
-    def __call__(self, k: int) -> Optional[np.ndarray]:
+    def __call__(self, k: int) -> np.ndarray | None:
         """Node field ``E_k`` (``[n_y, n_x, 2]``), or ``None`` when no warp applies."""
         if self.bottom is None and self.top is None:
             return None
@@ -348,7 +349,7 @@ def _warp_volume_zblend(
     return out
 
 
-def _corner_bbox(poses_px: Sequence[Pose], h: int, w: int) -> Tuple[int, int, np.ndarray]:
+def _corner_bbox(poses_px: Sequence[Pose], h: int, w: int) -> tuple[int, int, np.ndarray]:
     """Common output canvas (Hc, Wc) and pixel offset for pixel-poses over an (h, w) frame."""
     corners = np.array([[0, 0], [w, 0], [0, h], [w, h]], dtype=float)  # (x, y)
     pts = np.vstack([apply_pose(p, corners) for p in poses_px])
@@ -379,15 +380,15 @@ def export_stitched(
     downscale: int = 1,
     progress: ProgressCb = None,
     write_volume: bool = True,
-    warps: Optional[Sequence] = None,
-    image_warps: Optional[Sequence] = None,
+    warps: Sequence | None = None,
+    image_warps: Sequence | None = None,
     use_gpu: bool = False,
-    gpu_chunk: Optional[int] = None,
+    gpu_chunk: int | None = None,
     warp_coarse_px: int = 8,
-    interface_id_pairs: Optional[Sequence] = None,
-    interface_accepted: Optional[Sequence[bool]] = None,
-    interface_join_fit: Optional[Sequence[Optional[Dict[str, float]]]] = None,
-) -> Dict[str, str]:
+    interface_id_pairs: Sequence | None = None,
+    interface_accepted: Sequence[bool] | None = None,
+    interface_join_fit: Sequence[dict[str, float] | None] | None = None,
+) -> dict[str, str]:
     """
     Write a stitched volume + merged microtubule graph under the solved poses.
 
@@ -458,14 +459,14 @@ def export_stitched(
     assert (
         interface_join_fit is None or len(interface_join_fit) == n - 1
     ), f"interface_join_fit ({len(interface_join_fit)}) must match interfaces ({n - 1})"
-    log: List[str] = [
+    log: list[str] = [
         f"PANDORICA serial-section stitch export  (pandorica v{version})",
         f"folder:     {dataset.folder}",
         f"sections:   {n}",
         f"downscale:  {downscale}",
         "",
     ]
-    written: Dict[str, str] = {}
+    written: dict[str, str] = {}
 
     # -- pixel size + nominal frame from the first section that has a volume ---
     # Opening a section reads only its header. When a volume is written, every section
@@ -536,10 +537,7 @@ def export_stitched(
 
         def _frame_off(j: int) -> Pose:
             """Section j's absolute pixel pose, shifted by the canvas offset."""
-            fp = dict(poses_px[j])
-            fp["Tx"] += float(offset[0])
-            fp["Ty"] += float(offset[1])
-            return fp
+            return poses_px[j].shifted(float(offset[0]), float(offset[1]))
 
         # Every output pixel (x, y), used by both warp paths (CPU and GPU). float32:
         # ~(Hc·Wc·8) bytes — the dominant non-volume buffer — and canvas pixel coords
@@ -660,10 +658,8 @@ def export_stitched(
         written["volume"] = vol_path
         log.append(f"\nstitched volume: {(full_z, hc, wc)} -> {vol_path}")
         for tf, _ in temp:
-            try:
+            with suppress(OSError):
                 remove(tf)
-            except OSError:
-                pass
     else:
         # No volume export: still need an XY offset/px for graph placement.
         offset = np.zeros(2)
@@ -704,7 +700,7 @@ def export_stitched(
         )
 
     merged = []
-    section_idx_per_row: List[np.ndarray] = []
+    section_idx_per_row: list[np.ndarray] = []
     id_off = 0
     z_off_slices = 0
     for i, s in enumerate(dataset.sections):
@@ -759,7 +755,7 @@ def export_stitched(
 
     if merged:
         merged_arr = np.concatenate(merged, axis=0)
-        write_fields: Dict[str, Dict[str, np.ndarray]] = {}
+        write_fields: dict[str, dict[str, np.ndarray]] = {}
         # Defined here so the non-chain branch also has access to densify ids
         # without changing point counts.
         if use_chain:
@@ -855,9 +851,9 @@ def write_stitch_record(
     path: str,
     dataset: Dataset,
     poses: Sequence[Pose],
-    interface_id_pairs: Optional[Sequence] = None,
-    interface_accepted: Optional[Sequence[bool]] = None,
-    interface_join_fit: Optional[Sequence[Optional[Dict[str, float]]]] = None,
+    interface_id_pairs: Sequence | None = None,
+    interface_accepted: Sequence[bool] | None = None,
+    interface_join_fit: Sequence[dict[str, float] | None] | None = None,
 ) -> str:
     """
     Write ``stitch_record.json``: what the export did, in input terms, for scoring.
@@ -890,13 +886,10 @@ def write_stitch_record(
         chained = bool(interface_accepted[k]) if interface_accepted is not None else False
         joins = []
         if chained:
-            top = {
-                e["id"]: e["end"] for e in face_endpoints(dataset.sections[k].coords, "top", np.inf)
-            }
-            bot = {
-                e["id"]: e["end"]
-                for e in face_endpoints(dataset.sections[k + 1].coords, "bottom", np.inf)
-            }
+            top_ends = face_endpoints(dataset.sections[k].coords, "top", np.inf)
+            bot_ends = face_endpoints(dataset.sections[k + 1].coords, "bottom", np.inf)
+            top = dict(zip(top_ends.ids.tolist(), top_ends.end.tolist(), strict=True))
+            bot = dict(zip(bot_ends.ids.tolist(), bot_ends.end.tolist(), strict=True))
             joins = [
                 [int(a), top[int(a)], int(b), bot[int(b)]]
                 for a, b, *_ in interface_id_pairs[k]
@@ -910,7 +903,7 @@ def write_stitch_record(
     record = {
         "pandorica_version": version,
         "sections": [s.name for s in dataset.sections],
-        "poses": [{key: float(v) for key, v in p.items()} for p in poses],
+        "poses": [{key: float(v) for key, v in p.to_dict().items()} for p in poses],
         "load_options": dict(dataset.load_options),
         "interfaces": interfaces,
     }

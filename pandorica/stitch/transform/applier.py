@@ -19,7 +19,7 @@ Output dtype is **uint8** by default, matching the byte-only ``to_am``
 contract — never int8 (which corrupted voxels ≥ 128).
 """
 
-from typing import Callable, Optional, Tuple
+from collections.abc import Callable
 
 import numpy as np
 from scipy.ndimage import map_coordinates
@@ -59,7 +59,7 @@ def make_inverse_map(pose: Pose, warp=None) -> Callable[[np.ndarray], np.ndarray
 def warp_volume_slicewise(
     volume,
     inverse_map: Callable[[np.ndarray], np.ndarray],
-    out_hw: Optional[Tuple[int, int]] = None,
+    out_hw: tuple[int, int] | None = None,
     output=None,
     order: int = 1,
     dtype=np.uint8,

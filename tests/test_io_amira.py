@@ -65,7 +65,7 @@ def test_signalling_nan_in_an_optional_field_reads_as_nan_without_warning(tmp_pa
     amira.write_spatial_graph(
         path, coords, binary=True, point_float_fields={"thickness": thickness}
     )
-    raw = open(path, "rb").read()
+    raw = Path(path).read_bytes()
     quiet, signalling = np.float32(np.nan).tobytes(), np.uint32(0x7FA00000).tobytes()
     assert raw.count(quiet) == 1
     _write(path, raw.replace(quiet, signalling))
@@ -138,16 +138,18 @@ def test_written_graph_does_not_depend_on_the_hash_seed(tmp_path):
 # binary graph encodings: AmiraMesh and Avizo banners, both byte orders
 # --------------------------------------------------------------------------- #
 def _three_mts():
-    rows = []
-    for mt in range(3):
-        for k in range(4):
-            rows.append([mt, 100.0 * mt + 1.25 * k, 50.0 - 3.5 * k, 20.0 * k + 0.1 * mt])
-    return np.array(rows)
+    return np.array(
+        [
+            [mt, 100.0 * mt + 1.25 * k, 50.0 - 3.5 * k, 20.0 * k + 0.1 * mt]
+            for mt in range(3)
+            for k in range(4)
+        ]
+    )
 
 
 def _rewrite_graph(src, dst, banner, big):
     """Copy the binary graph ``src`` to ``dst`` under another banner and byte order."""
-    raw = open(src, "rb").read()
+    raw = Path(src).read_bytes()
     cut = raw.index(amira._DATA_MARKER_BIN) + len(amira._DATA_MARKER_BIN)
     head = raw[:cut].split(b"\n", 1)[1]
     _, _, _, blocks = amira._read_blocks(src)
@@ -200,12 +202,12 @@ def test_graph_with_unknown_banner_refused(tmp_path):
 # --------------------------------------------------------------------------- #
 def test_binary_and_ascii_graphs_read_back_equal(tmp_path):
     coords = _three_mts()
-    fields = dict(
-        point_int_fields={"SectionIdx": np.repeat([0, 1, 2], 4)},
-        point_float_fields={"JointAngleDeg": np.r_[np.nan, np.linspace(0.1, 33.3, 11)]},
-        edge_int_fields={"NJoints": np.array([0, 2, 5])},
-        edge_float_fields={"MaxJointAngleDeg": np.array([1.0 / 3.0, np.nan, 12.5])},
-    )
+    fields = {
+        "point_int_fields": {"SectionIdx": np.repeat([0, 1, 2], 4)},
+        "point_float_fields": {"JointAngleDeg": np.r_[np.nan, np.linspace(0.1, 33.3, 11)]},
+        "edge_int_fields": {"NJoints": np.array([0, 2, 5])},
+        "edge_float_fields": {"MaxJointAngleDeg": np.array([1.0 / 3.0, np.nan, 12.5])},
+    }
     a_path, b_path = str(tmp_path / "a.am"), str(tmp_path / "b.am")
     amira.write_spatial_graph(a_path, coords, **fields)
     amira.write_spatial_graph(b_path, coords, binary=True, **fields)
@@ -237,6 +239,6 @@ def test_binary_graph_layout_matches_amira(tmp_path):
     """Amira writes ``# Data section follows\\n@1\\n<data>\\n@2\\n ... <data>\\n``."""
     p = str(tmp_path / "g.am")
     amira.write_spatial_graph(p, _three_mts(), binary=True)
-    raw = open(p, "rb").read()
+    raw = Path(p).read_bytes()
     assert b"# Data section follows\n@1\n" in raw and raw.endswith(b"\n")
     assert amira.read_segmented_points(p).shape == (12, 4)

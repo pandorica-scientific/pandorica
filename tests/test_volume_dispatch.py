@@ -7,6 +7,7 @@
 """Opening a volume by file type, and a section's volume read through it."""
 
 import os
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -26,7 +27,7 @@ def _data(shape=(5, 7, 9)):
 
 def _amira(path, data, px=10.0):
     raw = str(path) + ".raw"
-    open(raw, "wb").write(data.tobytes())
+    Path(raw).write_bytes(data.tobytes())
     tmp = str(path) + ".tmp.am"  # the writer wants a lower-case .am name
     write_amira_volume_streamed(tmp, [raw], data.shape, px)
     os.replace(tmp, str(path))

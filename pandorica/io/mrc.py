@@ -23,10 +23,10 @@ from __future__ import annotations
 
 import struct
 import warnings
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from os import path as _osp
-from typing import Iterable, Optional, Tuple
 
 import numpy as np
 
@@ -60,8 +60,8 @@ class MrcHeader:
     mx: int
     my: int
     mz: int
-    cell: Tuple[float, float, float]
-    axes: Tuple[int, int, int]
+    cell: tuple[float, float, float]
+    axes: tuple[int, int, int]
     amin: float
     amax: float
     amean: float
@@ -70,8 +70,8 @@ class MrcHeader:
     nversion: int
     imod_stamp: int
     imod_flags: int
-    tilt_current: Tuple[float, float, float]
-    origin_stored: Tuple[float, float, float]
+    tilt_current: tuple[float, float, float]
+    origin_stored: tuple[float, float, float]
     byte_order: str
 
 
@@ -90,28 +90,28 @@ def _fields(raw: bytes, bo: str) -> dict:
     else:  # old-style header: zorg, xorg, yorg at 208, 212, 216
         zorg, xorg, yorg = struct.unpack_from(bo + "3f", raw, 208)
         origin = (xorg, yorg, zorg)
-    return dict(
-        nx=nx,
-        ny=ny,
-        nz=nz,
-        mode=mode,
-        mx=mx,
-        my=my,
-        mz=mz,
-        cell=tuple(f32(c) for c in cell),
-        axes=tuple(axes),
-        amin=float(amin),
-        amax=float(amax),
-        amean=float(amean),
-        next=nxt,
-        ext_type=bytes(raw[104:108]),
-        nversion=nversion,
-        imod_stamp=imod_stamp,
-        imod_flags=imod_flags,
-        tilt_current=tuple(f32(t) for t in tilt),
-        origin_stored=tuple(f32(o) for o in origin),
-        byte_order=bo,
-    )
+    return {
+        "nx": nx,
+        "ny": ny,
+        "nz": nz,
+        "mode": mode,
+        "mx": mx,
+        "my": my,
+        "mz": mz,
+        "cell": tuple(f32(c) for c in cell),
+        "axes": tuple(axes),
+        "amin": float(amin),
+        "amax": float(amax),
+        "amean": float(amean),
+        "next": nxt,
+        "ext_type": bytes(raw[104:108]),
+        "nversion": nversion,
+        "imod_stamp": imod_stamp,
+        "imod_flags": imod_flags,
+        "tilt_current": tuple(f32(t) for t in tilt),
+        "origin_stored": tuple(f32(o) for o in origin),
+        "byte_order": bo,
+    }
 
 
 def _plausible(f: dict, size: int) -> bool:
@@ -178,7 +178,7 @@ def read_mrc_header(path: str) -> MrcHeader:
     return MrcHeader(**f)
 
 
-def _check_supported(h: MrcHeader, name: str) -> Tuple[int, int, int]:
+def _check_supported(h: MrcHeader, name: str) -> tuple[int, int, int]:
     if h.mode in _REFUSED_MODES:
         raise MrcFormatError(
             f"{name}: MRC mode {h.mode} ({_REFUSED_MODES[h.mode]}) is not supported; "
@@ -258,8 +258,8 @@ class LazyMrcVolume(RawVolume):
         )
         self.dims = (h.nz, h.ny, h.nx)
         grid = (h.mx, h.my, h.mz)
-        self.spacing = tuple(c / m if m > 0 else 0.0 for c, m in zip(h.cell, grid))
-        self.pixel_size: Optional[float] = (
+        self.spacing = tuple(c / m if m > 0 else 0.0 for c, m in zip(h.cell, grid, strict=True))
+        self.pixel_size: float | None = (
             None if is_placeholder(self.spacing[0]) else float(self.spacing[0])
         )
         self.origin = np.zeros(3)
@@ -308,10 +308,10 @@ def _write_mode(dtype) -> int:
 
 
 def _header_bytes(
-    shape: Tuple[int, int, int],
+    shape: tuple[int, int, int],
     mode: int,
     pixel_size_A: float,
-    stats: Tuple[float, float, float, float],
+    stats: tuple[float, float, float, float],
     label: str,
 ) -> bytes:
     nz, ny, nx = shape
@@ -339,11 +339,11 @@ def _header_bytes(
 def write_mrc_volume_streamed(
     p: str,
     slabs: Iterable[str],
-    shape: Tuple[int, int, int],
+    shape: tuple[int, int, int],
     pixel_size_A: float,
     *,
     dtype,
-    label: Optional[str] = None,
+    label: str | None = None,
 ) -> None:
     """Write a little-endian MRC volume by concatenating raw slabs, as IMOD writes them.
 

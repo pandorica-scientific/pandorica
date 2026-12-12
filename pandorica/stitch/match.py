@@ -13,7 +13,6 @@ Provides the pluggable, contrast-robust, masked, subpixel matcher used by
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -22,7 +21,7 @@ import numpy as np
 _METHODS = {"ncc": ("clahe", "ncc"), "grad": ("grad", "ncc"), "mi": (None, "mi")}
 
 
-def _prep(img: np.ndarray, mode: Optional[str]) -> np.ndarray:
+def _prep(img: np.ndarray, mode: str | None) -> np.ndarray:
     """Pre-process a face: 'clahe' (contrast-eq), 'grad' (edges), or raw."""
     img = np.asarray(img, np.float32)
     if mode == "grad":
@@ -133,7 +132,7 @@ def _cell_work(cyx):
 def block_match(
     fixed: np.ndarray,
     moving: np.ndarray,
-    mask: Optional[np.ndarray] = None,
+    mask: np.ndarray | None = None,
     method: str = "ncc",
     grid: int = 16,
     half: int = 64,

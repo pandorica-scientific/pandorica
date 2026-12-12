@@ -24,8 +24,8 @@ The vorticity bound matters as much as det J: a swirl can keep det J > 0 yet be
 pathological (see ``test_diagnostics``), so both gates are enforced.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Optional, Sequence
 
 import numpy as np
 from scipy.interpolate import RBFInterpolator
@@ -56,8 +56,8 @@ class GuardedWarp:
     certificate: FieldCertificate
     smoothing: float
     accepted: bool
-    _rbf: Optional[RBFInterpolator] = None
-    _center: Optional[np.ndarray] = None  # ρ-normalisation centre
+    _rbf: RBFInterpolator | None = None
+    _center: np.ndarray | None = None  # ρ-normalisation centre
     _scale: float = 1.0  # ρ-normalisation scale
 
     def displacement(self, xy: np.ndarray) -> np.ndarray:
@@ -147,17 +147,54 @@ def _tangent_augment(srcn, dstn, src_tan, dst_tan, weight, step, min_xy):
     return aug_src, aug_dst - aug_src
 
 
+@dataclass(frozen=True)
+class WarpSettings:
+    """The settings of the microtubule warp (see :func:`fit_guarded_warp`), as one object.
+
+    ``tangent_weight`` acts only on a fit given tangents: the join search refits its warps
+    without them.
+    """
+
+    eps: float = 0.05
+    omega_max: float = 1.0
+    grid_n: int = 48
+    pad: float = 0.1
+    tangent_weight: float = 0.0
+
+    def fit(
+        self,
+        src_xy: np.ndarray,
+        dst_xy: np.ndarray,
+        rho: float | None,
+        src_tan: np.ndarray | None = None,
+        dst_tan: np.ndarray | None = None,
+    ) -> "GuardedWarp":
+        """:func:`fit_guarded_warp` with these settings."""
+        return fit_guarded_warp(
+            src_xy,
+            dst_xy,
+            rho=rho,
+            eps=self.eps,
+            omega_max=self.omega_max,
+            grid_n=self.grid_n,
+            pad=self.pad,
+            src_tan=src_tan,
+            dst_tan=dst_tan,
+            tangent_weight=self.tangent_weight,
+        )
+
+
 def fit_guarded_warp(
     src_xy: np.ndarray,
     dst_xy: np.ndarray,
-    rho: Optional[float] = None,
+    rho: float | None = None,
     eps: float = 0.05,
     omega_max: float = 1.0,
     grid_n: int = 48,
     pad: float = 0.1,
     smoothings: Sequence[float] = _DEFAULT_SMOOTHINGS,
-    src_tan: Optional[np.ndarray] = None,
-    dst_tan: Optional[np.ndarray] = None,
+    src_tan: np.ndarray | None = None,
+    dst_tan: np.ndarray | None = None,
     tangent_weight: float = 0.0,
     tangent_step: float = 0.2,
     tangent_min_xy: float = 0.2,
@@ -219,7 +256,7 @@ def fit_guarded_warp(
     grid_pts, dx, dy, _, _ = padded_grid(srcn.min(0), srcn.max(0), grid_n, pad)
     mesh_pts = _mesh_check_points(fit_srcn)
 
-    last: Optional[GuardedWarp] = None
+    last: GuardedWarp | None = None
     for s in smoothings:
         # Degenerate correspondences (≥4 points but ~collinear / duplicated) make the
         # TPS system singular. A higher smoothing adds diagonal regularisation and may

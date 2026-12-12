@@ -8,6 +8,7 @@
 Amira graph -> Amira graph, IMOD model -> IMOD model."""
 
 import os
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -46,7 +47,7 @@ def _values(dt):
 
 def _export(folder, out, **kw):
     ds = load_dataset(str(folder), **kw.pop("load", {}))
-    poses = [dict(IDENTITY)] * len(ds)
+    poses = [IDENTITY] * len(ds)
     return st.export_stitched(ds, poses, str(out), write_volume=True, use_gpu=False, **kw)
 
 
@@ -89,7 +90,7 @@ def test_amira_16bit_in_amira_16bit_out(tmp_path):
     _amira(folder / "sec01.am", vol, "ushort")
     w = _export(folder, tmp_path / "out")
     assert w["volume"].endswith("stitched_volume.am")
-    assert "Lattice { ushort Data } @1" in open(w["volume"], "rb").read(3000).decode("latin-1")
+    assert "Lattice { ushort Data } @1" in Path(w["volume"]).read_bytes()[:3000].decode("latin-1")
     np.testing.assert_array_equal(LazyAmiraVolume(w["volume"])[:], vol)
 
 
@@ -158,7 +159,7 @@ def test_two_sections_stack_in_z(tmp_path):
 def test_downscale_2_mrc_imod(tmp_path):  # Review Focus 4
     folder = tmp_path / "in"
     folder.mkdir()
-    (vol,) = _mrc_stack(folder, "u1")
+    (_vol,) = _mrc_stack(folder, "u1")
     w = _export(folder, tmp_path / "out", downscale=2)
     out = LazyMrcVolume(w["volume"])
     assert out.shape == (3, 20, 25)
@@ -182,7 +183,7 @@ def test_warp_float16_cpu():
     yy, xx = np.mgrid[0:4, 0:5]
     pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(np.float32)
     vol = np.linspace(-3.5, 7.25, 2 * 4 * 5).astype(np.float16).reshape(2, 4, 5)
-    out = st._warp_volume_zblend(vol, dict(IDENTITY), pts, grid, lambda k: None, dtype=np.float16)
+    out = st._warp_volume_zblend(vol, IDENTITY, pts, grid, lambda k: None, dtype=np.float16)
     assert out.dtype == np.float16
     np.testing.assert_array_equal(out, vol)
 
@@ -206,7 +207,7 @@ def test_gpu_keeps_negative_values():
     pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(np.float32)
     vol = np.linspace(-1000, 1000, 2 * 4 * 5).astype(np.int16).reshape(2, 4, 5)
     out = accel.warp_volume_torch(
-        vol, dict(IDENTITY), pts, grid, lambda k: None, device=_torch_device(), dtype=np.int16
+        vol, IDENTITY, pts, grid, lambda k: None, device=_torch_device(), dtype=np.int16
     )
     assert out.dtype == np.int16 and out.min() < -900
     np.testing.assert_allclose(out, vol, atol=1)

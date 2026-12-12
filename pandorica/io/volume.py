@@ -16,7 +16,6 @@ the stitcher reads all three the same way.
 from __future__ import annotations
 
 from os.path import splitext
-from typing import Tuple
 
 import numpy as np
 
@@ -61,7 +60,7 @@ def open_volume_file(path: str, downscale: int = 1):
 Z_BEYOND_FRACTION = 0.25
 
 
-def points_outside(idx, dims) -> Tuple[int, int, float]:
+def points_outside(idx, dims) -> tuple[int, int, float]:
     """How graph points (voxel-centre indices ``(x, y, z)``) sit against a volume of
     ``dims = (nz, ny, nx)``.
 

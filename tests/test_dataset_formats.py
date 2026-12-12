@@ -9,6 +9,7 @@
 import os
 import shutil
 import struct
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -52,7 +53,7 @@ def _tif(path):
 
 def _am(path, px=10.0):
     raw = str(path) + ".raw"
-    open(raw, "wb").write(_vol().tobytes())
+    Path(raw).write_bytes(_vol().tobytes())
     write_amira_volume_streamed(str(path), [raw], SHAPE, px)
     os.remove(raw)
     return str(path)
@@ -175,13 +176,13 @@ def test_mrc_reader_warning_becomes_note(tmp_path):
 
 
 def _set_units(p, pixsize, units, minx_scale=None):
-    b = bytearray(open(p, "rb").read())
+    b = bytearray(Path(p).read_bytes())
     struct.pack_into(">fi", b, 8 + 128 + 4 * 20, pixsize, units)
     if minx_scale is not None:
         i = b.index(b"MINX") + 8
         struct.pack_into(">3f", b, i, *([minx_scale] * 3))
         struct.pack_into(">3f", b, i + 36, *([minx_scale] * 3))
-    open(p, "wb").write(bytes(b))
+    Path(p).write_bytes(bytes(b))
 
 
 def test_imod_graph_only_pixel_size(tmp_path):
@@ -243,7 +244,7 @@ def test_unpaired_graph_noted(tmp_path):
 def test_csv_not_listed(tmp_path):
     _mrc(tmp_path / "sec01.mrc")
     (tmp_path / "sec01.csv").write_text("1,2,3\n")
-    images, coords = sort_tomogram_files(str(tmp_path))
+    _images, coords = sort_tomogram_files(str(tmp_path))
     assert coords == [None]
 
 
@@ -325,7 +326,7 @@ def test_mrc_with_two_graphs_refused(tmp_path, monkeypatch):  # review Important
     _mod(tmp_path / "sec01.mod")
     _graph(tmp_path / "sec01_spatialGraph.am")
     with pytest.raises(
-        ValueError, match="sec01.mod.*sec01_spatialGraph.am|sec01_spatialGraph.am.*sec01.mod"
+        ValueError, match=r"sec01\.mod.*sec01_spatialGraph\.am|sec01_spatialGraph\.am.*sec01\.mod"
     ):
         load_dataset(str(tmp_path))
 
@@ -467,8 +468,8 @@ def test_force_pixel_size_tiff_and_model_without_volume(tmp_path):
 @pytest.mark.parametrize(
     "kw, match",
     [
-        (dict(pixel_size=10.0, force_pixel_size=10.0), "use one of them"),
-        (dict(force_pixel_size=0.0), "must be positive"),
+        ({"pixel_size": 10.0, "force_pixel_size": 10.0}, "use one of them"),
+        ({"force_pixel_size": 0.0}, "must be positive"),
     ],
 )
 def test_force_pixel_size_refusals(tmp_path, kw, match):

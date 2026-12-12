@@ -42,20 +42,27 @@ Two matchers, for two jobs:
     learned with a Beta prior (a tip 80 nm below the face rarely continues);
   - background: the local density of candidate ends and their angle histogram.
 
-Both return ``(matches, ref_xy, mov_xy, confidence, id_pairs)`` with a confidence record
-(match fraction, mean cost, shift coherence) for the QC gate.
+Both return a :class:`MatchResult`, a named tuple ``(matches, ref_xy, mov_xy, confidence,
+id_pairs)`` with a confidence record (match fraction, mean cost, shift coherence) for the QC gate.
 """
 
-from typing import Dict, List, Tuple
+from dataclasses import asdict, dataclass
+from typing import NamedTuple
 
 import numpy as np
+from scipy.spatial import cKDTree
 from scipy.optimize import linear_sum_assignment
 
 from pandorica.stitch.matching.mt_transform import (
     fit_rigid_transform_2d,
 )
-from pandorica.stitch.geometry import endpoints_xy
+from pandorica.stitch.matching.mt_endpoints import FaceEnds
 from pandorica.stitch.transform.solver import rotation_matrix
+
+# A k-d tree finds the candidates within a gate; the radius is widened by this fraction so a
+# pair whose distance equals the gate up to rounding is still a candidate. The gate itself is
+# then decided by the same arithmetic as the one-pair-at-a-time code it replaced.
+_GATE_SLACK = 1e-9
 
 
 def _vmf_direction_cost(d1: np.ndarray, d2: np.ndarray) -> float:
@@ -91,24 +98,56 @@ def _signed_inplane_cos(d1: np.ndarray, d2: np.ndarray, min_xy: float):
     return float(np.clip(np.dot(a, b) / (na * nb), -1.0, 1.0))
 
 
-def dedupe_endpoints(endpoints: List[Dict], rho: float, dup_frac: float = 0.1) -> List[Dict]:
+def _inplane_cos_rows(a: np.ndarray, b: np.ndarray):
+    """Row-wise in-plane cosine of two ``[k, >=2]`` direction arrays, and both lengths.
+
+    The same arithmetic as :func:`_vmf_direction_cost` per row (a 2-vector's length as
+    ``sqrt(x² + y²)`` and its dot product as ``(a * b).sum``, which equal ``np.linalg.norm``
+    and ``np.dot`` exactly). Rows with a zero length give ``nan`` cosines.
+    """
+    a, b = a[:, :2], b[:, :2]
+    na, nb = np.sqrt((a * a).sum(1)), np.sqrt((b * b).sum(1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cos = np.clip((a * b).sum(1) / (na * nb), -1.0, 1.0)
+    return cos, na, nb
+
+
+def _pairs_within(ref_xy: np.ndarray, mov_xy: np.ndarray, radius: float):
+    """Index arrays ``(i, j)`` of every ref/mov pair closer than ``radius`` (slightly widened).
+
+    A superset of the pairs within ``radius``: callers decide the gate with their own
+    arithmetic. Pairs come in row-major order (``i`` ascending, then ``j`` ascending).
+    """
+    if not len(ref_xy) or not len(mov_xy) or radius <= 0.0:
+        return np.empty(0, np.intp), np.empty(0, np.intp)
+    near = cKDTree(mov_xy).query_ball_point(ref_xy, r=radius * (1.0 + _GATE_SLACK))
+    i = np.repeat(np.arange(len(ref_xy)), [len(js) for js in near])
+    j = np.concatenate([np.sort(np.asarray(js, np.intp)) for js in near]) if len(i) else i
+    return i.astype(np.intp), j.astype(np.intp)
+
+
+def dedupe_endpoints(ends: FaceEnds, rho: float, dup_frac: float = 0.1) -> FaceEnds:
     """
     Greedily drop near-coincident endpoints (within ``dup_frac * rho``).
 
     Clustered/duplicate landmarks are the whirlpool trigger; removing them up
-    front is W1's cheapest, highest-value step.
+    front is W1's cheapest, highest-value step. The ends are taken in order; an end is
+    kept when every end kept before it lies further than ``dup_frac * rho`` away.
     """
-    if not endpoints:
-        return []
+    if not len(ends):
+        return ends
     thresh = dup_frac * rho
-    kept: List[Dict] = []
-    kept_xy: List[np.ndarray] = []
-    for ep in endpoints:
-        xy = ep["pos"][:2]
-        if all(np.linalg.norm(xy - k) > thresh for k in kept_xy):
-            kept.append(ep)
-            kept_xy.append(xy)
-    return kept
+    xy = ends.xy
+    near = cKDTree(xy).query_ball_point(xy, r=thresh * (1.0 + _GATE_SLACK))
+    kept = np.zeros(len(ends), dtype=bool)
+    for i, js in enumerate(near):
+        earlier = [j for j in js if j < i and kept[j]]
+        if earlier:
+            d = xy[i] - xy[earlier]
+            if not (np.sqrt((d * d).sum(1)) > thresh).all():
+                continue
+        kept[i] = True
+    return ends.take(np.flatnonzero(kept))
 
 
 def _resolve_max_dist(
@@ -131,7 +170,16 @@ def _resolve_max_dist(
     return float(np.clip(max_dist_rho * rho, min_dist_A, max_dist_A))
 
 
-def _cost_matrix(ref, mov, rho, max_dist, max_angle_deg, w_dist, sign_min_xy=0.2, sign_min_cos=0.0):
+def _cost_matrix(
+    ref: FaceEnds,
+    mov: FaceEnds,
+    rho,
+    max_dist,
+    max_angle_deg,
+    w_dist,
+    sign_min_xy=0.2,
+    sign_min_cos=0.0,
+):
     """Pairwise cost; np.inf where the distance/angle/orientation gates are exceeded.
 
     ``max_dist`` is in the same units as the endpoint positions (Å in the
@@ -143,28 +191,26 @@ def _cost_matrix(ref, mov, rho, max_dist, max_angle_deg, w_dist, sign_min_xy=0.2
     signed in-plane cosine is below ``sign_min_cos`` when both tangents are reliable
     (in-plane magnitude ≥ ``sign_min_xy``). Near-vertical pairs (unreliable in-plane
     sign) are exempt. Set ``sign_min_cos`` very negative to disable.
+
+    Only pairs within ``max_dist`` are scored (found with a k-d tree); the rest stay
+    ``inf``.
     """
-    n_ref, n_mov = len(ref), len(mov)
-    cost = np.full((n_ref, n_mov), np.inf)
+    cost = np.full((len(ref), len(mov)), np.inf)
     if max_dist <= 0.0:
         return cost
+    i, j = _pairs_within(ref.xy, mov.xy, max_dist)
+    v = ref.xy[i] - mov.xy[j]
+    d = np.sqrt((v * v).sum(1))
+    cos, na, nb = _inplane_cos_rows(ref.dir[i], mov.dir[j])
+    dir_cost = np.where((na < 1e-8) | (nb < 1e-8), 0.0, 1.0 - np.abs(cos))
+    reliable = (na >= sign_min_xy) & (nb >= sign_min_xy)
     angle_gate = 1.0 - np.cos(np.deg2rad(max_angle_deg))
-    for i, r in enumerate(ref):
-        for j, m in enumerate(mov):
-            d = np.linalg.norm(r["pos"][:2] - m["pos"][:2])
-            if d > max_dist:
-                continue
-            dir_cost = _vmf_direction_cost(r["dir"], m["dir"])
-            if dir_cost > angle_gate:  # |cos Δθ| <= cos(max_angle)
-                continue
-            sc = _signed_inplane_cos(r["dir"], m["dir"], sign_min_xy)
-            if sc is not None and sc < sign_min_cos:  # reliable fold-back: reject
-                continue
-            cost[i, j] = w_dist * (d / max_dist) + (1.0 - w_dist) * dir_cost
+    ok = (d <= max_dist) & (dir_cost <= angle_gate) & ~(reliable & (cos < sign_min_cos))
+    cost[i[ok], j[ok]] = w_dist * (d[ok] / max_dist) + (1.0 - w_dist) * dir_cost[ok]
     return cost
 
 
-def _assign(cost) -> List[Tuple[int, int, float]]:
+def _assign(cost) -> list[tuple[int, int, float]]:
     """Hungarian one-to-one assignment, keeping only finite-cost pairs."""
     finite = cost[np.isfinite(cost)]
     if finite.size == 0:
@@ -173,7 +219,9 @@ def _assign(cost) -> List[Tuple[int, int, float]]:
     filled = np.where(np.isfinite(cost), cost, big)
     row, col = linear_sum_assignment(filled)
     return [
-        (int(r), int(c), float(cost[r, c])) for r, c in zip(row, col) if np.isfinite(cost[r, c])
+        (int(r), int(c), float(cost[r, c]))
+        for r, c in zip(row, col, strict=True)
+        if np.isfinite(cost[r, c])
     ]
 
 
@@ -221,8 +269,8 @@ def uncross_pairs(matches, ref, mov, rho, neighbour_rho=2.0, dir_veto_margin=0.2
     fooled tiebreaker); the geometry signal is the *crossing itself*.
 
     :param matches: list of ``(ref_idx, mov_idx, cost)`` from Hungarian, indexing
-        the deduped endpoint lists ``ref`` / ``mov``.
-    :param ref / mov: deduped endpoint lists (each entry has ``pos`` and ``dir``).
+        the deduped ends ``ref`` / ``mov``.
+    :param ref / mov: the deduped ends.
     :param rho: median endpoint NN spacing.
     :param neighbour_rho: search radius in ρ for cross checks.
     :param dir_veto_margin: how much *worse* (in direction cost) the uncrossed
@@ -236,6 +284,21 @@ def uncross_pairs(matches, ref, mov, rho, neighbour_rho=2.0, dir_veto_margin=0.2
     out = [list(m) for m in matches]
     radius = neighbour_rho * rho
     radius2 = radius * radius
+    # The reference end of a pair never changes (a swap trades moving ends), so the pairs
+    # whose reference ends lie within the radius of each other are known up front: the scan
+    # below visits only those, in the same order as a scan over every later pair. The squared
+    # distance uses array squares (x * x) where 1.11.0 took scalar powers; the two can differ in
+    # the last bit, which changes the test only for a pair within one unit in the last place
+    # of the radius.
+    ref_rows = np.array([m[0] for m in out], dtype=np.intp)
+    pxy = ref.xy[ref_rows]
+    near = cKDTree(pxy).query_ball_point(pxy, r=radius * (1.0 + _GATE_SLACK))
+    later = []
+    for i, js in enumerate(near):
+        js = np.sort(np.asarray(js, np.intp))
+        js = js[js > i]
+        d = pxy[js] - pxy[i]
+        later.append(js[~((d[:, 0] ** 2 + d[:, 1] ** 2) > radius2)])
     changed = True
     iters = 0
     # Bounded iteration: a single swap can unlock its neighbours, but the
@@ -246,25 +309,20 @@ def uncross_pairs(matches, ref, mov, rho, neighbour_rho=2.0, dir_veto_margin=0.2
         iters += 1
         for i in range(len(out)):
             ri, mi, _ = out[i]
-            p_r = ref[ri]["pos"][:2]
-            p_m = mov[mi]["pos"][:2]
-            for j in range(i + 1, len(out)):
+            p_r = ref.pos[ri, :2]
+            p_m = mov.pos[mi, :2]
+            for j in later[i]:
                 rj, mj, _ = out[j]
-                q_r = ref[rj]["pos"][:2]
-                # Only consider neighbour pairs where the ref endpoints are
-                # geometrically close — the rung-swap is a local pathology.
-                d2 = (p_r[0] - q_r[0]) ** 2 + (p_r[1] - q_r[1]) ** 2
-                if d2 > radius2:
-                    continue
-                q_m = mov[mj]["pos"][:2]
+                q_r = ref.pos[rj, :2]
+                q_m = mov.pos[mj, :2]
                 if not _segments_cross_2d(p_r, p_m, q_r, q_m):
                     continue
                 # Direction-only cost of the two configurations.
-                cur = _pair_direction_cost(ref[ri]["dir"], mov[mi]["dir"]) + _pair_direction_cost(
-                    ref[rj]["dir"], mov[mj]["dir"]
+                cur = _pair_direction_cost(ref.dir[ri], mov.dir[mi]) + _pair_direction_cost(
+                    ref.dir[rj], mov.dir[mj]
                 )
-                swp = _pair_direction_cost(ref[ri]["dir"], mov[mj]["dir"]) + _pair_direction_cost(
-                    ref[rj]["dir"], mov[mi]["dir"]
+                swp = _pair_direction_cost(ref.dir[ri], mov.dir[mj]) + _pair_direction_cost(
+                    ref.dir[rj], mov.dir[mi]
                 )
                 # Uncross by default: take the swap unless the tangents clearly
                 # prefer staying crossed (a genuine crossing) by > dir_veto_margin.
@@ -273,23 +331,23 @@ def uncross_pairs(matches, ref, mov, rho, neighbour_rho=2.0, dir_veto_margin=0.2
                     # Costs become stale after swap — recompute from the
                     # matcher's full distance + direction metric so callers
                     # see a coherent number. Mirror ``_cost_matrix``.
-                    out[i][2] = _swap_cost(ref[ri], mov[mj], rho)
-                    out[j][2] = _swap_cost(ref[rj], mov[mi], rho)
+                    out[i][2] = _swap_cost(ref, ri, mov, mj, rho)
+                    out[j][2] = _swap_cost(ref, rj, mov, mi, rho)
                     # Pair i now holds mj: read its moving tip again, or a later swap of
                     # pair i in this pass would hand out the tip it has already given away.
                     mi = out[i][1]
-                    p_m = mov[mi]["pos"][:2]
+                    p_m = mov.pos[mi, :2]
                     changed = True
     return [tuple(m) for m in out]
 
 
-def _swap_cost(r, m, rho):
-    """Distance+direction cost for one pair, in the same units the cost
-    matrix uses (without the gate). Used to refresh costs after an uncross
-    swap; does not affect outlier rejection (which uses the rigid residual).
+def _swap_cost(ref: FaceEnds, r: int, mov: FaceEnds, m: int, rho):
+    """Distance+direction cost for the pair of ``ref`` row ``r`` and ``mov`` row ``m``, in
+    the same units the cost matrix uses (without the gate). Used to refresh costs after an
+    uncross swap; does not affect outlier rejection (which uses the rigid residual).
     """
-    d = float(np.linalg.norm(r["pos"][:2] - m["pos"][:2]))
-    dir_c = _pair_direction_cost(r["dir"], m["dir"])
+    d = float(np.linalg.norm(ref.pos[r, :2] - mov.pos[m, :2]))
+    dir_c = _pair_direction_cost(ref.dir[r], mov.dir[m])
     # Match the default weighting in ``_cost_matrix`` (w_dist=0.7) at the
     # nominal max_dist; this is a sanity number, not a gate.
     return 0.7 * (d / (5.0 * rho)) + 0.3 * dir_c
@@ -339,7 +397,7 @@ def filter_pair_smoothness(
     cost gate is the only available judge in that regime.
 
     :param matches: list of ``(ref_idx, mov_idx, cost)``.
-    :param ref / mov: deduped endpoint lists.
+    :param ref / mov: the deduped ends.
     :param rho: median NN spacing of the boundary endpoints (sets the chord
         length unit).
     :param max_tangent_deg: max acceptable angle between matched XY tangents.
@@ -357,34 +415,26 @@ def filter_pair_smoothness(
     cos_max_tt = float(np.cos(np.deg2rad(max_tangent_deg)))
     cos_max_ct = float(np.cos(np.deg2rad(max_chord_tangent_deg)))
     chord_check_thresh = float(chord_check_rho) * float(rho)
-    out = []
-    for r, c, cost in matches:
-        rd = np.asarray(ref[r]["dir"])[:2]
-        md = np.asarray(mov[c]["dir"])[:2]
-        nr, nm = float(np.linalg.norm(rd)), float(np.linalg.norm(md))
-        if nr < min_xy or nm < min_xy:
-            # Near-vertical on at least one side: both verdicts are
-            # uninformative; trust Hungarian's cost gate.
-            out.append((r, c, cost))
-            continue
-        cos_tt = float(np.clip(np.dot(rd, md) / (nr * nm), -1.0, 1.0))
-        if abs(cos_tt) < cos_max_tt:
-            continue  # tangent ↔ tangent fails
-        # Chord direction (XY): mov endpoint relative to ref endpoint.
-        rp = np.asarray(ref[r]["pos"])[:2]
-        mp = np.asarray(mov[c]["pos"])[:2]
-        chord = mp - rp
-        chord_norm = float(np.linalg.norm(chord))
-        if chord_norm < chord_check_thresh:
-            # Short chord: direction is noise-dominated. Trust the matcher's
-            # distance gate + the tangent-tangent check above.
-            out.append((r, c, cost))
-            continue
-        cos_cr = abs(float(np.dot(chord, rd))) / (chord_norm * nr)
-        cos_cm = abs(float(np.dot(chord, md))) / (chord_norm * nm)
-        if cos_cr >= cos_max_ct and cos_cm >= cos_max_ct:
-            out.append((r, c, cost))
-    return out
+    r = np.array([m[0] for m in matches], dtype=np.intp)
+    c = np.array([m[1] for m in matches], dtype=np.intp)
+    rd, md = ref.dir[r, :2], mov.dir[c, :2]
+    cos_tt, nr, nm = _inplane_cos_rows(rd, md)
+    # Near-vertical on at least one side: both verdicts are uninformative; trust
+    # Hungarian's cost gate.
+    vertical = (nr < min_xy) | (nm < min_xy)
+    # Chord direction (XY): mov endpoint relative to ref endpoint.
+    chord = mov.pos[c, :2] - ref.pos[r, :2]
+    chord_norm = np.sqrt((chord * chord).sum(1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cos_cr = np.abs((chord * rd).sum(1)) / (chord_norm * nr)
+        cos_cm = np.abs((chord * md).sum(1)) / (chord_norm * nm)
+    # Short chord: direction is noise-dominated. Trust the matcher's distance gate and the
+    # tangent ↔ tangent check.
+    short = chord_norm < chord_check_thresh
+    keep = vertical | (
+        (np.abs(cos_tt) >= cos_max_tt) & (short | ((cos_cr >= cos_max_ct) & (cos_cm >= cos_max_ct)))
+    )
+    return [m for m, k in zip(matches, keep, strict=True) if k]
 
 
 def reject_outliers(ref_xy, mov_xy, rho, max_resid_rho=2.0, iters=2):
@@ -411,7 +461,7 @@ def reject_outliers(ref_xy, mov_xy, rho, max_resid_rho=2.0, iters=2):
     return keep
 
 
-def _confidence(ref_xy, mov_xy, costs, n_ref, n_mov, rho) -> Dict:
+def _confidence(ref_xy, mov_xy, costs, n_ref, n_mov, rho) -> dict:
     """Confidence signals for the QC gate (all cheap, threshold downstream)."""
     n = len(ref_xy)
     denom = max(1, min(n_ref, n_mov))
@@ -426,8 +476,8 @@ def _confidence(ref_xy, mov_xy, costs, n_ref, n_mov, rho) -> Dict:
 
 
 def match_sections(
-    ref_endpoints: List[Dict],
-    mov_endpoints: List[Dict],
+    ref_endpoints: FaceEnds,
+    mov_endpoints: FaceEnds,
     rho: float,
     max_dist_rho: float = 5.0,
     min_dist_A: float = 500.0,
@@ -458,7 +508,7 @@ def match_sections(
     (warp search, rotation search, seed scoring); which ends are joined is decided by
     :func:`decide_joins`.
 
-    :param ref_endpoints / mov_endpoints: lists of ``{id, pos, dir}`` (see
+    :param ref_endpoints / mov_endpoints: the ends of the two faces (see
         :func:`mt_endpoints.face_endpoints`).
     :param rho: median NN spacing of the section (length unit for all gates).
     :param max_dist_rho: ρ-scaled XY distance gate. The *effective* gate is
@@ -495,10 +545,8 @@ def match_sections(
         the tangent–tangent gate applies.
     :param smoothness_min_xy: minimum XY-tangent magnitude for the smoothness
         verdict to be considered reliable (near-vertical pairs are skipped).
-    :return: ``(matches, ref_xy, mov_xy, confidence, id_pairs)``. ``matches`` is
-        the list of ``(ref_idx, mov_idx, cost)`` into the *deduped* endpoint
-        lists; ``id_pairs`` is the parallel ``(ref_mt_id, mov_mt_id, cost)``
-        carrying original MT IDs for downstream chain building.
+    :return: a :class:`MatchResult`. Its ``matches`` index the *deduplicated* ends; its
+        ``id_pairs`` carry the same pairs by microtubule id, for the chain building.
     """
     ref = dedupe_endpoints(ref_endpoints, rho, dup_frac)
     mov = dedupe_endpoints(mov_endpoints, rho, dup_frac)
@@ -539,21 +587,71 @@ def match_sections(
         min_xy=smoothness_min_xy,
     )
     if matches:
-        ref_xy = np.array([ref[r]["pos"][:2] for r, _, _ in matches])
-        mov_xy = np.array([mov[c]["pos"][:2] for _, c, _ in matches])
+        ref_xy = ref.xy[[r for r, _, _ in matches]]
+        mov_xy = mov.xy[[c for _, c, _ in matches]]
         keep = reject_outliers(ref_xy, mov_xy, rho, max_resid_rho)
-        matches = [m for m, k in zip(matches, keep) if k]
+        matches = [m for m, k in zip(matches, keep, strict=True) if k]
     return _result(matches, ref, mov, rho)
 
 
-def _result(matches, ref, mov, rho):
-    """``(matches, ref_xy, mov_xy, confidence, id_pairs)`` for indices into ``ref`` / ``mov``."""
-    ref_xy = np.array([ref[r]["pos"][:2] for r, _, _ in matches]).reshape(-1, 2)
-    mov_xy = np.array([mov[c]["pos"][:2] for _, c, _ in matches]).reshape(-1, 2)
+class MatchResult(NamedTuple):
+    """What :func:`match_sections` and :func:`decide_joins` return.
+
+    :param matches: ``(ref_row, mov_row, cost)`` into the deduplicated ends.
+    :param ref_xy / mov_xy: ``[m, 2]`` positions of the matched ends, row for row.
+    :param confidence: the interface's match statistics (``match_fraction``, ``n_matches``, ...).
+    :param id_pairs: ``(ref_mt_id, mov_mt_id, cost)``, the same pairs by microtubule id.
+    """
+
+    matches: list[tuple[int, int, float]]
+    ref_xy: np.ndarray
+    mov_xy: np.ndarray
+    confidence: dict
+    id_pairs: list[tuple[int, int, float]]
+
+
+@dataclass(frozen=True)
+class MatchSettings:
+    """The settings of :func:`match_sections`, carried as one object through the pipeline.
+
+    The defaults are those of :func:`match_sections`, where each setting is described. A
+    misspelt setting fails when the object is made, not deep inside a run.
+    """
+
+    max_dist_rho: float = 5.0
+    min_dist_A: float = 500.0
+    max_dist_A: float = 2500.0
+    max_angle_deg: float = 30.0
+    w_dist: float = 0.7
+    sign_min_xy: float = 0.2
+    sign_min_cos: float = 0.0
+    dup_frac: float = 0.1
+    max_resid_rho: float = 2.0
+    uncross_neighbour_rho: float = 2.0
+    uncross_dir_veto_margin: float = 0.2
+    smoothness_max_tangent_deg: float = 45.0
+    smoothness_max_chord_tangent_deg: float = 60.0
+    smoothness_chord_check_rho: float = 1.0
+    smoothness_min_xy: float = 0.2
+
+    def match(self, ref: FaceEnds, mov: FaceEnds, rho: float) -> MatchResult:
+        """:func:`match_sections` with these settings."""
+        return match_sections(ref, mov, rho, **asdict(self))
+
+
+def _result(matches, ref, mov, rho) -> MatchResult:
+    """The :class:`MatchResult` of ``matches``, indices into ``ref`` / ``mov``."""
+    rows = np.array([r for r, _, _ in matches], dtype=np.intp)
+    cols = np.array([c for _, c, _ in matches], dtype=np.intp)
+    ref_xy = ref.xy[rows].reshape(-1, 2)
+    mov_xy = mov.xy[cols].reshape(-1, 2)
     costs = [c for _, _, c in matches]
     conf = _confidence(ref_xy, mov_xy, costs, len(ref), len(mov), rho)
-    id_pairs = [(int(ref[r]["id"]), int(mov[c]["id"]), float(c_)) for r, c, c_ in matches]
-    return list(matches), ref_xy, mov_xy, conf, id_pairs
+    id_pairs = [
+        (int(a), int(b), float(c_))
+        for a, b, (_, _, c_) in zip(ref.ids[rows], mov.ids[cols], matches, strict=True)
+    ]
+    return MatchResult(list(matches), ref_xy, mov_xy, conf, id_pairs)
 
 
 # --------------------------------------------------------------------------------------------
@@ -589,10 +687,40 @@ _SLOPE_MIN_PAIRS = 20.0  # ... and its evidence is spread over the equivalent of
 
 
 def _offset_distance(disp, along_unit, tilted, ratio):
-    """Offset length with the along-microtubule component divided by ``ratio``."""
-    along = (disp * along_unit).sum(2)
-    side2 = np.maximum((disp**2).sum(2) - along**2, 0.0)
+    """Offset length with the along-microtubule component divided by ``ratio``.
+
+    ``disp`` and ``along_unit`` hold one 2-vector per pair in their last axis.
+    """
+    along = (disp * along_unit).sum(-1)
+    side2 = np.maximum((disp**2).sum(-1) - along**2, 0.0)
     return np.sqrt(side2 + (along / np.where(tilted, ratio, 1.0)) ** 2)
+
+
+class _PairSums:
+    """Sums over whole rows or columns of an ``[n, m]`` grid that is zero off the given pairs.
+
+    The pairs' values are written into a grid of zeros, so every sum runs over the whole row
+    or column in the same order as it would over a dense array and rounds the same way.
+    """
+
+    def __init__(self, i: np.ndarray, j: np.ndarray, n: int, m: int):
+        self._i, self._j = i, j
+        self._grid = np.zeros((n, m))
+        self._grid2 = np.zeros((n, m, 2))
+
+    def _sum(self, grid, values, axis):
+        grid[self._i, self._j] = values
+        out = grid.sum(axis)
+        grid[self._i, self._j] = 0.0
+        return out
+
+    def rows(self, values: np.ndarray) -> np.ndarray:
+        """``[n]`` row sums of one value per pair, or ``[n, 2]`` of one 2-vector per pair."""
+        return self._sum(self._grid if values.ndim == 1 else self._grid2, values, 1)
+
+    def cols(self, values: np.ndarray) -> np.ndarray:
+        """``[m]`` column sums of one value per pair."""
+        return self._sum(self._grid, values, 0)
 
 
 def _depth_slope(reach, along, weight, ratio):
@@ -637,36 +765,41 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
         ``max_angle_deg``).
     """
     n, m = len(ref), len(mov)
-    P, Q = endpoints_xy(ref), endpoints_xy(mov)
-    Dr = np.array([e["dir"] for e in ref], float)
-    Dm = np.array([e["dir"] for e in mov], float)
+    P, Q = ref.xy, mov.xy
+    Dr = ref.dir.copy()
+    Dm = mov.dir.copy()
     Dr /= np.maximum(np.linalg.norm(Dr, axis=1, keepdims=True), 1e-12)
     Dm /= np.maximum(np.linalg.norm(Dm, axis=1, keepdims=True), 1e-12)
-    za = np.array([e["zgap"] for e in ref], float)
-    zb = np.array([e["zgap"] for e in mov], float)
+    za = ref.zgap
+    zb = mov.zgap
 
-    disp_raw = Q[None, :, :] - P[:, None, :]  # raw offset ref -> mov
-    angle = np.degrees(np.arccos(np.clip(Dr @ Dm.T, -1.0, 1.0)))  # both directions point +Z
-    depth = za[:, None] + zb[None, :]
-    mean_dir = 0.5 * (Dr[:, None, :2] + Dm[None, :, :2])
-    md_norm = np.linalg.norm(mean_dir, axis=2)
+    # Candidate pairs (row-major, ``ri`` the reference end, ``mi`` the moving end): in-plane
+    # offset within the search radius and 3D angle within ``max_angle_deg``. Every other
+    # pair has no say in the result, so each quantity below is one value per candidate.
+    ri, mi = _pairs_within(P, Q, search_radius_A)
+    disp_raw = Q[mi] - P[ri]  # raw offset ref -> mov
+    cosine = (Dr @ Dm.T)[ri, mi]
+    angle = np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0)))  # both directions point +Z
+    near = (np.linalg.norm(disp_raw, axis=1) <= search_radius_A) & (angle <= max_angle_deg)
+    if not near.any():
+        return np.full((n, m), -np.inf), _ALONG_START, 0.0
+    ri, mi, disp_raw, angle = ri[near], mi[near], disp_raw[near], angle[near]
+    sums = _PairSums(ri, mi, n, m)
+
+    depth = za[ri] + zb[mi]
+    mean_dir = 0.5 * (Dr[ri, :2] + Dm[mi, :2])
+    md_norm = np.linalg.norm(mean_dir, axis=1)
     tilted = md_norm > _MIN_INPLANE
-    along_unit = np.where(tilted[..., None], mean_dir / np.maximum(md_norm, 1e-9)[..., None], 0.0)
-    mean_z = 0.5 * np.abs(Dr[:, None, 2] + Dm[None, :, 2])
+    along_unit = np.where(tilted[:, None], mean_dir / np.maximum(md_norm, 1e-9)[:, None], 0.0)
+    mean_z = 0.5 * np.abs(Dr[ri, 2] + Dm[mi, 2])
     tan_tilt = np.minimum(md_norm / np.maximum(mean_z, 1e-3), _REACH_MAX_TAN)
     reach = np.where(tilted, tan_tilt * depth, 0.0)
 
-    cand0 = (np.linalg.norm(disp_raw, axis=2) <= search_radius_A) & (angle <= max_angle_deg)
-    if not cand0.any():
-        return np.full((n, m), -np.inf), _ALONG_START, 0.0
-
     # Background: candidate density around each end, and the angle histogram of candidates.
     area = np.pi * search_radius_A**2
-    ln_bg_ref = np.log(np.maximum(cand0.sum(1), 1) / area)
-    ln_bg_mov = np.log(np.maximum(cand0.sum(0), 1) / area)
-    hist, edges = np.histogram(
-        angle[cand0], bins=_ANGLE_BINS, range=(0.0, max_angle_deg), density=True
-    )
+    ln_bg_ref = np.log(np.maximum(np.bincount(ri, minlength=n), 1) / area)
+    ln_bg_mov = np.log(np.maximum(np.bincount(mi, minlength=m), 1) / area)
+    hist, edges = np.histogram(angle, bins=_ANGLE_BINS, range=(0.0, max_angle_deg), density=True)
     ln_bg_angle = np.log(np.maximum(hist, 1e-4))[
         np.clip(np.digitize(angle, edges) - 1, 0, _ANGLE_BINS - 1)
     ]
@@ -688,7 +821,8 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
     slope, use_slope = 0.0, False
     shift = np.zeros((n, 2))
     disp0 = disp_raw  # the raw offset less the depth prediction
-    disp, cand = disp0, cand0
+    disp = disp0
+    cand = np.ones(len(ri), bool)  # still a candidate once the neighbour shift is taken off
     dist = _offset_distance(disp, along_unit, tilted, ratio)
     nu = _T_DOF
 
@@ -708,38 +842,38 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
         # each with a "no partner" option, averaged.
         base = pair_terms()
         qa, qb = q[bin_a], q[bin_b]
-        wr = np.where(cand, np.exp(np.clip(base - ln_bg_ref[:, None], -50, 50)), 0.0) * qa[:, None]
-        resp_r = wr / ((1 - qa)[:, None] + wr.sum(1, keepdims=True))
-        wc = np.where(cand, np.exp(np.clip(base - ln_bg_mov[None, :], -50, 50)), 0.0) * qb[None, :]
-        resp_c = wc / ((1 - qb)[None, :] + wc.sum(0, keepdims=True))
+        wr = np.where(cand, np.exp(np.clip(base - ln_bg_ref[ri], -50, 50)), 0.0) * qa[ri]
+        resp_r = wr / ((1 - qa)[ri] + sums.rows(wr)[ri])
+        wc = np.where(cand, np.exp(np.clip(base - ln_bg_mov[mi], -50, 50)), 0.0) * qb[mi]
+        resp_c = wc / ((1 - qb)[mi] + sums.cols(wc)[mi])
         resp = 0.5 * (resp_r + resp_c)
 
         if it >= 1:
             # Depth slope, from the pairs the model takes for joins, with the offset model's
             # own weights (as the spread below).
-            i, j = np.nonzero(cand & tilted & (resp >= _SLOPE_MIN_RESP))
-            var = s0**2 + (kappa * depth[i, j]) ** 2
-            weight = resp[i, j] * (nu + 2) / (nu + dist[i, j] ** 2 / var) / var
-            along = ((disp_raw[i, j] - shift[i]) * along_unit[i, j]).sum(1)
-            fitted, determined = _depth_slope(reach[i, j], along, weight, ratio)
+            k = cand & tilted & (resp >= _SLOPE_MIN_RESP)
+            var = s0**2 + (kappa * depth[k]) ** 2
+            weight = resp[k] * (nu + 2) / (nu + dist[k] ** 2 / var) / var
+            along = ((disp_raw[k] - shift[ri[k]]) * along_unit[k]).sum(1)
+            fitted, determined = _depth_slope(reach[k], along, weight, ratio)
             use_slope = use_slope or determined
             if use_slope:
                 slope = fitted
-                disp0 = disp_raw - slope * reach[..., None] * along_unit
+                disp0 = disp_raw - slope * reach[:, None] * along_unit
         if it >= _NEIGHBOUR_START:
             # Offset relative to the neighbours' expected shift (shrunk towards zero).
-            num = kernel @ (resp[..., None] * disp0).sum(1)
-            shift = num / (kernel @ resp.sum(1) + _NEIGHBOUR_SHRINK)[:, None]
-            disp = disp0 - shift[:, None, :]
-            cand = cand0 & (np.linalg.norm(disp, axis=2) <= search_radius_A)
+            num = kernel @ sums.rows(resp[:, None] * disp0)
+            shift = num / (kernel @ sums.rows(resp) + _NEIGHBOUR_SHRINK)[:, None]
+            disp = disp0 - shift[ri]
+            cand = np.linalg.norm(disp, axis=1) <= search_radius_A
         else:
             disp = disp0
         if it >= 1:
             # Along/sideways slack ratio = ratio of the two offset standard deviations.
             k = cand & tilted
             if resp[k].sum() > 10:
-                along = (disp * along_unit).sum(2)
-                side2 = np.maximum((disp**2).sum(2) - along**2, 0.0)
+                along = (disp * along_unit).sum(1)
+                side2 = np.maximum((disp**2).sum(1) - along**2, 0.0)
                 ratio = float(
                     np.clip(
                         np.sqrt(
@@ -785,21 +919,23 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
                 30.0,
             )
         )
-        cont = np.bincount(bin_a, weights=resp_r.sum(1), minlength=n_bins) + np.bincount(
-            bin_b, weights=resp_c.sum(0), minlength=n_bins
+        cont = np.bincount(bin_a, weights=sums.rows(resp_r), minlength=n_bins) + np.bincount(
+            bin_b, weights=sums.cols(resp_c), minlength=n_bins
         )
         q = np.clip((cont + _PRIOR_WEIGHT * q_prior) / (total + _PRIOR_WEIGHT), 0.02, 0.98)
 
     qa, qb = q[bin_a], q[bin_b]
     log_ratio = (
         pair_terms()
-        - 0.5 * (ln_bg_ref[:, None] + ln_bg_mov[None, :])
-        + 0.5 * (np.log(qa / (1 - qa))[:, None] + np.log(qb / (1 - qb))[None, :])
+        - 0.5 * (ln_bg_ref[ri] + ln_bg_mov[mi])
+        + 0.5 * (np.log(qa / (1 - qa))[ri] + np.log(qb / (1 - qb))[mi])
     )
-    return np.where(cand, log_ratio, -np.inf), ratio, slope
+    out = np.full((n, m), -np.inf)
+    out[ri[cand], mi[cand]] = log_ratio[cand]
+    return out, ratio, slope
 
 
-def _assign_positive(log_ratio) -> List[Tuple[int, int, float]]:
+def _assign_positive(log_ratio) -> list[tuple[int, int, float]]:
     """One-to-one pairs maximising the summed log ratio; pairs with ratio ≤ 1 stay unmatched.
 
     Every end may stay unmatched at no cost, so this is a maximum-weight matching on the
@@ -810,12 +946,16 @@ def _assign_positive(log_ratio) -> List[Tuple[int, int, float]]:
     if not w.any():
         return []
     rows, cols = linear_sum_assignment(w, maximize=True)
-    return [(int(r), int(c), float(-log_ratio[r, c])) for r, c in zip(rows, cols) if w[r, c] > 0]
+    return [
+        (int(r), int(c), float(-log_ratio[r, c]))
+        for r, c in zip(rows, cols, strict=True)
+        if w[r, c] > 0
+    ]
 
 
 def decide_joins(
-    ref_endpoints: List[Dict],
-    mov_endpoints: List[Dict],
+    ref_endpoints: FaceEnds,
+    mov_endpoints: FaceEnds,
     rho: float,
     *,
     search_radius_A: float = 2500.0,
@@ -826,8 +966,8 @@ def decide_joins(
     Decide which boundary ends continue across the gap (see the module docstring).
 
     Call it in the final, already aligned frame: it assumes the remaining offsets are small
-    and smooth. Ends are ``{id, pos, dir, zgap}`` as :func:`mt_endpoints.face_endpoints`
-    returns them: the reference ends from the lower section's top face, the moving ends from
+    and smooth. Ends are as :func:`mt_endpoints.face_endpoints` returns them: the reference
+    ends from the lower section's top face, the moving ends from
     the upper section's bottom face. The depth slope reads the direction of travel from that
     order and from the directions' sign; with the sides swapped or the directions reversed
     it is fitted as 0 and does nothing. Directions need not be unit length.
@@ -836,21 +976,21 @@ def decide_joins(
     :param search_radius_A: candidate partners lie within this in-plane distance (Å).
     :param max_angle_deg: and within this 3D angle between travel directions.
     :param neighbour_width_A: width of the Gaussian neighbourhood for the shared-shift term.
-    :return: ``(matches, ref_xy, mov_xy, confidence, id_pairs)`` as :func:`match_sections`;
-        ``confidence`` also carries ``along_ratio``, the learned along/sideways slack ratio,
-        and ``depth_slope``, the fraction of ``tan(tilt) ×`` the two tips' summed depth by
+    :return: a :class:`MatchResult` as :func:`match_sections`; its ``confidence`` also
+        carries ``along_ratio``, the learned along/sideways slack ratio, and
+        ``depth_slope``, the fraction of ``tan(tilt) ×`` the two tips' summed depth by
         which partners were expected further along the microtubule in the last round (0 when
         no round found it determined, or when the last fit was not above 0). Both are absent
         when a side has no ends.
     """
     ref = dedupe_endpoints(ref_endpoints, rho)
     mov = dedupe_endpoints(mov_endpoints, rho)
-    if not ref or not mov:
+    if not len(ref) or not len(mov):
         return _result([], ref, mov, rho)
     log_ratio, along_ratio, depth_slope = _continuation_log_ratio(
         ref, mov, rho, search_radius_A, max_angle_deg, neighbour_width_A
     )
     out = _result(_assign_positive(log_ratio), ref, mov, rho)
-    out[3]["along_ratio"] = float(along_ratio)
-    out[3]["depth_slope"] = float(depth_slope)
+    out.confidence["along_ratio"] = float(along_ratio)
+    out.confidence["depth_slope"] = float(depth_slope)
     return out

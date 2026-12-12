@@ -8,6 +8,7 @@
 
 import numpy as np
 import pytest
+from pathlib import Path
 
 from pandorica.io._raw import RawVolume
 from pandorica.io.amira import (
@@ -177,7 +178,7 @@ def test_writer_states_type(tmp_path, dt, name):
     slab.write_bytes(data.astype("<" + dt).tobytes())
     p = str(tmp_path / "out.am")
     write_amira_volume_streamed(p, [str(slab)], data.shape, 10.0, dtype=np.dtype(dt))
-    head = open(p, "rb").read(4000).decode("latin-1")
+    head = Path(p).read_bytes()[:4000].decode("latin-1")
     assert f"Lattice {{ {name} Data }} @1" in head
     assert f" {name}, uniform coordinates" in head
     v = LazyAmiraVolume(p)
@@ -191,7 +192,7 @@ def test_writer_byte_header_unchanged(tmp_path):
     slab.write_bytes(data.tobytes())
     p = str(tmp_path / "out.am")
     write_amira_volume_streamed(p, [str(slab)], data.shape, 10.0)
-    head = open(p, "rb").read().split(b"\n@1\n")[0].decode("utf-8").splitlines()
+    head = Path(p).read_bytes().split(b"\n@1\n")[0].decode("utf-8").splitlines()
     head = [ln for ln in head if not ln.startswith("# pandorica v")]
     assert head == [
         "# AmiraMesh BINARY-LITTLE-ENDIAN 3.0",

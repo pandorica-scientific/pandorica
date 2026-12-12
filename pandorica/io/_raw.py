@@ -19,7 +19,6 @@ Arrays always come out in this machine's byte order, whatever the file's.
 from __future__ import annotations
 
 from os import path as _osp
-from typing import Optional, Tuple, Type
 
 import numpy as np
 
@@ -29,7 +28,7 @@ import numpy as np
 PLACEHOLDER_PX_A = 2.5
 
 
-def is_placeholder(px: Optional[float]) -> bool:
+def is_placeholder(px: float | None) -> bool:
     """True when ``px`` (Å) is missing, not positive, or below :data:`PLACEHOLDER_PX_A`."""
     return px is None or not np.isfinite(px) or px < PLACEHOLDER_PX_A
 
@@ -56,7 +55,7 @@ class ZIndexedVolume:
     path: str
     format: str
     downscale: int
-    shape: Tuple[int, int, int]
+    shape: tuple[int, int, int]
     dtype: np.dtype
 
     def __len__(self) -> int:
@@ -118,13 +117,13 @@ class RawVolume(ZIndexedVolume):
         self,
         path: str,
         offset: int,
-        dims: Tuple[int, int, int],
+        dims: tuple[int, int, int],
         file_dtype,
         *,
         downscale: int = 1,
         flip_rows: bool = False,
         shift_signed_bytes: bool = False,
-        error: Type[Exception] = ValueError,
+        error: type[Exception] = ValueError,
     ):
         d = _check_downscale(downscale)
         self.path = path
@@ -153,7 +152,7 @@ class RawVolume(ZIndexedVolume):
             )
 
     def _read(self, ks: range) -> np.ndarray:
-        nz, ny, nx = self._dims
+        _, ny, nx = self._dims
         d = self.downscale
         plane = ny * nx
         step_bytes = plane * self._file_dtype.itemsize

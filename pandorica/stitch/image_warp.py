@@ -38,8 +38,10 @@ applied when one of its matches disagrees with its neighbours
 (:func:`.match.disagreeing_matches`).
 """
 
+from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
-from typing import List, Optional, Sequence, Tuple
+from enum import StrEnum
 
 import numpy as np
 from scipy.ndimage import binary_dilation
@@ -65,14 +67,10 @@ from pandorica.stitch.matching.mt_endpoints import face_endpoints
 from pandorica.stitch.stitch import FramedWarp
 from pandorica.stitch.dataset import Dataset
 from pandorica.stitch.match import block_match, disagreeing_matches
+from pandorica.stitch.pipeline.parallel import CutPool, cut_pool
 
 __all__ = [
-    "DISAGREE",
-    "FACE_TOO_SMALL",
-    "FILLED",
-    "NO_FACES",
-    "REFUSED",
-    "TOO_FEW",
+    "FillOutcome",
     "FillResult",
     "FillSettings",
     "fill_settings",
@@ -107,14 +105,14 @@ class FillSettings:
     (:func:`.match.disagreeing_matches`).
     """
 
-    pixel_size: Optional[float]
+    pixel_size: float | None
     proj_downscale: int
     n_slices: int
     half: int
     search: int
     mask_radius_px: int
     grid: int
-    note: Optional[str] = None
+    note: str | None = None
     match_tolerance: float = _REF_TOLERANCE
 
     def describe(self) -> str:
@@ -133,53 +131,55 @@ class FillSettings:
         )
 
 
-# What happened at an interface (FillResult.outcomes).
-FILLED = "filled"
-TOO_FEW = "too few matches"
-REFUSED = "refused by the guard"
-DISAGREE = "with disagreeing matches"
-NO_FACES = "no faces"
-FACE_TOO_SMALL = "too small for the window"
+class FillOutcome(StrEnum):
+    """What happened at an interface (:attr:`FillResult.outcomes`). The values are the words
+    of the log and the summary."""
+
+    FILLED = "filled"
+    TOO_FEW = "too few matches"
+    REFUSED = "refused by the guard"
+    DISAGREE = "with disagreeing matches"
+    NO_FACES = "no faces"
+    FACE_TOO_SMALL = "too small for the window"
 
 
 @dataclass
 class FillResult:
     """What :func:`image_residual_warps` did: one warp per interface, the settings used, and
-    one outcome per interface (:data:`FILLED`, :data:`TOO_FEW`, :data:`REFUSED`,
-    :data:`DISAGREE`, :data:`NO_FACES` or :data:`FACE_TOO_SMALL`). Only a filled interface has
+    one :class:`FillOutcome` per interface. Only a filled interface has
     an accepted warp. ``note`` is a message for the log (faces too small for the window)."""
 
-    warps: List[GuardedWarp]
+    warps: list[GuardedWarp]
     settings: FillSettings
-    outcomes: List[str]
-    note: Optional[str] = None
+    outcomes: list[FillOutcome]
+    note: str | None = None
 
     def summary(self) -> str:
         """``"2/10 interfaces filled (6 too few matches, 2 refused by the guard)"``."""
         n = len(self.outcomes)
-        head = f"{self.outcomes.count(FILLED)}/{n} interfaces filled"
+        head = f"{self.outcomes.count(FillOutcome.FILLED)}/{n} interfaces filled"
         rest = [
             f"{self.outcomes.count(o)} {o}"
-            for o in (TOO_FEW, REFUSED, DISAGREE, NO_FACES, FACE_TOO_SMALL)
-            if self.outcomes.count(o)
+            for o in FillOutcome
+            if o is not FillOutcome.FILLED and self.outcomes.count(o)
         ]
         return head + (f" ({', '.join(rest)})" if rest else "")
 
-    def notes(self) -> List[str]:
+    def notes(self) -> list[str]:
         """Messages for the log: the settings' note, then the fill's."""
         return [n for n in (self.settings.note, self.note) if n]
 
 
 def fill_settings(
-    pixel_size: Optional[float],
+    pixel_size: float | None,
     *,
-    n_slices: Optional[int] = None,
-    proj_downscale: Optional[int] = None,
-    half: Optional[int] = None,
-    search: Optional[int] = None,
-    mask_radius_px: Optional[int] = None,
+    n_slices: int | None = None,
+    proj_downscale: int | None = None,
+    half: int | None = None,
+    search: int | None = None,
+    mask_radius_px: int | None = None,
     grid: int = 16,
-    note: Optional[str] = None,
+    note: str | None = None,
 ) -> FillSettings:
     """
     The image fill's settings for a stack of ``pixel_size`` Å (full resolution).
@@ -222,7 +222,7 @@ def fill_settings(
     )
 
 
-def _full_pixel_size(section) -> Optional[float]:
+def _full_pixel_size(section) -> float | None:
     """A section's full-resolution pixel size (Å): resolved on loading, else the in-memory
     volume's, else the volume header's (an Amira file)."""
     if section.pixel_size_full:
@@ -235,7 +235,7 @@ def _full_pixel_size(section) -> Optional[float]:
     return float(px) if px else None
 
 
-def stack_pixel_size(dataset: Dataset) -> Tuple[Optional[float], Optional[str]]:
+def stack_pixel_size(dataset: Dataset) -> tuple[float | None, str | None]:
     """The full-resolution pixel size (Å) the image fill uses: the first calibrated volume's,
     and a note when another section's differs from it by more than 1%. A placeholder size
     (under 2.5 Å, as an uncalibrated volume reports; see :func:`.is_placeholder`) is skipped
@@ -302,53 +302,108 @@ def _faces(dataset: Dataset, n_slices: int, proj_downscale: int, invert_z: bool)
     return out
 
 
-def _interface_prep(dataset, poses, mt_warps, faces, k, mask_radius_px):
-    """Resample interface k's moving face into section-k frame + build MT mask/anchors.
+def _interface_prep(fixed, moving, pxf, rel, mt_warp, top_xy, bottom_xy, mask_radius_px):
+    """Resample one cut's moving face into the fixed face's frame and build the MT mask.
 
-    :return: ``(fixed, moving_aligned, mask, anchors_A, pxf)`` or ``None`` if a face
-        is missing. ``mask`` True = MT present; ``anchors_A`` are MT endpoints (Å,
-        section-k frame) used both for the mask and as zero-displacement warp anchors.
+    :param fixed / moving: the top face of the lower section and the bottom face of the
+        upper one; ``pxf`` is the face pixel size (Å).
+    :param rel: the upper section's pose relative to the lower one (Å).
+    :param mt_warp: the cut's microtubule warp, or ``None``; applied when accepted.
+    :param top_xy / bottom_xy: the microtubule ends at the two faces (Å, each section's frame).
+    :return: ``(moving_aligned, mask, anchors_A)``. ``mask`` True = MT present; ``anchors_A``
+        are the MT ends (Å, the lower section's frame) used both for the mask and as
+        zero-displacement warp anchors.
     """
-    fixed, _, pxf = faces[k]
-    _, moving, _ = faces[k + 1]
-    if fixed is None or moving is None:
-        return None
-    rel = compose_poses(invert_pose(poses[k]), poses[k + 1])  # k+1 -> k (Å)
     mtw = None
-    if mt_warps is not None and mt_warps[k] is not None and mt_warps[k].accepted:
-        mtw = FramedWarp(mt_warps[k], dict(IDENTITY), coord_to_A=pxf)
+    if mt_warp is not None and mt_warp.accepted:
+        mtw = FramedWarp(mt_warp, IDENTITY, coord_to_A=pxf)
     inv = make_inverse_map(geo.pose_to_pixel(rel, pxf), warp=mtw)
     moving_al = warp_volume_slicewise(moving[None], inv, out_hw=fixed.shape, dtype=np.float32)[0]
     anchors = []
-    top_ep = geo.endpoints_xy(face_endpoints(dataset.sections[k].coords, "top"))
-    if len(top_ep):
-        anchors.append(top_ep)
-    bot_ep = geo.endpoints_xy(face_endpoints(dataset.sections[k + 1].coords, "bottom"))
-    if len(bot_ep):
-        anchors.append(apply_pose(rel, bot_ep))
+    if len(top_xy):
+        anchors.append(top_xy)
+    if len(bottom_xy):
+        anchors.append(apply_pose(rel, bottom_xy))
     anchors_A = np.vstack(anchors) if anchors else np.empty((0, 2))
     mask = _mt_mask(anchors_A / pxf, fixed.shape, mask_radius_px)
-    return fixed, moving_al, mask, anchors_A, pxf
+    return moving_al, mask, anchors_A
+
+
+@dataclass(frozen=True)
+class _FillCut:
+    """The settings of the fill of one cut (see :func:`image_residual_warps`)."""
+
+    settings: FillSettings
+    method: str
+    min_peakiness: float
+    omega_max: float
+    disagreement_threshold: float | None
+    threads: int  # block-matching threads
+
+
+def _fill_cut(
+    fixed, moving, pxf, rel, mt_warp, top_xy, bottom_xy, cfg: _FillCut
+) -> tuple[GuardedWarp | None, FillOutcome]:
+    """The fill of one cut: its warp (``None`` when there is none to keep) and its outcome."""
+    st = cfg.settings
+    if min(fixed.shape) < 2 * (st.half + st.search):  # a window and its search on a side
+        return None, FillOutcome.FACE_TOO_SMALL
+    moving_al, mask, anchors_A = _interface_prep(
+        fixed, moving, pxf, rel, mt_warp, top_xy, bottom_xy, st.mask_radius_px
+    )
+    src, dst, _ = block_match(
+        fixed,
+        moving_al,
+        mask,
+        method=cfg.method,
+        grid=st.grid,
+        half=st.half,
+        search=st.search,
+        min_peakiness=cfg.min_peakiness,
+        workers=cfg.threads,
+    )
+    if len(src) < 4:
+        return None, FillOutcome.TOO_FEW
+    fit_src, fit_dst = _dedupe(np.vstack([src * pxf, anchors_A]), np.vstack([dst * pxf, anchors_A]))
+    if len(fit_src) < 4:
+        return None, FillOutcome.TOO_FEW
+    warp = fit_guarded_warp(fit_src, fit_dst, omega_max=cfg.omega_max)
+    if not warp.accepted:
+        return warp, FillOutcome.REFUSED
+    if (
+        cfg.disagreement_threshold is not None
+        and disagreeing_matches(
+            src,
+            dst,
+            search=st.search,
+            tolerance=st.match_tolerance,
+            near=st.half / 8,
+            threshold=cfg.disagreement_threshold,
+        ).any()
+    ):
+        return None, FillOutcome.DISAGREE
+    return warp, FillOutcome.FILLED
 
 
 def image_residual_warps(
     dataset: Dataset,
     poses: Sequence[Pose],
-    mt_warps: Optional[Sequence] = None,
+    mt_warps: Sequence | None = None,
     *,
     method: str = "ncc",
-    n_slices: Optional[int] = None,
-    proj_downscale: Optional[int] = None,
+    n_slices: int | None = None,
+    proj_downscale: int | None = None,
     invert_z: bool = False,
     grid: int = 16,
-    half: Optional[int] = None,
-    search: Optional[int] = None,
+    half: int | None = None,
+    search: int | None = None,
     min_peakiness: float = 4.0,
-    mask_radius_px: Optional[int] = None,
+    mask_radius_px: int | None = None,
     omega_max: float = 0.3,
-    disagreement_threshold: Optional[float] = 3.0,
+    disagreement_threshold: float | None = 3.0,
     workers: int = 1,
     progress=None,
+    pool: CutPool | None = None,
 ) -> FillResult:
     """
     Per-interface image-fill warps (length ``n-1``), in each section-k Å frame.
@@ -379,7 +434,13 @@ def image_residual_warps(
         92.8 Å (scaled to other face pixels) covers the bulk of that residual; the
         diffeomorphism guard rejects a fit that folds or twists, and the test for
         disagreeing matches one pulled by a few false matches.
-    :param workers: threads for cell matching (memory-safe — faces are small).
+    :param workers: processes that fill the interfaces side by side (see
+        :func:`.parallel.cut_pool`). An interface filled in this process (one worker, or a
+        single interface) matches its cells with as many threads as the pool has processes.
+    :param progress: optional ``(message, fraction)`` callback fired as an interface is
+        finished.
+    :param pool: a pool already open (it overrides ``workers``, for the threads too), shared
+        with the stitch.
     :param omega_max: vorticity bound for the guarded fit (same softness knob).
     :param disagreement_threshold: score above which a match disagrees with its neighbours;
         ``None`` turns the test off.
@@ -399,70 +460,62 @@ def image_residual_warps(
         note=note,
     )
     faces = _faces(dataset, st.n_slices, st.proj_downscale, invert_z)
-    warps: List[GuardedWarp] = []
-    outcomes: List[str] = []
-    # No fill: an identity warp that is not accepted, so nothing counts or applies it.
-    identity = fit_guarded_warp(np.empty((0, 2)), np.empty((0, 2)))
-
-    def no_fill(outcome: str) -> None:
-        warps.append(replace(identity, accepted=False))
-        outcomes.append(outcome)
-
-    need = 2 * (st.half + st.search)  # face pixels a window and its search need on a side
-    small = []  # (face height, width, face pixel size) of interfaces too small for the window
-
+    # The faces are read once, here; each task gets its cut's two faces, its relative pose,
+    # its microtubule warp and the microtubule ends at the two faces.
+    cuts, tasks = [], []
     for k in range(n - 1):
-        if progress is not None:
-            progress(f"image-fill {dataset.interface_label(k)}", k / max(n - 1, 1))
-        prep = _interface_prep(dataset, poses, mt_warps, faces, k, st.mask_radius_px)
-        if prep is None:
-            no_fill(NO_FACES)
+        fixed, _, pxf = faces[k]
+        _, moving, _ = faces[k + 1]
+        if fixed is None or moving is None:
             continue
-        fixed, moving_al, mask, anchors_A, pxf = prep
-        if min(fixed.shape) < need:
-            small.append((*fixed.shape, pxf))
-            no_fill(FACE_TOO_SMALL)
-            continue
-        src, dst, _ = block_match(
-            fixed,
-            moving_al,
-            mask,
-            method=method,
-            grid=st.grid,
-            half=st.half,
-            search=st.search,
-            min_peakiness=min_peakiness,
-            workers=workers,
+        cuts.append(k)
+        tasks.append(
+            [
+                fixed,
+                moving,
+                pxf,
+                compose_poses(invert_pose(poses[k]), poses[k + 1]),  # k+1 -> k (Å)
+                mt_warps[k] if mt_warps is not None else None,
+                face_endpoints(dataset.sections[k].coords, "top").xy,
+                face_endpoints(dataset.sections[k + 1].coords, "bottom").xy,
+            ]
         )
-        if len(src) < 4:
-            no_fill(TOO_FEW)
-            continue
-        fit_src, fit_dst = _dedupe(
-            np.vstack([src * pxf, anchors_A]), np.vstack([dst * pxf, anchors_A])
+    with nullcontext(pool) if pool is not None else cut_pool(workers) as pool:
+        in_workers = pool.workers > 1 and len(tasks) > 1
+        cfg = _FillCut(
+            st,
+            method,
+            min_peakiness,
+            omega_max,
+            disagreement_threshold,
+            1 if in_workers else pool.workers,
         )
-        if len(fit_src) < 4:
-            no_fill(TOO_FEW)
-            continue
-        warp = fit_guarded_warp(fit_src, fit_dst, omega_max=omega_max)
-        if not warp.accepted:
-            warps.append(warp)
-            outcomes.append(REFUSED)
-            continue
-        if (
-            disagreement_threshold is not None
-            and disagreeing_matches(
-                src,
-                dst,
-                search=st.search,
-                tolerance=st.match_tolerance,
-                near=st.half / 8,
-                threshold=disagreement_threshold,
-            ).any()
-        ):
-            no_fill(DISAGREE)
-            continue
-        warps.append(warp)
-        outcomes.append(FILLED)
+        finished: list[int] = []
+
+        def done(i: int) -> None:
+            finished.append(i)
+            if progress is not None:
+                k = cuts[i]
+                progress(f"image-fill {dataset.interface_label(k)}", len(finished) / len(tasks))
+
+        filled = pool.map(
+            _fill_cut,
+            [(*t, cfg) for t in tasks],
+            labels=[dataset.interface_label(k) for k in cuts],
+            done=done,
+        )
+
+    # No fill: an identity warp that is not accepted, so nothing counts or applies it.
+    no_fill = replace(fit_guarded_warp(np.empty((0, 2)), np.empty((0, 2))), accepted=False)
+    warps: list[GuardedWarp] = [no_fill] * (n - 1)
+    outcomes: list[FillOutcome] = [FillOutcome.NO_FACES] * (n - 1)
+    small = []  # (face height, width, face pixel size) of interfaces too small for the window
+    for k, (warp, outcome) in zip(cuts, filled, strict=True):
+        warps[k] = warp if warp is not None else no_fill
+        outcomes[k] = outcome
+        if outcome is FillOutcome.FACE_TOO_SMALL:
+            small.append((*faces[k][0].shape, faces[k][2]))
+    need = 2 * (st.half + st.search)  # face pixels a window and its search need on a side
     note = None
     if small:
         h, w, pxf = small[0]

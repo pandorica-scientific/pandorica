@@ -172,9 +172,13 @@ def test_every_category_is_counted_once():
         (0, 12, 1, 13, 0),  # no evidence
     ]
     r = sc.score_joins(predicted, truth)
-    assert {c: r[c] for c in sc.CATEGORIES} == dict(
-        correct=1, ignored=1, wrong_partner=1, unmatched_end=1, no_evidence=1
-    )
+    assert {c: r[c] for c in sc.CATEGORIES} == {
+        "correct": 1,
+        "ignored": 1,
+        "wrong_partner": 1,
+        "unmatched_end": 1,
+        "no_evidence": 1,
+    }
     assert r["missed"] == 2
     assert r["recall"] == pytest.approx(1 / 3) and r["precision"] == pytest.approx(1 / 5)
     assert r["f1"] == pytest.approx(2 * (1 / 3) * (1 / 5) / (1 / 3 + 1 / 5))
@@ -280,7 +284,7 @@ def test_record_keeps_each_interface_its_own_fit_chained_or_not(tmp_path, chain)
         for i, c in enumerate(cs)
     ]
     fit = [{"along_ratio": 2.0, "depth_slope": 0.3}, {"along_ratio": 1.5, "depth_slope": 0.0}]
-    chain_args = dict(interface_id_pairs=[[(0, 0, 0.1)], []], interface_accepted=[True, False])
+    chain_args = {"interface_id_pairs": [[(0, 0, 0.1)], []], "interface_accepted": [True, False]}
     export_stitched(
         Dataset(folder=str(tmp_path), sections=secs),
         [make_pose()] * 3,

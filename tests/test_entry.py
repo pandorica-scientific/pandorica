@@ -22,37 +22,34 @@ def _stack(rel_angles, m=30, seed=0, jitter=0.0):
     """Serial sections whose continuing MTs rotate by the given relative angles."""
     rng = np.random.default_rng(seed)
     G = rng.uniform(-50, 50, size=(m, 2))
-    cum = np.cumsum([0.0] + list(rel_angles))
+    cum = np.cumsum([0.0, *rel_angles])
     coords = []
     for a in cum:
         loc = G @ rotation_matrix(-a).T
         if jitter:
             loc = loc + rng.normal(0, jitter, loc.shape)
-        rows = []
-        for nid, xy in enumerate(loc):
-            for z in np.linspace(0.0, 10.0, 6):
-                rows.append([nid, xy[0], xy[1], z])
+        rows = [[nid, xy[0], xy[1], z] for nid, xy in enumerate(loc) for z in np.linspace(0, 10, 6)]
         coords.append(np.array(rows, float))
     return cum, coords
 
 
 def test_core_runs_and_returns_poses():
-    cum, coords = _stack([3.0, -2.0, 1.0], seed=1)
+    _cum, coords = _stack([3.0, -2.0, 1.0], seed=1)
     res = register_section_stack(coords, [0.0] * (len(coords) - 1))
     assert len(res.poses) == len(coords)
-    assert res.poses[0]["Angle"] == 0.0  # gauge anchor
+    assert res.poses[0].angle == 0.0  # gauge anchor
     assert isinstance(res.accepted, bool)
 
 
 def test_stitch_sections_cpd_default():
     cum, coords = _stack([2.0, 90.0, -2.0], seed=2)
     res = stitch_sections(coords)  # cpd_coarse defaults True
-    far = abs(((res.poses[-1]["Angle"] - cum[-1]) + 180) % 360 - 180)
+    far = abs(((res.poses[-1].angle - cum[-1]) + 180) % 360 - 180)
     assert far < 5.0  # recovers the +90° interface via CPD coarse
 
 
 def test_stitch_sections_gated_path_still_available():
-    cum, coords = _stack([3.0, -2.0, 1.0], seed=3)
+    _cum, coords = _stack([3.0, -2.0, 1.0], seed=3)
     res = stitch_sections(coords, cpd_coarse=False)
     assert len(res.poses) == len(coords)
 

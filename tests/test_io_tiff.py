@@ -8,6 +8,8 @@
 
 import struct
 
+from itertools import pairwise
+
 import cv2
 import numpy as np
 import pytest
@@ -69,7 +71,7 @@ def _tif_with_description(path, pages, description):
                 out += struct.pack("<HHII", tag, typ, count, value)
         out += struct.pack("<I", 0)  # next directory, patched below
     struct.pack_into("<I", out, 4, ifd_offsets[0])
-    for a, b in zip(ifd_offsets, ifd_offsets[1:]):
+    for a, b in pairwise(ifd_offsets):
         n_tags = struct.unpack_from("<H", out, a)[0]
         struct.pack_into("<I", out, a + 2 + 12 * n_tags, b)
     with open(path, "wb") as f:

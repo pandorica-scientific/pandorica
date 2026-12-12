@@ -95,7 +95,7 @@ def test_image_fill_uses_the_scaled_settings(monkeypatch):
     monkeypatch.setattr(iw, "_mt_mask", mask)
     monkeypatch.setattr(iw, "block_match", match)
     ds = Dataset(folder=".", sections=[_sec(0, 25.72), _sec(1, 25.72)])
-    res = iw.image_residual_warps(ds, [dict(IDENTITY)] * 2)
+    res = iw.image_residual_warps(ds, [IDENTITY] * 2)
     assert seen["faces"] == (9, 4) and seen["mask"] == 22
     assert (seen["half"], seen["search"], seen["grid"]) == (58, 58, 16)
     assert res.settings.half == 58 and len(res.warps) == 1
@@ -125,7 +125,11 @@ def _identity_warp(accepted):
 
 @pytest.mark.parametrize(
     "n_matches, guard_ok, outcome, accepted",
-    [(2, True, iw.TOO_FEW, False), (30, True, iw.FILLED, True), (30, False, iw.REFUSED, False)],
+    [
+        (2, True, iw.FillOutcome.TOO_FEW, False),
+        (30, True, iw.FillOutcome.FILLED, True),
+        (30, False, iw.FillOutcome.REFUSED, False),
+    ],
 )
 def test_image_fill_outcomes(monkeypatch, n_matches, guard_ok, outcome, accepted):
     monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(2))
@@ -133,7 +137,7 @@ def test_image_fill_outcomes(monkeypatch, n_matches, guard_ok, outcome, accepted
     if not guard_ok:
         monkeypatch.setattr(iw, "fit_guarded_warp", lambda *a, **k: _identity_warp(False))
     ds = Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.2)])
-    res = iw.image_residual_warps(ds, [dict(IDENTITY)] * 2)
+    res = iw.image_residual_warps(ds, [IDENTITY] * 2)
     assert res.outcomes == [outcome] and res.warps[0].accepted is accepted
 
 
@@ -142,21 +146,31 @@ def test_image_fill_missing_face_is_no_fill(monkeypatch):
     faces[1] = (None, None, 1.0)
     monkeypatch.setattr(iw, "_faces", lambda *a: faces)
     ds = Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.2)])
-    res = iw.image_residual_warps(ds, [dict(IDENTITY)] * 2)
-    assert res.outcomes == [iw.NO_FACES] and res.warps[0].accepted is False
+    res = iw.image_residual_warps(ds, [IDENTITY] * 2)
+    assert res.outcomes == [iw.FillOutcome.NO_FACES] and res.warps[0].accepted is False
 
 
 @pytest.mark.parametrize(
     "outcomes, text",
     [
         (
-            [iw.FILLED, iw.TOO_FEW, iw.TOO_FEW, iw.REFUSED],
+            [
+                iw.FillOutcome.FILLED,
+                iw.FillOutcome.TOO_FEW,
+                iw.FillOutcome.TOO_FEW,
+                iw.FillOutcome.REFUSED,
+            ],
             "1/4 interfaces filled (2 too few matches, 1 refused by the guard)",
         ),
-        ([iw.FILLED], "1/1 interfaces filled"),
-        ([iw.FACE_TOO_SMALL] * 2, "0/2 interfaces filled (2 too small for the window)"),
+        ([iw.FillOutcome.FILLED], "1/1 interfaces filled"),
+        ([iw.FillOutcome.FACE_TOO_SMALL] * 2, "0/2 interfaces filled (2 too small for the window)"),
         (
-            [iw.FILLED, iw.REFUSED, iw.REFUSED, iw.DISAGREE],
+            [
+                iw.FillOutcome.FILLED,
+                iw.FillOutcome.REFUSED,
+                iw.FillOutcome.REFUSED,
+                iw.FillOutcome.DISAGREE,
+            ],
             "1/4 interfaces filled (2 refused by the guard, 1 with disagreeing matches)",
         ),
     ],
@@ -185,8 +199,8 @@ def test_image_fill_face_smaller_than_the_window_is_no_fill(monkeypatch, px, siz
     pxf = px * iw.fill_settings(px).proj_downscale
     monkeypatch.setattr(iw, "_faces", lambda *a: [(_texture(size), _texture(size), pxf)] * 2)
     ds = Dataset(folder=".", sections=[_sec(0, px), _sec(1, px)])
-    res = iw.image_residual_warps(ds, [dict(IDENTITY)] * 2)
-    assert res.outcomes == [iw.FACE_TOO_SMALL] and res.warps[0].accepted is False
+    res = iw.image_residual_warps(ds, [IDENTITY] * 2)
+    assert res.outcomes == [iw.FillOutcome.FACE_TOO_SMALL] and res.warps[0].accepted is False
     need = 2 * (res.settings.half + res.settings.search)
     assert f"{size} x {size} pixels" in res.note and f"{need} pixels" in res.note
 
@@ -211,16 +225,16 @@ def test_image_fill_placeholder_pixel_size_uses_the_tuned_settings(monkeypatch):
     monkeypatch.setattr(iw, "_faces", faces)
     monkeypatch.setattr(iw, "block_match", lambda *a, **k: _no_matches())
     ds = Dataset(folder=".", sections=[_sec(0, 1.0), _sec(1, 1.0)])
-    res = iw.image_residual_warps(ds, [dict(IDENTITY)] * 2)
+    res = iw.image_residual_warps(ds, [IDENTITY] * 2)
     assert seen["faces"] == (10, 4) and res.settings.half == 64
     assert "no calibrated pixel size" in res.settings.note
 
 
 def test_fill_notes_for_the_log():
     st = iw.fill_settings(4.0, note="sections differ in pixel size")
-    res = iw.FillResult([], st, [iw.FACE_TOO_SMALL], note="faces of 89 x 89 pixels")
+    res = iw.FillResult([], st, [iw.FillOutcome.FACE_TOO_SMALL], note="faces of 89 x 89 pixels")
     assert res.notes() == ["sections differ in pixel size", "faces of 89 x 89 pixels"]
-    assert iw.FillResult([], iw.fill_settings(23.2), [iw.FILLED]).notes() == []
+    assert iw.FillResult([], iw.fill_settings(23.2), [iw.FillOutcome.FILLED]).notes() == []
 
 
 # --------------------------------------------------------------------------- #
@@ -300,7 +314,7 @@ def test_disagreeing_matches_collinear_uniform_shift():
     src = np.c_[np.linspace(100, 1000, 10), np.full(10, 50.0)]
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        flags = disagreeing_matches(src, src + (3.0, 1.0), search=64, tolerance=2.0)
+        flags = disagreeing_matches(src, src + np.array([3.0, 1.0]), search=64, tolerance=2.0)
     assert not flags.any()
 
 
@@ -337,13 +351,13 @@ def _fill_one_interface(monkeypatch, guard_ok=True, **kw):
     warp = _identity_warp(guard_ok)
     monkeypatch.setattr(iw, "fit_guarded_warp", lambda *a, **k: warp)
     ds = Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.2)])
-    return iw.image_residual_warps(ds, [dict(IDENTITY)] * 2, **kw)
+    return iw.image_residual_warps(ds, [IDENTITY] * 2, **kw)
 
 
 def test_image_fill_disagreeing_matches_is_no_fill(monkeypatch):
     calls = _watch_the_test(monkeypatch)
     res = _fill_one_interface(monkeypatch)
-    assert res.outcomes == [iw.DISAGREE] and res.warps[0].accepted is False
+    assert res.outcomes == [iw.FillOutcome.DISAGREE] and res.warps[0].accepted is False
     st = res.settings
     want = {"search": st.search, "tolerance": st.match_tolerance, "near": st.half / 8}
     assert calls == [{**want, "threshold": 3.0}]
@@ -352,9 +366,9 @@ def test_image_fill_disagreeing_matches_is_no_fill(monkeypatch):
 def test_image_fill_guard_refusal_is_not_tested(monkeypatch):
     calls = _watch_the_test(monkeypatch)
     res = _fill_one_interface(monkeypatch, guard_ok=False)
-    assert res.outcomes == [iw.REFUSED] and calls == []
+    assert res.outcomes == [iw.FillOutcome.REFUSED] and calls == []
 
 
 def test_image_fill_disagreement_test_can_be_turned_off(monkeypatch):
     res = _fill_one_interface(monkeypatch, disagreement_threshold=None)
-    assert res.outcomes == [iw.FILLED] and res.warps[0].accepted is True
+    assert res.outcomes == [iw.FillOutcome.FILLED] and res.warps[0].accepted is True

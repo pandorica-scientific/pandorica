@@ -20,8 +20,8 @@ Output is a per-interface angle list ready for
 records (source, flagged, estimate) for QC.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, List, Optional
 
 import numpy as np
 
@@ -52,8 +52,8 @@ class ResolvedRotation:
 class HybridCoarseResult:
     """Coarse-rotation solution for a stack."""
 
-    angles: List[float]  # per interface (mov→ref), feed to register_section_stack
-    records: List[ResolvedRotation]
+    angles: list[float]  # per interface (mov→ref), feed to register_section_stack
+    records: list[ResolvedRotation]
 
 
 def _resolve(est: RotationEstimate) -> ResolvedRotation:
@@ -63,7 +63,7 @@ def _resolve(est: RotationEstimate) -> ResolvedRotation:
     return ResolvedRotation(est.angle, "abstain", True, est)
 
 
-def _continuity_resolve(records: List[ResolvedRotation], tol: float) -> None:
+def _continuity_resolve(records: list[ResolvedRotation], tol: float) -> None:
     """Upgrade flagged interfaces toward the confident trend, in place."""
     anchored = [r.angle for r in records if r.source == "confident"]
     trend = float(np.median(anchored)) if anchored else 0.0
@@ -83,8 +83,8 @@ def hybrid_coarse(
     coords_list,
     face_zone_A: float = FACE_ZONE_A,
     continuity_tol: float = 30.0,
-    search_kwargs: Optional[dict] = None,
-    progress: Optional[Callable[[int, int, float], None]] = None,
+    search_kwargs: dict | None = None,
+    progress: Callable[[int, int, float], None] | None = None,
 ) -> HybridCoarseResult:
     """
     Compute stack coarse rotations: MT search per interface, then stack continuity.
@@ -100,7 +100,7 @@ def hybrid_coarse(
     :return: a ``HybridCoarseResult``.
     """
     sk = dict(search_kwargs or {})
-    records: List[ResolvedRotation] = []
+    records: list[ResolvedRotation] = []
     n = len(coords_list)
     for k in range(n - 1):
         ref = face_endpoints(coords_list[k], "top", face_zone_A)

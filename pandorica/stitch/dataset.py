@@ -17,10 +17,11 @@ multi-GB volumes lazy.
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from os import listdir
 from os.path import basename, isdir, isfile, join, splitext
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -42,7 +43,7 @@ _MIXED_FORMATS = (
 )
 
 
-def _raise_no_sections(folder: str, load_errors: Optional[List[str]] = None) -> None:
+def _raise_no_sections(folder: str, load_errors: list[str] | None = None) -> None:
     """Raise a friendly, actionable error explaining why no sections were found."""
     if not isdir(folder):
         raise FileNotFoundError(f"Dataset folder does not exist: {folder!r}")
@@ -68,7 +69,7 @@ def _raise_no_sections(folder: str, load_errors: Optional[List[str]] = None) -> 
     raise FileNotFoundError("\n".join(lines))
 
 
-def _stem(path: Optional[str], index: int) -> str:
+def _stem(path: str | None, index: int) -> str:
     """Filename stem without the ``_spatialGraph`` suffix (``sectionNN`` if no path)."""
     if path is None:
         return f"section{index:02d}"
@@ -78,7 +79,7 @@ def _stem(path: Optional[str], index: int) -> str:
     return stem
 
 
-def _common_prefix(strings: List[str]) -> str:
+def _common_prefix(strings: list[str]) -> str:
     """Longest common leading text of ``strings``, character by character (what
     ``os.path.commonprefix`` did; it is deprecated from Python 3.15)."""
     if not strings:
@@ -90,7 +91,7 @@ def _common_prefix(strings: List[str]) -> str:
     return lo[:n]
 
 
-def _derive_names(stems: List[str]) -> List[str]:
+def _derive_names(stems: list[str]) -> list[str]:
     """
     Compact, **unique** per-section labels from their filename stems.
 
@@ -115,7 +116,7 @@ def _derive_names(stems: List[str]) -> List[str]:
         names = list(stems)
 
     seen: dict = {}
-    out: List[str] = []
+    out: list[str] = []
     for i, n in enumerate(names):
         n = n or f"section{i:02d}"
         if n in seen:
@@ -131,24 +132,24 @@ class Section:
 
     name: str
     index: int
-    image_path: Optional[str]
-    coord_path: Optional[str]
+    image_path: str | None
+    coord_path: str | None
     coords: np.ndarray  # [N, 4] [id, x, y, z] in physical units (Å), or empty
     pixel_size: float = 1.0  # reliable only after the volume header is read
     # (x, y, z) Å position of the volume's voxel (0, 0, 0) in the graph's frame (the
     # BoundingBox origin); set when the volume is read.
     origin: np.ndarray = field(default_factory=lambda: np.zeros(3), repr=False)
     # "amira" | "mrc" | "tiff" for the volume, "amira" | "imod" for the graph; set on loading.
-    volume_format: Optional[str] = None
-    graph_format: Optional[str] = None
+    volume_format: str | None = None
+    graph_format: str | None = None
     # Full-resolution pixel size (Å) resolved on loading for MRC, TIFF and IMOD sections
     # (from --pixel-size or a header), and for every section under --force-pixel-size; None
     # keeps the volume header's, as for Amira.
-    pixel_size_full: Optional[float] = None
+    pixel_size_full: float | None = None
     # Where pixel_size_full came from: "header", "--pixel-size", "model" or
     # "--force-pixel-size"; set on loading.
-    pixel_size_source: Optional[str] = None
-    _volume: Optional[np.ndarray] = field(default=None, repr=False)
+    pixel_size_source: str | None = None
+    _volume: np.ndarray | None = field(default=None, repr=False)
 
     def describe(self) -> str:
         """One line for the log: formats, pixel size and where it came from."""
@@ -228,21 +229,21 @@ class Dataset:
     """An ordered stack of :class:`Section`."""
 
     folder: str
-    sections: List[Section]
+    sections: list[Section]
     # Messages for the log from loading (reader warnings, ignored options, unpaired files).
-    notes: List[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
     # The loading options (load_dataset's pixel_size, force_pixel_size, imod_objects), kept in
     # stitch_record.json so `pandorica score` reloads the stack the same way.
-    load_options: Dict[str, Any] = field(default_factory=lambda: dict(_NO_LOAD_OPTIONS))
+    load_options: dict[str, Any] = field(default_factory=lambda: dict(_NO_LOAD_OPTIONS))
 
     def __len__(self) -> int:
         return len(self.sections)
 
     @property
-    def names(self) -> List[str]:
+    def names(self) -> list[str]:
         return [s.name for s in self.sections]
 
-    def coords_list(self) -> List[np.ndarray]:
+    def coords_list(self) -> list[np.ndarray]:
         return [s.coords for s in self.sections]
 
     def interface_label(self, k: int) -> str:
@@ -254,9 +255,7 @@ def _graph_format(path: str) -> str:
     return "imod" if ext == ".mod" else "amira"
 
 
-def _note_replaced(
-    notes: List[str], name: str, what: str, own: Optional[float], force: float
-) -> None:
+def _note_replaced(notes: list[str], name: str, what: str, own: float | None, force: float) -> None:
     """Note a file's own pixel size that --force-pixel-size replaces (when it differs)."""
     if own is not None and abs(own - force) > 0.01 * own:
         notes.append(f"{name}: {what} {own:g} Å replaced by --force-pixel-size {force:g} Å")
@@ -264,9 +263,9 @@ def _note_replaced(
 
 def _open_header(
     img: str,
-    pixel_size: Optional[float],
-    notes: List[str],
-    force_pixel_size: Optional[float] = None,
+    pixel_size: float | None,
+    notes: list[str],
+    force_pixel_size: float | None = None,
 ):
     """Open an MRC or TIFF volume's header; return it and its resolved pixel size (Å):
     ``force_pixel_size`` when given, else the header's or ``pixel_size``."""
@@ -298,7 +297,7 @@ def _open_header(
     return vol, float(own)
 
 
-def _origin_shift(idx: np.ndarray, vol, px: float) -> Optional[np.ndarray]:
+def _origin_shift(idx: np.ndarray, vol, px: float) -> np.ndarray | None:
     """The volume's header origin (Å, either sign) when moving the graph by it makes every
     point fit the volume, else ``None``. Amira places an MRC at its header origin, so a graph
     traced there is offset by it from the index frame."""
@@ -315,7 +314,7 @@ def _origin_shift(idx: np.ndarray, vol, px: float) -> Optional[np.ndarray]:
 
 
 def _check_inside(
-    coords: np.ndarray, vol, px: float, img: str, coord: str, notes: List[str]
+    coords: np.ndarray, vol, px: float, img: str, coord: str, notes: list[str]
 ) -> None:
     """Stop when an Å graph does not lie in its volume's index frame (see
     :func:`pandorica.io.volume.points_outside`), naming the header origin when the graph
@@ -351,14 +350,14 @@ def _check_inside(
 
 def _imod_points(
     coord: str,
-    img: Optional[str],
+    img: str | None,
     vol,
-    px_full: Optional[float],
-    pixel_size: Optional[float],
+    px_full: float | None,
+    pixel_size: float | None,
     imod_objects,
-    notes: List[str],
-    force_pixel_size: Optional[float] = None,
-) -> Tuple[np.ndarray, float, Optional[str]]:
+    notes: list[str],
+    force_pixel_size: float | None = None,
+) -> tuple[np.ndarray, float, str | None]:
     """An IMOD model's microtubules in Å, checked against its volume; the pixel size and
     where it came from (``None`` with a volume: the volume's). The checks compare the files'
     own values; ``force_pixel_size`` changes only the conversion to Å."""
@@ -405,9 +404,9 @@ def _imod_points(
 def load_dataset(
     folder: str,
     *,
-    pixel_size: Optional[float] = None,
-    force_pixel_size: Optional[float] = None,
-    imod_objects: Optional[Sequence[int]] = None,
+    pixel_size: float | None = None,
+    force_pixel_size: float | None = None,
+    imod_objects: Sequence[int] | None = None,
 ) -> Dataset:
     """
     Discover and load a serial-section dataset folder.
@@ -451,13 +450,13 @@ def load_dataset(
 
     # sort_tomogram_files pairs by image; if there are graphs but no images
     # (graph-only folder) fall back to pairing on the graph list.
-    pairs: List[Tuple[Optional[str], Optional[str]]]
+    pairs: list[tuple[str | None, str | None]]
     if image_paths:
-        pairs = list(zip(image_paths, coord_paths))
+        pairs = list(zip(image_paths, coord_paths, strict=True))
     else:
         pairs = [(None, c) for c in sorted(coord_paths)]
 
-    notes: List[str] = []
+    notes: list[str] = []
     formats = {volume_format(img) for img, _ in pairs if img is not None}
     if "amira" in formats and len(formats) > 1:
         raise ValueError(_MIXED_FORMATS)
@@ -488,8 +487,8 @@ def load_dataset(
         notes.append(f"--pixel-size {pixel_size:g} Å ignored for Amira files (they are in Å)")
 
     names = _derive_names([_stem(coord or img, i) for i, (img, coord) in enumerate(pairs)])
-    sections: List[Section] = []
-    load_errors: List[str] = []
+    sections: list[Section] = []
+    load_errors: list[str] = []
     for i, (img, coord) in enumerate(pairs):
         vfmt = volume_format(img) if img is not None else None
         gfmt = _graph_format(coord) if coord is not None else None
@@ -559,7 +558,7 @@ def load_dataset(
     return Dataset(folder=folder, sections=sections, notes=notes, load_options=load_options)
 
 
-def stack_volume_type(dataset: Dataset) -> Tuple[Optional[str], Optional[np.dtype]]:
+def stack_volume_type(dataset: Dataset) -> tuple[str | None, np.dtype | None]:
     """The output volume format and data type of a stack: ``("amira" | "mrc", dtype)``.
 
     Amira volumes give an Amira volume; MRC and TIFF volumes give an MRC volume. Reads
@@ -599,8 +598,8 @@ def stack_formats_line(dataset: Dataset) -> str:
     """One line for the log: the formats (and volume data type) read and written."""
     vfmts = sorted({s.volume_format for s in dataset.sections if s.volume_format})
     gfmts = sorted({s.graph_format for s in dataset.sections if s.graph_format})
-    ins: List[str] = []
-    outs: List[str] = []
+    ins: list[str] = []
+    outs: list[str] = []
     if vfmts:
         vol_fmt, dtype = stack_volume_type(dataset)
         ins.append(f"{', '.join(vfmts)} volumes ({np.dtype(dtype).name})")

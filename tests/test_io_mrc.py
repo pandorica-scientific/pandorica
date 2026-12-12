@@ -9,6 +9,7 @@
 import os
 import re
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -137,7 +138,7 @@ def test_signed_bytes_by_amin_without_stamp(tmp_path):
 
 def test_fei_rows_reversed_only_with_valid_nversion(tmp_path):
     data = _ramp("i2")
-    kw = dict(ext_type=b"FEI1", imod=False, store_rows_reversed=True, ext=bytes(128))
+    kw = {"ext_type": b"FEI1", "imod": False, "store_rows_reversed": True, "ext": bytes(128)}
     p_valid = make_mrc(tmp_path / "a.mrc", data, nversion=20140, **kw)
     p_zero = make_mrc(tmp_path / "b.mrc", data, nversion=0, **kw)
     assert LazyMrcVolume(p_valid).flipped_rows
@@ -274,7 +275,7 @@ def test_header_statistics(tmp_path, dt):
     assert h.amean == pytest.approx(d.mean(), rel=1e-5, abs=1e-3)
     import struct
 
-    rms = struct.unpack_from("<f", open(p, "rb").read(1024), 216)[0]
+    rms = struct.unpack_from("<f", Path(p).read_bytes()[:1024], 216)[0]
     assert rms == pytest.approx(d.std(), rel=1e-5)
 
 
@@ -282,7 +283,7 @@ def test_label_names_pandorica(tmp_path):
     from pandorica._version import version
 
     p = _write(tmp_path, _ramp("i2"), label="stitched")
-    head = open(p, "rb").read(1024)
+    head = Path(p).read_bytes()[:1024]
     assert int.from_bytes(head[220:224], "little") == 1
     lab = head[224:304].decode("ascii")
     assert "pandorica" in lab and version in lab and "stitched" in lab
@@ -339,14 +340,14 @@ def test_8bit_with_zero_stamp_read(tmp_path):  # review Important 2
 def test_8bit_old_style_header_read(tmp_path):  # review Important 2
     data = (np.arange(4 * 5 * 6) % 251).astype(np.uint8).reshape(4, 5, 6)
     p = make_mrc(tmp_path / "v.mrc", data, stamp=b"\0\0\0\0")
-    raw = bytearray(open(p, "rb").read())
+    raw = bytearray(Path(p).read_bytes())
     raw[208:212] = b"\0\0\0\0"
-    open(p, "wb").write(bytes(raw))
+    Path(p).write_bytes(bytes(raw))
     np.testing.assert_array_equal(LazyMrcVolume(p)[:], data)
 
 
 def test_unreadable_byte_order_names_a_fix(tmp_path):  # review Important 2
     p = tmp_path / "v.mrc"
-    open(p, "wb").write(b"\x01" * 1100)
+    Path(p).write_bytes(b"\x01" * 1100)
     with pytest.raises(MrcFormatError, match="newstack"):
         LazyMrcVolume(str(p))
