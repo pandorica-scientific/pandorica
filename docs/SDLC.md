@@ -2,7 +2,7 @@
 
 This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
 release on PyPI, which checks it passes on the way, and where each record of it is kept. It
-describes the process as it ran for 1.8.0 to 1.13.0.
+describes the process as it ran for 1.8.0 to 1.14.1.
 
 ## Who does what
 
@@ -84,7 +84,9 @@ gitGraph
     commit id: "1.13.0 track clean-up (EXP-017), on PyPI"
     branch release-1.14.0
     checkout release-1.14.0
-    commit id: "density in the clean-up (EXP-018, EXP-019), in review"
+    commit id: "density in the clean-up (EXP-018, EXP-019)"
+    commit id: "run report (EXP-020), 1.14.1"
+    commit id: "docs 1.14.1, in review"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
@@ -94,7 +96,8 @@ gitGraph
 - A release is built on a branch `release/X.Y.Z` (drawn above as `release-X.Y.Z`). Finished
   earlier work on the branch gets its own commit before new work starts. A branch can end in a
   later version than its name: `release/1.11.0` grew a speed-up and was released as 1.12.0, and
-  1.11.0 was never published; its changelog block became part of 1.12.0's.
+  1.11.0 was never published; its changelog block became part of 1.12.0's. In the same way
+  `release/1.14.0` grew the run report and is released as 1.14.1.
 - Work that was measured and not shipped stays on its own branch with its experiment record (for
   example `item3/whole-stack-decision`, EXP-008).
 - The version lives in one place, `pandorica/_version.py`. `python scripts/sync_version.py` copies
@@ -171,8 +174,12 @@ flowchart LR
     RS --> P[pipeline<br/>image coarse pose → microtubule search<br/>and join decision → crossing guard<br/>→ guarded warp → QC → image fill<br/>one cut per worker process]
     P --> X[export_stitched<br/>poses and warps on volume and graph<br/>→ prepare_merged, finish: track clean-up<br/>of the stitched graph]
     X --> WR
-    X --> REC[stitch_record.json<br/>with refine and guard<br/>stitch_log.txt]
+    X --> REC[stitch_record.json<br/>with refine and guard]
     REC --> SC[pandorica score<br/>against a curated truth]
+    RJ["report<br/>stitch_log.txt, written as the run goes<br/>stitch_report.html, rebuilt at each step<br/>resources, seam pictures"]
+    L -. steps, warnings .-> RJ
+    P -. cuts .-> RJ
+    X -. faces, ends, warp .-> RJ
 ```
 
 The stitcher's own stages are described in [`HOW_IT_WORKS.md`](../pandorica/stitch/HOW_IT_WORKS.md)

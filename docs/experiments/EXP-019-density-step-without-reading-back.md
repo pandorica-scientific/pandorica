@@ -1,10 +1,10 @@
 # EXP-019 — The density step without reading the volume back (1.14.0)
 
 - **Date:** 2026-12-13
-- **Status:** done. Built into pandorica 1.14.0 (not yet released). The export lists the boxes of
-  the stitched volume the density step of the clean-up will read, keeps them from the slices as
-  it writes the volume, and runs the step afterwards from memory. The step takes 0.3–0.8 s in
-  place of up to 78 s; every output is byte-identical.
+- **Status:** done. Built into pandorica 1.14.0, which was not published: released in 1.14.1.
+  The export lists the boxes of the stitched volume the density step of the clean-up will read,
+  keeps them from the slices as it writes the volume, and runs the step afterwards from memory.
+  The step takes 0.3–0.8 s in place of up to 78 s; every output is byte-identical.
 - **Data kind:** real: the curated stack (23.2 Å), MaleMeiosis (23.2 Å), FemalePN and Monopoles
   (25.72 Å), with images at full resolution, `stitch --refine-tracks` with defaults.
 - **Code:** `release/1.14.0` working tree, run from a frozen copy of the code

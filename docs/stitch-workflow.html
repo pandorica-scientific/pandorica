@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pandorica Stitch Workflow</title>
-<meta name="claude:search" content="A step-by-step explainer of how the Pandorica 1.13.0 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows eleven numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
+<meta name="claude:search" content="A step-by-step explainer of how the Pandorica 1.14.1 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows eleven numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Schibsted+Grotesk:wght@600;700;800&display=swap">
@@ -243,10 +243,10 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
 <div class="page">
 
 <header class="top">
-  <p class="version">Pandorica 1.13.0, the stitcher</p>
+  <p class="version">Pandorica 1.14.1, the stitcher</p>
   <h1>The stitching workflow, step by step</h1>
   <p class="lede">Pandorica takes a stack of serial-section tomograms and returns one volume and one microtubule network. This page follows one run of <code>pandorica stitch</code> from the input folder to the output files. For every step it says what we do, how we do it and which numbers we use.</p>
-  <p class="small muted">Describes version 1.13.0 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
+  <p class="small muted">Describes version 1.14.1 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
 </header>
 
 <div class="layout">
@@ -977,15 +977,15 @@ my_stack/                       the same with MRC and IMOD
     </ul>
   </div>
   <div class="block">
-    <h3>Clean the joined graph, new in 1.13.0 (image check of the gap joins: 1.14.0)</h3>
+    <h3>Clean the joined graph, new in 1.13.0 (image check of the gap joins: 1.14.1)</h3>
     <p>With the clean-up on (the default, see step 2), the joined graph is cleaned once more, after the filaments are made and before the graph is written. In this order:</p>
     <ol>
       <li><strong>Breaks near a face.</strong> Filament ends still free after the joins across the cuts are joined by the break rule of step 2 (at most 800 Å, within 30°, at most 250 Å to the side, each the other's best), now also near a face. These are the breaks step 2 left for the joins across the cut.</li>
       <li><strong>Joins across one missing section.</strong> A filament that ends within 1,000 Å of the top face of section k and one that starts within 1,000 Å of the bottom face of section k + 2, neither with a point in section k + 1, are joined when both cuts around section k + 1 are connected, the two ends are at most 5,000 Å apart, point at each other within 40°, lie at most 600 Å to the side of each other's line, and each is the other's best. Not when the straight step between them passes within 300 Å of anything traced in section k + 1, even a short stub: there the section is not missing, the joins at its cuts were.</li>
-      <li><strong>Short filaments.</strong> A filament shorter than 250 Å is removed when another filament comes within 150 Å of it; the shortest is decided first. A short filament on its own stays: in Robert's review such pieces were most often the stub of a real microtubule (since 1.14.0).</li>
+      <li><strong>Short filaments.</strong> A filament shorter than 250 Å is removed when another filament comes within 150 Å of it; the shortest is decided first. A short filament on its own stays: in Robert's review such pieces were most often the stub of a real microtubule (since 1.14.1).</li>
       <li><strong>A filament lying on another.</strong> By the rule of step 2, the shorter is removed; but never a filament with points in a section where the longer one has none.</li>
       <li><strong>Seams.</strong> The jerks within 1,000 Å along the path of a joint (a join across a cut, a break join or a join across a missing section) are smoothed with the threshold of step 2.</li>
-      <li><strong>The image at each join across a missing section (1.14.0).</strong> With the stitched volume written in the same run at full resolution, the mean cross-section of the traced filaments (a ring about 250 Å across with a dark wall) is compared with the volume across the straight step, every 100 Å, within 100 Å of the step. The best path through these cuts changes by at most 3 voxels from one cut to the next and starts and ends on the traced ends. Where its median match is at least 0.3, the join is drawn along it, one new point per cut; otherwise the step stays straight and the join is flagged. Points already traced never move in this step. The steps above run before the volume is warped, so the parts of the volume this step looks at are known in advance; they are kept as the volume's slices are written, and the step reads nothing back from the disk.</li>
+      <li><strong>The image at each join across a missing section (1.14.1).</strong> With the stitched volume written in the same run at full resolution, the mean cross-section of the traced filaments (a ring about 250 Å across with a dark wall) is compared with the volume across the straight step, every 100 Å, within 100 Å of the step. The best path through these cuts changes by at most 3 voxels from one cut to the next and starts and ends on the traced ends. Where its median match is at least 0.3, the join is drawn along it, one new point per cut; otherwise the step stays straight and the join is flagged. Points already traced never move in this step. The steps above run before the volume is warped, so the parts of the volume this step looks at are known in advance; they are kept as the volume's slices are written, and the step reads nothing back from the disk.</li>
     </ol>
     <p>The graph then carries five more labels: <code>PieceId</code> (the original traced piece of each point), <code>Smoothed</code> (1 where smoothing moved the point, here or in step 2), <code>RefineJoin</code> (1 at the two points of a break join, 2 at those of a join across a missing section, 3 at those of such a join where no filament showed in the image, 4 at the points drawn through the missing section, which have <code>PieceId</code> −1), and per filament <code>BreakJoins</code>, <code>GapJoins</code> and <code>WeakGapJoins</code>. The removed pieces and filaments, those of step 2 placed like the rest of their section, go to <code>stitched_spatialGraph_removed.am</code> with the reason for each (<code>RemovedReason</code>). A join across a cut whose filament was removed leaves the cut's joins in <code>stitch_record.json</code> and is listed under <code>refine.end</code>, so <code>pandorica score</code> counts only joins that are in the graph.</p>
   </div>
@@ -1031,7 +1031,7 @@ my_stack/                       the same with MRC and IMOD
 <!-- ================================================================== -->
 <section class="plain" id="outputs">
   <h2>What you get</h2>
-  <p>A run writes four files into <code>stitched_output/</code> inside the input folder, unless another output folder is given, and a fifth when the clean-up removed tracks from Amira graphs.</p>
+  <p>A run writes five files into <code>stitched_output/</code> inside the input folder, unless another output folder is given, and a sixth when the clean-up removed tracks from Amira graphs.</p>
   <div class="scroll">
   <table>
     <thead><tr><th>File</th><th>What it holds</th></tr></thead>
@@ -1039,8 +1039,9 @@ my_stack/                       the same with MRC and IMOD
       <tr><td><code>stitched_volume.am</code> or <code>.mrc</code></td><td>The stitched volume, in the format and kind of value of the input (MRC for MRC and TIFF input).</td></tr>
       <tr><td><code>stitched_spatialGraph.am</code> or <code>stitched_model.mod</code></td><td>All microtubules in one graph, joined across the connected cuts; an IMOD model when every graph was one. The Amira graph is written in binary, which Amira opens and which is about 4 times smaller than text. With the clean-up it also marks every smoothed point, the two points of every join the clean-up made, and the original traced piece of every point (step 11).</td></tr>
       <tr><td><code>stitched_spatialGraph_removed.am</code></td><td>The tracks the clean-up removed in steps 2 and 11, in the stitched frame, each with its reason (<code>RemovedReason</code>: 1 exact copy, 2 very short piece, 3 piece lying on another in its section, 4 short filament, 5 filament lying on another) and, per point, its section and original piece. Written only for Amira graphs; with IMOD models the record and the log list the removed tracks.</td></tr>
-      <tr><td><code>stitch_record.json</code></td><td>The section names, the pose of every section, the joins of every connected cut, the two fitted values of step 6, what the crossing guard changed at each cut (<code>guard</code>), every change of the clean-up with its settings (<code>refine</code>), and the loading options (<code>--pixel-size</code>, <code>--force-pixel-size</code>, <code>--imod-objects</code>). Pieces and ends are named as in the input, even where the clean-up merged pieces. <code>pandorica score</code> reads this file, and with <code>--data</code> reloads the stack with those options.</td></tr>
-      <tr><td><code>stitch_log.txt</code></td><td>The settings of the run, every cut in detail and the time each part took. With this file and the version number a run can be repeated exactly.</td></tr>
+      <tr><td><code>stitch_record.json</code></td><td>The section names, the pose of every section, the joins of every connected cut, the two fitted values of step 6, what the crossing guard changed at each cut (<code>guard</code>), every change of the clean-up with its settings (<code>refine</code>), what the image fill did at each cut (<code>image_fill</code>), and the loading options (<code>--pixel-size</code>, <code>--force-pixel-size</code>, <code>--imod-objects</code>). Pieces and ends are named as in the input, even where the clean-up merged pieces. <code>pandorica score</code> reads this file, and with <code>--data</code> reloads the stack with those options.</td></tr>
+      <tr><td><code>stitch_log.txt</code></td><td>The settings of the run, the software and machine it ran on, every cut in detail, the time each part took and the resources it used. Written line by line as the run goes, each line with the time since the start; warnings start with <code>!</code>. With this file and the version number a run can be repeated exactly.</td></tr>
+      <tr><td><code>stitch_report.html</code></td><td>The run's report page, for a browser, rebuilt as each step starts and ends (new in 1.14.1): what to check, a bar per section of its microtubules (joined to a neighbour, across a skipped section, not joined, removed), the cuts, the seams as the stitched volume shows them with the joined and free ends and the warp, the graph, the files, the time of each step and the resources used. One file, with no network. A run that fails or is stopped still writes it and the log, saying where it stopped.</td></tr>
     </tbody>
   </table>
   </div>
@@ -1054,6 +1055,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
   <table>
     <thead><tr><th>Heading in the log</th><th>Steps</th><th>What the lines under it say</th></tr></thead>
     <tbody>
+      <tr><td><code>Settings</code>, <code>Environment</code></td><td class="v">—</td><td>Every value of the run under its argument's name, so it can be repeated; then the command, the versions of pandorica and its main packages, the machine, the device and any thread settings.</td></tr>
       <tr><td><code>Loaded 5 sections</code></td><td class="v">1</td><td>Each section with its number of microtubules, its formats and its pixel size with where it came from; notes from loading; the formats read and written; then the path.</td></tr>
       <tr><td><code>Track clean-up before the joins</code></td><td class="v">2</td><td>How many exact copies, very short pieces and pieces lying on another were removed, how many points the jerk smoothing moved and at which threshold, and how many tracing breaks were joined; the sections whose lowest or highest point a removed piece held. Printed only with <code>--refine-tracks</code>, the default.</td></tr>
       <tr><td><code>Coarse poses from image</code></td><td class="v">3, 4</td><td>One line per cut: rotation, shift, the stretch if one was kept, and the share of cells that agree.</td></tr>
@@ -1062,7 +1064,9 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
       <tr><td><code>MT rotation rescue</code>, <code>MT scale-gate</code></td><td class="v">9</td><td>Printed only when step 9 changed a cut: the angle or the match before and after.</td></tr>
       <tr><td><code>Image-fill</code></td><td class="v">10</td><td>How many cuts got a fill and why the others did not (too few matches, refused by the guard, with disagreeing matches, no faces, too small for the window); then the settings used, and notes.</td></tr>
       <tr><td><code>Track clean-up after the joins</code></td><td class="v">11</td><td>The counts of the clean-up of the joined graph: break joins, joins across a missing section, short chains (removed, and kept with no track near), chains lying on another, smoothed points; a <code>refine density</code> line with the joins drawn through the image, flagged and not measured, the seconds the step took, and how many parts of the volume it read back from the disk when there were any; the joins that left the graph with a removed chain; where the removed tracks were written.</td></tr>
-      <tr><td><code>Outputs</code>, <code>Compute time</code></td><td class="v">11</td><td>The files written and the time taken.</td></tr>
+      <tr><td><code>Writing the volume and the graph</code></td><td class="v">11</td><td>The export's own lines: the sections warped, the merged graph, warnings such as a warp inverse that did not converge everywhere.</td></tr>
+      <tr><td><code>Outputs</code>, <code>Compute time</code>, <code>Resources</code></td><td class="v">11</td><td>The files written, the time taken, and the memory, processor time, graphics memory and disk the run used, with the report's own cost.</td></tr>
+      <tr><td><code>Stopped</code></td><td class="v">any</td><td>Only when the run failed or was stopped: whether it failed or was stopped (Ctrl-C, or SIGTERM from the system), the step it was in (or the last one it finished), the error and its traceback.</td></tr>
     </tbody>
   </table>
   </div>

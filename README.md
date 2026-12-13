@@ -64,6 +64,13 @@ top of another, smooths small jerks, joins breaks in the tracing and joins track
 section. With Amira graphs the removed tracks go to `stitched_spatialGraph_removed.am`; every change
 is listed in `stitch_record.json`.
 
+Every run leaves two files in the output folder that say how it went. `stitch_report.html` is a page
+to open in a browser: what to check, the cuts, the microtubules of each section that were joined, the
+seams as seen in the stitched volume, and the time and resources (memory, processor, graphics card,
+disk) each step used. `stitch_log.txt` is the full log, written line by line as the run goes. The page
+is rebuilt as each step starts and ends, so it can be opened during a long run, and a run that fails
+or is stopped (Ctrl-C, or a cluster's time limit) still leaves both, saying where it stopped.
+
 The cuts between sections are aligned and filled side by side in worker processes, the number of
 processor cores minus 2 by default; `--workers N` sets the number. On macOS the result is the
 same, to the last bit, for every number; on Linux and Windows the last digits of a few numbers can

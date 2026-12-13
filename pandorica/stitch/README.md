@@ -274,7 +274,8 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    auto-selected and memory-bounded (`accel.py`). Outputs, in the input's format and data
    type (see *Input and output formats*): the stitched volume (`stitched_volume.am` or
    `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or
-   `stitched_model.mod`), `stitch_record.json` and a detailed log.
+   `stitched_model.mod`), `stitch_record.json`, the log `stitch_log.txt` and the report page
+   `stitch_report.html` (see *The run report* below).
 
    **Track clean-up of the stitched graph** (`--refine-tracks`; `prepare_merged` and
    `MergedRefine.finish` in `refine/end.py`, inside `export_stitched` once the chains are built
@@ -313,9 +314,8 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    | `warp_coarse_px` | `8` | TPS displacement is sampled on an `(Hc/N) × (Wc/N)` coarse grid and bilinearly upsampled to canvas pixels (`_CanvasGrid`); the exact inverse of each slice's warp is solved on the same grid (`_SliceInverse`). The guarded TPS is smooth by construction, so sub-pixel error scales ~ `coarse_px² · field_curvature`. Set to `0` for full per-pixel RBF eval. ~21× faster on a full-res canvas. |
    | `gpu_chunk` | `None` → auto | Z-slices per `grid_sample` call in `accel.warp_volume_torch`. `None` budgets ~50 % of free CUDA memory (`accel.auto_gpu_chunk`); MPS has no free-memory API so it falls back to 4. Hard-coded `4` left ~10× throughput on the table on 24 GB+ cards. |
 
-   They are independent, and the `Settings (full
-   kwargs for reproduction)` block of `stitch_log.txt` records the values
-   actually used, so a re-run with the same flags is exact.
+   They are independent, and the `Settings (every value, for reproducing the run)` block of
+   `stitch_log.txt` records the values actually used, so a re-run with the same flags is exact.
 
 **Cuts side by side.** A cut needs only the ends of its two faces, its relative pose and the
 settings. The microtubule search and join decision with the rescue and the scale gate, the
@@ -328,6 +328,31 @@ Windows) the main process's linear algebra uses every core and a worker's one th
 change the last bits of a fit; `OPENBLAS_NUM_THREADS=1` makes them equal. A Python script must call
 `run_stitch` under `if __name__ == "__main__":`, because each worker process starts by running
 the script's top level; without it the run stops with an error that says so.
+
+**The run report** (`report/`, 1.14.1). `run_stitch` keeps a `RunJournal` (`report/journal.py`):
+each line goes to `stitch_log.txt` as it is written, with the time since the start
+(`[0:01:23.4]`), and to the terminal by its kind (`say` both; `detail` the file, and the terminal
+with `--dev`; `clean` the terminal without `--dev`; `warn` both, marked `!`, and the page's list
+of things to check). The run is a list of steps (the keys of `report/view.py`'s `SHORT`); the
+export's progress messages mark its sub-steps. After each step `report/view.py` builds the page's
+data and `report/render.py` writes `stitch_report.html` (Jinja2, `report/template.html`; one file,
+its data and pictures inside, no network), through a temporary file and a rename. A rerun into the
+same folder renames the earlier log and page to `*.previous.*`, deleted when it finishes; a
+`*.previous.*` already there is kept, so failed reruns never replace the log of the last finished
+run. A
+`ResourceMonitor` (`report/resources.py`) samples the run's processes, the main one and the
+workers, every 0.25 s on a thread (the interval doubles past 3,000 samples), and at every step
+boundary: memory (the footprint on macOS, resident memory elsewhere), processor time, bytes read
+and written as the operating system counts them (`proc_pid_rusage` on macOS, psutil elsewhere;
+no administrator rights) and graphics memory (CUDA, MPS). A `SeamKeeper` (`report/seams.py`)
+takes the mean of the 9 slices each side of every cut as the export writes them (through
+`CopyingWriter`, read-only, shrunk by whole blocks to at most 1,000 pixels), each cut's warp field
+and the joined and free ends at the cut; its hooks are guarded, so an error in them leaves the
+seams off the page and the outputs as they are. An error, Ctrl-C or SIGTERM (turned into
+`RunTerminated` and passed on to the workers; exit 143 from the command) ends the log with
+`--- Stopped ---`, the step, the error and the traceback, rebuilds the page, and is raised again.
+The report changes no output: on the four test stacks the volume, the graphs and the record
+(apart from `image_fill`) are byte-identical to a run without it (EXP-020).
 
 ## Coarse→fine specifics (the image-coarse default)
 
@@ -424,7 +449,7 @@ two alignments, not a score (EXP-010).
 
 **Scoring a run.** Every export writes `stitch_record.json` (section names, poses, each
 exported join as Amira edge ends, and per interface the values the join decision fitted,
-`join_fit`). `pandorica score OUTPUT TRUTH [--data DIR]` compares the record with a
+`join_fit`, and what the image fill did there, `image_fill`). `pandorica score OUTPUT TRUTH [--data DIR]` compares the record with a
 curated truth — an Amira `SerialSectionStack` file or a truth JSON (`score.py`) — and reports
 recall, precision, F1, the wrong joins by kind (wrong partner, unmatched end, outside the
 curation, no evidence), and with `--data` the pose error against `coarse_gt.json` (each pose is
@@ -479,7 +504,11 @@ matching/        boundary ends (mt_endpoints, FaceEnds with their traces), searc
                  point-pair rigid / affine fits (mt_transform)
 refine/          track clean-up (--refine-tracks): thresholds (settings), shared track geometry and
                  the overlap and crossing rules (geometry), jerk smoothing (smooth), section graphs
-                 before the joins (start), stitched graph after them (end)
+                 before the joins (start), stitched graph after them (end), the image check of the
+                 joins across a missing section (density)
+report/          the run report: log written as the run goes (journal), resource sampling
+                 (resources), seam pictures and counts (seams), page data (view), page (render,
+                 template.html)
 transform/       pose algebra (Pose) + global solve, guarded TPS warp, slice applier, diagnostics
 pipeline/        registration core, serial-section orchestrator, QC, process pool over the cuts
                  (parallel)

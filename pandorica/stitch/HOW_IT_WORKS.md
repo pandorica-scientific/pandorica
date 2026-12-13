@@ -424,8 +424,8 @@ Every section-to-section joint gets a small report card:
   flag?
 
 A joint is **accepted only if every check passes**. Otherwise it is flagged
-with the reason, and the end-of-run log tells you exactly which joints are
-confident and which need a human look. This is the most important design
+with the reason, and the report page and the log tell you exactly which joints are
+confident and which need a human look (see *What the run tells you* below). This is the most important design
 choice of the whole tool: **it would rather flag uncertainty than silently
 produce a wrong stack.**
 
@@ -653,6 +653,33 @@ stops with an error that tells you so.
 
 ---
 
+## What the run tells you — the report page and the log
+
+Every run leaves two files next to its outputs.
+
+**`stitch_report.html`** is a page to open in a browser. It starts with the answer to "can I use
+this?": how many cuts were joined, and a short list of what to check, such as a cut that was not
+joined, a rotation the images were unsure of, or a join across a missing section that the image
+could not confirm. Beside it a bar for each section shows its microtubules: joined to the next
+section, joined across a skipped section, not joined, or removed by the clean-up. Below come the
+cuts, then the **seams**: the top of one section and the bottom of the next, as they look in the
+stitched volume, with the joined ends, the free ends and the bend drawn on them, so a misaligned
+cut is seen at a glance. Then the graph, the files written, the time of each step, and the
+resources the run used: memory, processor, graphics card and disk, with a chart over the run.
+The page is rebuilt as each step starts and ends, so you can open it while a long run is still
+going and see which step it is in.
+
+**`stitch_log.txt`** is the full record, written line by line as the run goes, each line with the
+time since the start. It begins with every setting, so a run can be repeated exactly, and the
+machine and software it ran on. Warnings start with `!`; they also show in the terminal's yellow
+box and on the page.
+
+If a run fails or is stopped (Ctrl-C, or a cluster's time limit), both files are still written
+and say in which step it stopped and why. Keeping the report costs about a second per run and
+changes nothing in the outputs.
+
+---
+
 ## Summary in one paragraph
 
 A cut section is distorted two ways: a **global squish** from the knife (the
@@ -672,7 +699,8 @@ unjoined, and a guard undoes joins that cross a parallel neighbour. Before and
 after the joins, the traced lines are cleaned of copies, fragments, overlaps,
 breaks and jerks, and every change is marked for review. Every joint gets
 a confidence report card, and joints the tool is not sure about are flagged —
-never silently stitched. When no microtubules are present, the same coarse
+never silently stitched; a report page lists them, with the seams as the stitched volume shows
+them. When no microtubules are present, the same coarse
 step runs and the fine bend relies on image features alone.
 
 ---

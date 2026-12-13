@@ -1,11 +1,11 @@
 # EXP-018 — Joins across a missing section drawn through the image, and short tracks kept on their own (1.14.0)
 
 - **Date:** 2026-12-13
-- **Status:** done. Built as pandorica 1.14.0 (not yet released). After the clean-up's smoothing,
-  each join across one missing section is compared with the stitched volume: drawn along the
-  microtubule where it shows, flagged for review where it does not. A short chain is removed only
-  next to another track. Joins between sections, the curated score and every traced point are
-  unchanged.
+- **Status:** done. Built as pandorica 1.14.0, which was not published: released in 1.14.1.
+  After the clean-up's smoothing, each join across one missing section is compared with the
+  stitched volume: drawn along the microtubule where it shows, flagged for review where it does
+  not. A short chain is removed only next to another track. Joins between sections, the curated
+  score and every traced point are unchanged.
 - **Data kind:** real: the curated stack (23.2 Å), MaleMeiosis (23.2 Å), FemalePN and Monopoles
   (25.72 Å), with images at full resolution; Robert's 93 verdicts on the 1.13.0 review cases
   (2026-12-13), 17 of them on short chains removed by the end step.
