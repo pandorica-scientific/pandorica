@@ -741,8 +741,10 @@ def _details(journal) -> dict:
 
 def build_view(journal, monitor=None, seams=None, record=None, written=None, folder=None) -> dict:
     """Everything the page shows, as plain data (see the module's description)."""
+    # A keeper that failed is not read at all: what it holds may be partial.
+    live = seams if seams is not None and seams.enabled else None
     seam_data = None
-    if seams is not None and seams.enabled:
+    if live is not None:
         data = seams.seam_data()
         if data["seams"]:
             seam_data = data
@@ -750,13 +752,13 @@ def build_view(journal, monitor=None, seams=None, record=None, written=None, fol
     return {
         "head": _header(journal),
         "verdict": _verdict(journal, record),
-        "stack": _stack(journal, seams, record),
+        "stack": _stack(journal, live, record),
         "cuts": _cut_rows(journal, record),
         "image_only": journal.facts.get("mode") == "image-only",
         "seams": seam_data,
         "pictures": pictures,
         "face_slices": getattr(seams, "face_slices", 9),
-        "graph": _graph(journal, seams, record),
+        "graph": _graph(journal, live, record),
         "files": _files(journal, written, folder or journal.folder, seams),
         "time": _time(journal),
         "resources": _resources(journal, monitor),

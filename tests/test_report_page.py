@@ -297,3 +297,13 @@ def test_the_chart_s_time_axis_has_at_most_nine_labels(seconds):
     assert ticks[-1]["t"] <= seconds
     if seconds >= 3600:
         assert ticks[1]["label"].count(":") == 2  # hours shown as H:MM:SS
+
+
+def test_a_seam_keeper_that_failed_shows_no_bars_and_no_graph_numbers():
+    j = _journal()
+    j.finish()
+    k = _keeper()
+    assert view.build_view(j, seams=k)["stack"] is not None  # with a working keeper
+    k.enabled = False
+    v = view.build_view(j, seams=k)
+    assert (v["seams"], v["stack"], v["graph"]) == (None, None, None)

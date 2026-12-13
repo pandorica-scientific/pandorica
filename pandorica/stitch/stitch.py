@@ -528,7 +528,10 @@ def export_stitched(
             hook() if callable(hook) else getattr(seams, hook)(*args)
         except Exception as e:  # noqa: BLE001 - the report never stops the export
             seams.enabled = False
-            _warn(f"the seam pictures were left out: {type(e).__name__}: {e}")
+            _warn(
+                "the report's seam pictures, section bars and graph numbers were left out: "
+                f"{type(e).__name__}: {e}"
+            )
         finally:
             seams.seconds += time.perf_counter() - t
 

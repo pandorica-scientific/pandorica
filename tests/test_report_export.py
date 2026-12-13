@@ -102,7 +102,10 @@ def test_a_seam_keeper_that_raises_changes_nothing_but_a_warning(tmp_path, monke
         ds, _POSES, str(tmp_path / "b"), warps=_warps(), seams=seams, warn=warnings.append
     )
     assert Path(got["volume"]).read_bytes() == Path(plain["volume"]).read_bytes()
-    assert warnings == ["the seam pictures were left out: RuntimeError: no faces today"]
+    assert warnings == [
+        "the report's seam pictures, section bars and graph numbers were left out: "
+        "RuntimeError: no faces today"
+    ]
     assert not seams.enabled
 
 

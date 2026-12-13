@@ -222,13 +222,14 @@ class ResourceMonitor:
         self._last[pid] = values
 
     def _sample(self, marked: bool) -> float:
-        t = self._clock() - (self._origin or 0.0)
         me = os.getpid()
         try:
             workers = [int(p) for p in self._pids() if int(p) != me]
         except Exception:  # noqa: BLE001
             workers = []
         with self._lock:
+            # The time is read under the lock, so samples are stored in time order.
+            t = self._clock() - (self._origin or 0.0)
             self._read(me, own=True)
             for pid in workers:
                 self._read(pid, own=False)

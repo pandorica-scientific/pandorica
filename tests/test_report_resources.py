@@ -136,3 +136,21 @@ def test_the_series_has_one_value_per_sample_for_each_measure():
     assert n == len(mon.samples) > 3
     assert {k: len(v) for k, v in ser.items()} == dict.fromkeys(ser, n)
     assert max(ser["cores"]) > 0.3
+
+
+def test_samples_are_stored_in_time_order_when_two_threads_sample_at_once():
+    now = [0.0]
+    inner = []
+
+    def pids():
+        # The other thread samples while this sample is starting (before it takes the lock).
+        if not inner:
+            inner.append(True)
+            now[0] = 1.0
+            mon.sample_now()
+        return []
+
+    mon = ResourceMonitor(pids=pids, origin=0.0, clock=lambda: now[0])
+    mon.sample_now()
+    times = [s["t"] for s in mon.samples]
+    assert times == sorted(times)
