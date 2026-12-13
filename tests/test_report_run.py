@@ -1,0 +1,286 @@
+# PANDORICA — analytical tools for electron microscopy
+# Copyright (c) 2026 Robert Kiewisz
+#
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# See LICENSE for details.
+
+"""``run_stitch`` with its report: the log written as it goes, the page, failures, the CLI."""
+
+import inspect
+import re
+from pathlib import Path
+
+import numpy as np
+import pytest
+from click.testing import CliRunner
+
+from pandorica import cli
+from pandorica.stitch import cli as stitch_cli
+from pandorica.stitch.cli import run_stitch
+from pandorica.stitch.dataset import Dataset, Section
+from pandorica.stitch.report import view
+from pandorica.stitch.report.journal import RunTerminated, strip_time
+from tests.test_cli_refine import _graph_stack, _line, _memory_stack
+
+_TIMED = re.compile(r"^\[\d+:\d\d:\d\d\.\d\] ")
+
+
+class _Stop(Exception):
+    pass
+
+
+def _run(tmp_path, **kw):
+    folder = tmp_path / "graphs"
+    if not folder.exists():
+        _graph_stack(folder)
+    lines: list[str] = []
+    written = run_stitch(
+        str(folder), str(tmp_path / "out"), workers=1, use_gpu=False, log=lines.append, **kw
+    )
+    return written, lines
+
+
+def _log(tmp_path) -> list[str]:
+    return (tmp_path / "out" / "stitch_log.txt").read_text(encoding="utf-8").splitlines()
+
+
+def test_a_run_writes_the_page_and_the_log(tmp_path):
+    written, _ = _run(tmp_path)
+    page = Path(written["page"])
+    assert page == tmp_path / "out" / "stitch_report.html"
+    html = page.read_text(encoding="utf-8")
+    assert "All 2 cuts joined." in html and "Microtubules per section" in html
+    log = _log(tmp_path)
+    assert log[0].startswith("#")
+    timed = [line for line in log if line and not line.startswith("#")]
+    assert timed and all(_TIMED.match(line) for line in timed)
+    text = [strip_time(line) for line in log]
+    assert "--- Writing the volume and the graph ---" in text
+    assert any(line.startswith("  merged graph:") for line in text)
+    assert "--- Resources ---" in text
+    assert "merged graph:" in written["report"]
+    assert written["log"] == str(tmp_path / "out" / "stitch_log.txt")
+
+
+def test_the_settings_list_every_run_stitch_argument(tmp_path):
+    _run(tmp_path)
+    text = [strip_time(line) for line in _log(tmp_path)]
+    head = text.index("--- Settings (every value, for reproducing the run) ---")
+    block = text[head + 1 : text.index("", head)]
+    names = [line.split(":")[0].strip() for line in block]
+    expected = [p for p in inspect.signature(run_stitch).parameters if p != "log"]
+    assert names == expected
+
+
+def test_the_log_names_pairs_per_cut_and_the_worker_processes(tmp_path):
+    _run(tmp_path)
+    text = "\n".join(strip_time(line) for line in _log(tmp_path))
+    assert re.search(r"sec01 → sec02: \d+ pairs joined by the decision", text)
+    assert "worker processes: none, the cuts run in this process" in text
+    assert "--- Environment ---" in text and "psutil" in text
+
+
+def test_the_default_terminal_view_gets_no_new_lines(tmp_path):
+    _, lines = _run(tmp_path)
+    assert not any(line.startswith("[") for line in lines)  # no times on the terminal
+    for hidden in ("--- Resources ---", "--- Environment ---", "pairs joined by the decision"):
+        assert not any(hidden in line for line in lines), hidden
+    assert any(line.startswith("  refine end:") for line in lines)
+
+
+def test_a_failing_step_leaves_a_log_and_a_page_and_raises(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(stitch_cli, "stitch_sections", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        _run(tmp_path)
+    text = [strip_time(line) for line in _log(tmp_path)]
+    i = text.index("--- Stopped ---")
+    assert text[i + 1] == "  failed, during: Microtubule warp"
+    assert text[i + 2] == "  RuntimeError: boom"
+    html = (tmp_path / "out" / "stitch_report.html").read_text(encoding="utf-8")
+    assert "Did not finish: stopped during microtubule warp." in html
+
+
+def test_ctrl_c_is_written_down_and_raised(tmp_path, monkeypatch):
+    def interrupt(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(stitch_cli, "stitch_sections", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        _run(tmp_path)
+    html = (tmp_path / "out" / "stitch_report.html").read_text(encoding="utf-8")
+    assert "Stopped with Ctrl-C" in html
+
+
+def test_a_failed_rerun_keeps_the_earlier_run_s_log_as_previous(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "stitch_log.txt").write_text("the earlier run")
+
+    def bad(*a, **k):
+        raise ValueError("no sections here")
+
+    monkeypatch.setattr(stitch_cli, "load_dataset", bad)
+    with pytest.raises(ValueError):
+        run_stitch(str(tmp_path), str(out), workers=1, use_gpu=False, log=lambda line: None)
+    assert (out / "stitch_log.previous.txt").read_text() == "the earlier run"
+    text = [strip_time(line) for line in _log(tmp_path)]
+    assert "--- Stopped ---" in text and "  ValueError: no sections here" in text
+
+
+def test_a_run_into_a_new_folder_that_fails_while_loading_leaves_no_folder(tmp_path, monkeypatch):
+    def bad(*a, **k):
+        raise ValueError("no sections here")
+
+    monkeypatch.setattr(stitch_cli, "load_dataset", bad)
+    with pytest.raises(ValueError):
+        run_stitch(str(tmp_path), str(tmp_path / "new"), workers=1, log=lambda line: None)
+    assert not (tmp_path / "new").exists()
+
+
+def test_load_errors_become_warnings_and_items_to_check(tmp_path, monkeypatch):
+    _memory_stack(tmp_path, monkeypatch, [_line(0, 300.0), _line(1, 300.0)])
+    ds = stitch_cli.load_dataset()
+    ds.load_errors.append("sec02_spatialGraph.am: not a graph")
+    monkeypatch.setattr(stitch_cli, "load_dataset", lambda *a, **k: ds)
+
+    def stop(*a, **k):
+        raise _Stop
+
+    monkeypatch.setattr(stitch_cli, "stitch_sections", stop)
+    lines: list[str] = []
+    with pytest.raises(_Stop):
+        run_stitch(str(tmp_path), str(tmp_path / "out"), workers=1, log=lines.append)
+    assert "! sec02_spatialGraph.am could not be read: not a graph" in lines
+    html = (tmp_path / "out" / "stitch_report.html").read_text(encoding="utf-8")
+    assert "sec02_spatialGraph.am could not be read: not a graph" in html
+
+
+def test_method_mi_says_the_rotation_step_uses_ncc(tmp_path):
+    _run(tmp_path, method="mi")
+    text = "\n".join(_log(tmp_path))
+    assert "the rotation and shift step uses ncc; mi is used by the image fill" in text
+
+
+def test_some_sections_without_a_volume_are_named(tmp_path, monkeypatch):
+    sections = [
+        Section(
+            name=f"sec0{i}",
+            index=i,
+            image_path=None if i == 1 else str(tmp_path / f"sec0{i}.am"),
+            coord_path=f"sec0{i}.am",
+            coords=_line(i, 300.0),
+            pixel_size_full=23.2,
+        )
+        for i in range(3)
+    ]
+    monkeypatch.setattr(
+        stitch_cli, "load_dataset", lambda *a, **k: Dataset(str(tmp_path), sections)
+    )
+    monkeypatch.setattr(stitch_cli, "stack_formats_line", lambda ds: "amira")
+
+    def stop(*a, **k):
+        raise _Stop
+
+    monkeypatch.setattr(stitch_cli, "stitch_sections", stop)
+    lines: list[str] = []
+    with pytest.raises(_Stop):
+        run_stitch(str(tmp_path), str(tmp_path / "out"), workers=1, log=lines.append)
+    assert "! no volume is written and the image fill is skipped: sec01 has no volume" in lines
+
+
+def test_a_page_that_cannot_be_built_does_not_stop_the_run(tmp_path, monkeypatch):
+    def broken(*a, **k):
+        raise KeyError("no page today")
+
+    monkeypatch.setattr(view, "build_view", broken)
+    written, lines = _run(tmp_path)
+    assert "graph" in written
+    assert any("the report page could not be updated" in line for line in lines)
+
+
+def test_the_command_exits_143_when_terminated(monkeypatch, tmp_path):
+    def terminated(**kwargs):
+        raise RunTerminated("the system asked the run to end (SIGTERM)")
+
+    monkeypatch.setattr("pandorica.stitch.cli.run_stitch", terminated)
+    res = CliRunner().invoke(cli.main, ["stitch", "--input-dir", str(tmp_path)])
+    assert res.exit_code == 143
+    assert "stopped by the system" in res.output
+
+
+def test_the_done_panel_names_the_page():
+    from rich.console import Console
+
+    console = Console(record=True, width=200)
+    cli._summary_panel(console, {"graph": "out/g.am", "page": "out/stitch_report.html", "log": "l"})
+    rows = [line.strip("│ ") for line in console.export_text().splitlines()]
+    assert "report  out/stitch_report.html" in rows
+
+
+def test_a_graph_that_cannot_be_read_is_kept_as_a_load_error(tmp_path):
+    from pandorica.io.amira import write_spatial_graph
+    from pandorica.stitch.dataset import load_dataset
+
+    write_spatial_graph(str(tmp_path / "sec01_spatialGraph.am"), _line(0, 300.0))
+    (tmp_path / "sec02_spatialGraph.am").write_text("# AmiraMesh 3D ASCII 2.0\nnot a graph\n")
+    ds = load_dataset(str(tmp_path))
+    assert len(ds.load_errors) == 1
+    assert ds.load_errors[0].startswith("sec02_spatialGraph.am: ")
+
+
+def test_the_run_returns_its_numbers_once(tmp_path):
+    written, _ = _run(tmp_path)
+    assert written["seconds"] > 0
+    assert np.isfinite(written["seconds"])
+
+
+def test_the_report_s_own_cost_counts_the_page_builds(tmp_path):
+    _run(tmp_path)
+    text = [strip_time(line) for line in _log(tmp_path)]
+    (line,) = [x for x in text if x.startswith("  the report's own cost")]
+    assert re.search(
+        r": seam pictures [\d.]+ s, page [\d.]+ s \(\d+ builds\), "
+        r"resource sampling [\d.]+ s of processor time$",
+        line,
+    ), line
+
+
+# ------------------------------------------------------------------ final review fixes
+def test_the_failure_is_written_with_sigterm_ignored(tmp_path, monkeypatch):
+    import signal
+
+    from pandorica.stitch.report import journal as jn
+
+    seen = {}
+    real = jn.RunJournal.fail
+
+    def fail(self, exc):
+        seen["handler"] = signal.getsignal(signal.SIGTERM)
+        seen["quiet"] = jn._term.quiet
+        real(self, exc)
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(jn.RunJournal, "fail", fail)
+    monkeypatch.setattr(stitch_cli, "stitch_sections", boom)
+    with pytest.raises(RuntimeError, match="boom"):
+        _run(tmp_path)
+    assert seen["handler"] is jn._on_sigterm
+    assert seen["quiet"] is True
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+
+
+def test_report_code_that_fails_on_a_finished_run_is_only_a_warning(tmp_path, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("no metadata today")
+
+    monkeypatch.setattr(stitch_cli, "_environment", broken)
+    monkeypatch.setattr(stitch_cli, "_resource_lines", broken)
+    written, lines = _run(tmp_path)
+    assert "graph" in written
+    assert any("the environment could not be listed" in line for line in lines)
+    assert any("the resources could not be listed" in line for line in lines)

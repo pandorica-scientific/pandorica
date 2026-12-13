@@ -144,3 +144,26 @@ def test_the_copying_writer_writes_the_same_file(tmp_path):
             w.write(np.ascontiguousarray(vol[z].astype("<i2")))
         w.end_slab()
     assert (tmp_path / "a.mrc").read_bytes() == (tmp_path / "b.mrc").read_bytes()
+
+
+def test_copying_writer_feeds_every_tap_a_read_only_view():
+    seen, written = [], []
+
+    class Tap:
+        def write(self, buf):
+            seen.append(buf.flags.writeable)
+            with pytest.raises(ValueError):
+                buf[0, 0, 0] = 1
+
+    class Sink:
+        def write(self, buf):
+            written.append(buf)
+
+        def end_slab(self):
+            pass
+
+    block = np.zeros((2, 3, 4), np.uint8)
+    out = CopyingWriter(Sink(), Tap(), Tap())
+    out.write(block)
+    assert seen == [False, False]
+    assert written == [block] and block.flags.writeable

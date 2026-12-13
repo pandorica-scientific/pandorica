@@ -248,6 +248,8 @@ class Dataset:
     # The loading options (load_dataset's pixel_size, force_pixel_size, imod_objects), kept in
     # stitch_record.json so `pandorica score` reloads the stack the same way.
     load_options: dict[str, Any] = field(default_factory=lambda: dict(_NO_LOAD_OPTIONS))
+    # Graph files that could not be read, as "<file>: <error>"; their sections have no graph.
+    load_errors: list[str] = field(default_factory=list)
 
     def __len__(self) -> int:
         return len(self.sections)
@@ -568,7 +570,13 @@ def load_dataset(
         "force_pixel_size": force_pixel_size,
         "imod_objects": None if imod_objects is None else [int(o) for o in imod_objects],
     }
-    return Dataset(folder=folder, sections=sections, notes=notes, load_options=load_options)
+    return Dataset(
+        folder=folder,
+        sections=sections,
+        notes=notes,
+        load_options=load_options,
+        load_errors=load_errors,
+    )
 
 
 def stack_volume_type(dataset: Dataset) -> tuple[str | None, np.dtype | None]:

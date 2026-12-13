@@ -119,6 +119,14 @@ class CutPool:
         self._executor = executor
         self.workers = workers if executor is not None else 1
 
+    def worker_pids(self) -> list[int]:
+        """The process ids of the pool's live workers: none for the serial pool, before the first
+        parallel map starts them and after the pool is shut down."""
+        # The executor's own process table (None once it is shut down): no search through the
+        # system's processes, which takes milliseconds on macOS.
+        table = getattr(self._executor, "_processes", None) or {}
+        return [p.pid for p in list(table.values()) if p.is_alive()]
+
     def map(
         self,
         fn: Callable[..., Any],

@@ -341,15 +341,19 @@ class KeptCrops:
 
 
 class CopyingWriter:
-    """Hand each buffer to a :class:`KeptCrops`, then to ``writer`` (``write`` and
-    ``end_slab``, as :class:`BackgroundWriter` takes them)."""
+    """Hand each buffer to every tap (a :class:`KeptCrops`, the run report's seam keeper; each
+    has ``write(buf)``) as a read-only view, then to ``writer`` (``write`` and ``end_slab``, as
+    :class:`BackgroundWriter` takes them)."""
 
-    def __init__(self, writer, kept: KeptCrops):
+    def __init__(self, writer, *taps):
         self._writer = writer
-        self._kept = kept
+        self._taps = taps
 
     def write(self, buf) -> None:
-        self._kept.write(buf)
+        view = np.asarray(buf).view()
+        view.flags.writeable = False
+        for tap in self._taps:
+            tap.write(view)
         self._writer.write(buf)
 
     def end_slab(self) -> None:

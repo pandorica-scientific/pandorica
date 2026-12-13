@@ -57,14 +57,14 @@ class _PrettyLog:
     ``log`` callable. We classify each line on the fly:
 
     * ``--- foo ---`` headers become :class:`rich.rule.Rule` dividers.
-    * ``! ...`` lines (the image-only-mode warning block) collect into one
-      yellow warning panel.
+    * ``! ...`` lines (the run's warnings and the image-only warning block)
+      collect into one yellow warning panel.
     * ``ok`` / ``FAIL`` / ``accepted`` tokens get green / red highlighting.
     * Any line whose first non-space character is ``#`` is **dropped** from
       the terminal — that's the banner/citation block, which the CLI already
       replaced with its own rich panel. The plain-text version still lands
-      in ``stitch_log.txt`` because ``run_stitch`` writes the full report
-      list to disk regardless of what the log callback does.
+      in ``stitch_log.txt``, which ``run_stitch`` writes as the run goes,
+      whatever the log callback does.
     """
 
     def __init__(self, console: Console) -> None:
@@ -153,9 +153,15 @@ def _summary_panel(console: Console, written: dict) -> None:
     table = Table.grid(padding=(0, 2))
     table.add_column(style="bold")
     table.add_column()
-    for k in ("volume", "graph", "removed", "log"):
+    for k, label in (
+        ("volume", "volume"),
+        ("graph", "graph"),
+        ("removed", "removed"),
+        ("page", "report"),
+        ("log", "log"),
+    ):
         if k in written:
-            table.add_row(k, str(written[k]))
+            table.add_row(label, str(written[k]))
     if "seconds" in written:
         table.add_row("elapsed", f"{written['seconds']:.1f} s")
     console.print(Panel(table, title="done", border_style="green", expand=False))
@@ -249,6 +255,7 @@ def _stitch_short_help() -> str:
 
 def _stitch_callback(**kwargs) -> None:
     from pandorica.stitch.cli import run_stitch
+    from pandorica.stitch.report.journal import RunTerminated
 
     console = Console(stderr=False, highlight=False)
     _startup_panel(console, kwargs.get("input_dir", "?"), kwargs.get("output_dir"))
@@ -269,6 +276,11 @@ def _stitch_callback(**kwargs) -> None:
         pretty.close()
         _error_panel(console, "interrupted by user", title="aborted")
         raise SystemExit(130) from None
+    except RunTerminated:
+        # SIGTERM (a cluster's time limit, kill): the log and the page say where it stopped.
+        pretty.close()
+        _error_panel(console, "stopped by the system (SIGTERM)", title="aborted")
+        raise SystemExit(143) from None
     pretty.close()
     _summary_panel(console, written)
 

@@ -10,7 +10,15 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
-    <summary><b>Unreleased</b></summary>
+    <summary><b>1.14.1 (2026-12-13)</b></summary>
+
+1.14.0 was not released: its changes are part of 1.14.1.
+
+📊 Run report (EXP-020): on the four test stacks every output is the same, byte for byte, as without
+the report (volume, graph, removed graph; the record gains only `image_fill`). It costs 0.5–1.6 s
+a run (seam pictures and page builds) and 0.06–0.77 s of processor time on a thread of its own;
+run against run on the same drive it adds no measurable time (FemalePN 225.7 and 228.1 s
+without, 227.9 and 226.1 s with). A run stopped with SIGTERM ends within 2–9 s, exit 143.
 
 📊 Density in the clean-up (EXP-018): with a section hidden, a join lies a median 27 Å from the
 traced microtubule in place of 66 Å (3,091 microtubules, four stacks). Joins between sections and
@@ -20,7 +28,41 @@ them the one Robert judged wrong); short chains handled right 10 → 13 of 17. T
 volume back), so a run takes about as long as with 1.13.0: Monopoles 590 s (557 s before),
 FemalePN 214 s (212 s).
 
+* **⌨️ CLI:**
+  * *✨ New*: **a report page, `stitch_report.html`**, in the output folder, rebuilt as each step
+    starts and ends, so it can be opened while the run goes and names the step running. It opens
+    with what to check (cuts not joined, image rotations flagged for review, joins across a missing
+    section left straight, warnings) and what the run checked itself, beside a bar per section of
+    its microtubules: joined to a neighbouring section, joined across a skipped section, not joined,
+    removed by the clean-up. Then the cuts; the seams (the top of one section and the bottom of the
+    next, from the stitched volume, with the joined ends, free ends and the warp marked, and a
+    histogram of the distance between joined ends); the stitched graph and both clean-ups; the files
+    written; the time of each step; the resources used; and the settings, environment, poses and
+    full log. One file, no network, light and dark.
+  * *✨ New*: **the resources a run used**: memory at most (all pandorica processes together),
+    processor time and cores busy, graphics memory, bytes read and written, free space on the
+    output drive; a chart over the run and a table per step. The disk counts are the operating
+    system's own for the run's processes (`proc_pid_rusage` on macOS, psutil elsewhere), so they
+    need no administrator rights and include what the worker processes read.
+  * *🔧 Changed*: **`stitch_log.txt` is written as the run goes**, each line starting with the
+    time since the start (`[0:01:23.4]`). It lists every setting under its argument's full name
+    (the shortened names such as `warp_tan_weight` are gone), an `Environment` block (command,
+    versions, machine, device, thread settings), the pairs joined at each cut, the export's own
+    lines and a `Resources` block. Warnings start with `!` and also show in the terminal's yellow
+    panel and on the page. A rerun into the same folder keeps the earlier log and page as
+    `*.previous.*` until it finishes.
+  * *✨ New*: **a run that fails or is stopped still leaves its log and page**: an error, Ctrl-C
+    or SIGTERM (a cluster's time limit). The log ends with `--- Stopped ---`, the step, the error
+    and the traceback; the page says it did not finish. On SIGTERM the worker processes are
+    stopped too and the command exits with 143. The error is raised again, as before.
+  * *🔧 Changed*: the done panel names the report page. `run_stitch` returns it as `page`;
+    `written["report"]`, the log's text, now has the time at the start of each line
+    (`pandorica.stitch.report.journal.strip_time` removes it).
 * **🧵 Stitcher:**
+  * *🔧 Changed*: warnings that were only in the log now reach the terminal and the page: a warp
+    inverse that did not converge everywhere, a graph file that could not be read (kept in
+    `Dataset.load_errors`), and sections without a volume when others have one (no volume is
+    written then).
   * *✨ New*: **a join across one missing section is checked against the image** when the export
     writes the stitched volume at full resolution. The mean cross-section of the stack's traced
     microtubules (a ring about 250 Å across) is compared with the volume across the straight step,
@@ -42,6 +84,8 @@ FemalePN 214 s (212 s).
     to the wrong microtubule nearby can match well. Short junk pieces far from any track are now
     kept (4 of the 17 short pieces Robert judged).
 * **💾 Output:**
+  * *✨ New*: `stitch_record.json` gains, per interface, `image_fill`: what the image fill did at
+    that cut.
   * *✨ New*: graph fields `RefineJoin` 3 (the two points of a join across a missing section where
     no microtubule showed) and 4 (the points drawn through the missing section, with `PieceId`
     −1 and `SectionIdx` of that section), and per chain `WeakGapJoins`. A drawn join adds one to
@@ -56,6 +100,12 @@ FemalePN 214 s (212 s).
 * **💾 File formats:**
   * *✨ New*: cropped reads of an Amira or MRC volume (`RawVolume.crop`, memory-mapped), so a
     small block of a stitched volume of many gigabytes can be read.
+* **📦 General:**
+  * *✨ New*: dependencies psutil (≥ 6.0) and Jinja2 (≥ 3.1).
+  * *⚠️ Known issues*: memory is the memory footprint on macOS (as Activity Monitor shows it) and
+    the resident memory elsewhere, so the two do not compare one to one. The graphics memory on
+    CUDA is the peak of the whole process, so a second run in the same Python process reports
+    the first one's peak if it was higher.
 
 </details>
 

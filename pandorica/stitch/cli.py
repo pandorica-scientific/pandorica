@@ -10,19 +10,21 @@ Headless, production entry point for the serial-section stitcher.
 ``run_stitch`` drives the full validated pipeline end-to-end with auto defaults —
 load → coarse (CPD) + MT match + guarded TPS warp + global solve → optional
 image-fill of MT-free regions → GPU/CPU volume warp + microtubule merge — and
-writes a stitched ``.am`` volume, merged ``*_spatialGraph.am``, and a detailed log
-(settings used, per-interface transforms + QC, global poses, device, and a compute
-time breakdown). No GUI; safe to call from a terminal CLI or a cluster job.
+writes a stitched ``.am`` volume, merged ``*_spatialGraph.am``, a detailed log written
+as the run goes (settings used, per-interface transforms + QC, global poses, device,
+environment, a compute time breakdown and the resources used) and a report page,
+``stitch_report.html``. No GUI; safe to call from a terminal CLI or a cluster job.
 
 GPU is auto-selected (CUDA → MPS → CPU) and memory-bounded (slice-chunked warp,
 lazy volume loading), so the same call runs on a workstation, a Mac, or a CUDA box.
 """
 
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from dataclasses import fields
 from datetime import datetime
-from os import makedirs
-from os.path import join
+from os import makedirs, sep
+from os.path import abspath, basename, join
 
 from pandorica._version import version as _VERSION
 from pandorica.stitch.dataset import load_dataset, stack_formats_line
@@ -33,6 +35,16 @@ from pandorica.stitch.pipeline.parallel import check_not_starting_worker, cut_po
 from pandorica.stitch.pipeline.stitcher import stitch_sections
 from pandorica.stitch.refine import settings as refine_settings
 from pandorica.stitch.refine.start import StartReport, refine_sections
+from pandorica.stitch.report import view
+from pandorica.stitch.report.journal import (
+    PAGE_NAME,
+    RunJournal,
+    quiet_sigterm,
+    terminate_raises,
+)
+from pandorica.stitch.report.render import write_page
+from pandorica.stitch.report.resources import ResourceMonitor
+from pandorica.stitch.report.seams import SeamKeeper
 
 _BANNER_WIDTH = 75  # total chars per header line (sized for the BibTeX block)
 _BANNER_BORDER = "#" * _BANNER_WIDTH
@@ -177,23 +189,111 @@ def _guard_lines(guard: list[dict | None], labels: list[str]) -> list[str]:
     return lines
 
 
-def _end_lines(export_log: str) -> list[str]:
-    """
-    The track clean-up lines of the export's own ``stitch_log.txt``, from its first
-    ``refine end:`` line on (the export writes them last), indented for the run's log.
+# The export's progress messages (by their start) and the part of the export each begins,
+# for the Time and Resources tables; ``None`` ends the last part.
+_EXPORT_PARTS = (
+    ("merging", "merge", "Merging the microtubules"),
+    ("warping", "warp-volume", "Warping the sections and writing the volume"),
+    ("writing volume", "finish-volume", "Finishing the volume"),
+    ("writing the graph", "graph", "Writing the graph and the clean-up after the joins"),
+    ("done", None, None),
+)
+_THREAD_VARIABLES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
 
-    ``run_stitch`` rewrites ``stitch_log.txt`` with its own report, so these lines are
-    carried over before that.
-    """
-    try:
-        with open(export_log) as f:
-            text = f.read().splitlines()
-    except OSError:
-        return []
-    start = next((i for i, line in enumerate(text) if line.startswith("refine end:")), None)
-    if start is None:
-        return []
-    return [f"  {line}" for line in text[start:] if line.strip()]
+
+def _stack_name(input_dir: str) -> str:
+    """The input folder's name (the stack's name on the report page)."""
+    return basename(abspath(input_dir).rstrip(sep)) or str(input_dir)
+
+
+def _settings_items(settings) -> list[tuple[str, object]]:
+    """The fields of a settings dataclass, in order."""
+    return [(f.name, getattr(settings, f.name)) for f in fields(settings)]
+
+
+def _settings_text(settings) -> str:
+    return ", ".join(f"{k}={v}" for k, v in _settings_items(settings))
+
+
+def _environment(device: str) -> list[tuple[str, str]]:
+    """What the run ran on: the command, versions, the machine, the device, thread settings.
+    Package versions come from their metadata, so nothing is imported for this."""
+    import os
+    import platform
+    import shlex
+    import sys
+    from importlib import metadata
+
+    import psutil
+
+    def ver(*names: str) -> str:
+        for name in names:
+            with suppress(metadata.PackageNotFoundError):
+                return metadata.version(name)
+        return "not installed"
+
+    gpu = device
+    if device == "cuda":
+        with suppress(Exception):
+            gpu = f"cuda, {sys.modules['torch'].cuda.get_device_name()}"
+    elif device == "mps":
+        gpu = f"mps, Apple graphics ({platform.machine()})"
+    env = [
+        ("command", shlex.join(sys.argv)),
+        ("pandorica", _VERSION),
+        ("Python", platform.python_version()),
+        ("numpy", ver("numpy")),
+        ("scipy", ver("scipy")),
+        ("torch", ver("torch")),
+        ("OpenCV", ver("opencv-python-headless", "opencv-python")),
+        ("psutil", ver("psutil")),
+        ("Jinja2", ver("jinja2")),
+        ("platform", platform.platform()),
+        ("processor cores", str(os.cpu_count())),
+        ("memory", f"{psutil.virtual_memory().total / 2**30:.0f} GB"),
+        ("device", gpu),
+    ]
+    env += [(v, os.environ[v]) for v in _THREAD_VARIABLES if os.environ.get(v)]
+    return env
+
+
+def _resource_lines(journal, monitor, rep: dict) -> list[str]:
+    """The log's ``--- Resources ---`` block, from the stopped resource monitor; ``rep`` holds
+    the seam keeper and the time spent on the page."""
+    s = monitor.summary()
+    gb = float(1 << 30)
+    peak = next(
+        (
+            st.title
+            for st in journal.steps
+            if not st.sub and st.end is not None and st.start <= s["peak_t"] <= st.end
+        ),
+        None,
+    )
+    gpu = "not used" if s["gpu_peak"] is None else f"{s['gpu_peak'] / gb:.2f} GB at most"
+    lines = [
+        "",
+        "--- Resources ---",
+        f"  memory at most        : {s['peak_mem'] / gb:.2f} GB, all pandorica processes "
+        "together" + (f", during: {peak}" if peak else ""),
+        f"  processor             : {s['cpu_s']:.1f} s of processor time in {s['wall_s']:.1f} s"
+        f", {s['cores']:.1f} cores busy on average, of {s['cpu_count']}",
+        f"  graphics memory       : {gpu}",
+        f"  disk                  : read {s['read'] / gb:.2f} GB, wrote {s['written'] / gb:.2f} GB",
+    ]
+    if s["drive_free"] is not None:
+        lines.append(f"  free on output drive  : {s['drive_free'] / gb:.0f} GB")
+    keeper = 0.0 if rep["seams"] is None else rep["seams"].seconds
+    lines.append(
+        f"  the report's own cost : seam pictures {keeper:.1f} s, page {rep['page_s']:.1f} s "
+        f"({rep['pages']} builds), resource sampling {s['own_cpu_s']:.2f} s of processor time"
+    )
+    return lines
 
 
 def run_stitch(
@@ -288,62 +388,148 @@ def run_stitch(
         per-section pose matrices, and the per-stage timing to the terminal (for
         debugging). Default ``False`` prints a clean, legible summary instead; the
         full detail is **always** written to ``stitch_log.txt`` either way.
-    :param log: line logger (default ``print``); receives each report line.
-    :return: dict with output paths and a timing/settings report.
+    :param log: line logger (default ``print``); receives each terminal line.
+    :return: dict with output paths (``page`` is the report page, ``stitch_report.html``;
+        ``log`` is ``stitch_log.txt``), the log's text (``report``) and the run's seconds.
+
+    The output folder gets ``stitch_log.txt``, written line by line as the run goes (each
+    line starts with the time since the start), and ``stitch_report.html``, a page rebuilt
+    after each step: what to check, the cuts, the microtubules per section, the seams, the
+    time and the resources used. A run that fails or is stopped (Ctrl-C, SIGTERM) still
+    leaves both, saying where it stopped, and the error is raised again.
     """
+    args = {k: v for k, v in locals().items() if k != "log"}  # as called, for the settings
     import os as _os
 
     check_not_starting_worker()
-    t0 = time.perf_counter()
     out = output_dir or join(input_dir, "stitched_output")
     if workers is None:
         workers = max(1, (_os.cpu_count() or 4) - 2)
     device = "cpu" if use_gpu is False else accel.pick_device(True)
     gpu_on = device != "cpu"
 
-    report = [
-        *_report_header(_VERSION),
-        "--- Settings (full kwargs for reproduction) ---",
-        f"input_dir      : {input_dir}",
-        f"output_dir     : {out}",
-        f"downscale      : {downscale}",
-        f"image_fill     : {image_fill}",
-        f"method         : {method}",
-        f"warp_omega     : {warp_omega}",
-        f"warp_tan_weight: {warp_tangent_weight}",
-        f"cut_vert_jog_ρ : {cut_vertical_jog_rho}",
-        f"cpd_coarse     : {cpd_coarse}",
-        f"refine_tracks  : {refine_tracks}",
-        f"use_gpu        : {use_gpu}   (resolved device: {device})",
-        f"gpu_chunk      : {gpu_chunk}   "
-        f"({'auto (sized from free VRAM)' if gpu_chunk is None else 'manual'})",
-        f"warp_coarse_px : {warp_coarse_px}",
-        f"workers        : {workers}",
-        f"pixel_size     : {pixel_size}",
-        f"force_pixel_sz : {force_pixel_size}",
-        f"imod_objects   : {imod_objects}",
-        f"dev            : {dev}",
-        "",
-    ]
-    for line in report:
-        log(line)
+    # The run's own log, written line by line into the output folder (opened at once when the
+    # folder exists, else once the sections are loaded and the folder is made), the resource
+    # monitor, the seam keeper, and the page, rebuilt after each step.
+    journal = RunJournal(terminal=log, dev=dev)
+    if _os.path.isdir(out):
+        journal.open(out)
+    monitor = ResourceMonitor(
+        device=device, output_dir=out, origin=journal.origin, clock=journal.clock
+    )
+    journal.monitor = monitor
+    rep: dict = {
+        "seams": None,
+        "record": None,
+        "written": None,
+        "pool": None,
+        "page_s": 0.0,  # time spent building the page, and how often
+        "pages": 0,
+    }
 
-    def _say(msg):
-        report.append(msg)
-        log(msg)
+    def _page() -> None:
+        if journal.folder is None:
+            return
+        t = time.perf_counter()
+        page = view.build_view(
+            journal,
+            monitor=monitor,
+            seams=rep["seams"],
+            record=rep["record"],
+            written=rep["written"],
+            folder=journal.folder,
+        )
+        write_page(join(journal.folder, PAGE_NAME), page)
+        rep["page_s"] += time.perf_counter() - t
+        rep["pages"] += 1
 
-    def _dev(msg):
-        # Full detail: always recorded to stitch_log.txt; echoed to the terminal only
-        # under --dev, so the default view stays clean.
-        report.append(msg)
-        if dev:
-            log(msg)
+    journal.on_change = _page
 
-    def _clean(msg):
-        # A legible terminal-only line for the default view (the file keeps the fuller
-        # _dev line instead). Suppressed under --dev, where the full line shows.
-        if not dev:
-            log(msg)
+    def _pool_pids() -> list[int]:
+        pool = rep["pool"]
+        return [] if pool is None else pool.worker_pids()
+
+    monitor.set_pids(_pool_pids)
+    monitor.start()
+    with terminate_raises(_pool_pids):
+        try:
+            written = _run_stitch(journal, monitor, rep, args, out, workers, device, gpu_on, _page)
+        except BaseException as exc:
+            # Written down while SIGTERM is still caught, and ignored: a second signal does
+            # not cut the record short.
+            with quiet_sigterm():
+                journal.fail(exc)
+                monitor.stop()
+                with suppress(Exception):  # the page never replaces the run's own error
+                    _page()
+                journal.close()
+            raise
+    return written
+
+
+def _run_stitch(journal, monitor, rep, args, out, workers, device, gpu_on, _page) -> dict:
+    """The body of :func:`run_stitch`, with its journal, monitor and report state."""
+    input_dir = args["input_dir"]
+    image_fill = args["image_fill"]
+    method = args["method"]
+    warp_omega = args["warp_omega"]
+    warp_tangent_weight = args["warp_tangent_weight"]
+    cut_vertical_jog_rho = args["cut_vertical_jog_rho"]
+    cpd_coarse = args["cpd_coarse"]
+    refine_tracks = args["refine_tracks"]
+    downscale = args["downscale"]
+    gpu_chunk = args["gpu_chunk"]
+    warp_coarse_px = args["warp_coarse_px"]
+    allow_scale = args["allow_scale"]
+    lambda_scale = args["lambda_scale"]
+    pixel_size = args["pixel_size"]
+    force_pixel_size = args["force_pixel_size"]
+    imod_objects = args["imod_objects"]
+    dev = args["dev"]
+    t0 = time.perf_counter()
+    _say, _dev, _clean = journal.say, journal.detail, journal.clean
+    facts = journal.facts
+    facts["stack"] = _stack_name(input_dir)
+    facts["device"] = device
+
+    for line in _report_header(_VERSION):
+        _say(line)
+    _say("--- Settings (every value, for reproducing the run) ---")
+    # What a default or an automatic choice came to, beside the value as called.
+    resolved = {
+        "output_dir": out if args["output_dir"] is None else "",
+        "use_gpu": f"device {device}",
+        "gpu_chunk": (
+            "sized from the free graphics memory" if gpu_on and args["gpu_chunk"] is None else ""
+        ),
+        "workers": f"{workers}" if args["workers"] is None else "",
+    }
+    width = max(len(k) for k in args)
+    settings = []
+    for k, v in args.items():
+        note = resolved.get(k, "")
+        text = f"{v}" + (f"   ({note})" if note else "")
+        _say(f"{k:<{width}} : {text}")
+        settings.append((k, text))
+    facts["settings"] = settings
+    _say("")
+    if method == "mi":
+        _dev("  the rotation and shift step uses ncc; mi is used by the image fill")
+    _dev(
+        f"  worker processes: {workers}"
+        if workers > 1
+        else "  worker processes: none, the cuts run in this process"
+    )
+    try:
+        facts["environment"] = _environment(device)
+    except Exception as e:  # noqa: BLE001 - the report never stops a run
+        facts["environment"] = []
+        journal.warn(f"the environment could not be listed: {type(e).__name__}: {e}")
+    if facts["environment"]:
+        _dev("--- Environment ---")
+        for k, v in facts["environment"]:
+            _dev(f"  {k:<22}: {v}")
+        _dev("")
 
     def _coarse_clean(info):
         # One readable line per interface in the default view; the full "[image-pose] …"
@@ -354,9 +540,18 @@ def run_stitch(
         if info.get("aniso_committed"):
             bits.append(f"stretch {info['sx']:.2f}×{info['sy']:.2f}")
         line = f"  {lbl}   {', '.join(bits)}   ({info['agree']:.0%} agree)"
-        if info.get("flagged") or not info.get("trans_ok", True):
+        flagged = bool(info.get("flagged") or not info.get("trans_ok", True))
+        if flagged:
             line += "   — REVIEW (verify visually)"
         _clean(line)
+        image_cuts[info["label"]] = {"rot": float(info["rot"]), "flagged": flagged}
+
+    def _image_log(line):
+        _dev(line)
+        if str(line).strip().startswith("[image-pose]"):
+            facts.setdefault("image_lines", []).append(str(line).strip())
+
+    image_cuts: dict[str, dict] = {}
 
     def _joint_status(row):
         # One readable status line per joint in the default view (replaces the dense
@@ -374,6 +569,7 @@ def run_stitch(
             _clean(f"  {lbl}   connected · {m} · warp applied")
 
     # --- load -------------------------------------------------------------- #
+    journal.begin("load", "Loading the sections", header=False)
     t = time.perf_counter()
     ds = load_dataset(
         input_dir,
@@ -384,6 +580,8 @@ def run_stitch(
     # Only now, once the input has sections: a mistyped path must not be created as
     # <input>/stitched_output and then reported as an empty folder.
     makedirs(out, exist_ok=True)
+    journal.open(out)
+    rep["seams"] = SeamKeeper(ds.names)
     has_vol = all(s.has_volume() for s in ds.sections)
     # Every section has a microtubule graph. Decided before the track clean-up, so a section
     # it empties does not switch the run to image-only.
@@ -393,8 +591,14 @@ def run_stitch(
     _say(f"--- Loaded {len(ds)} sections ({', '.join(ds.names)}) ---")
     for s in ds.sections:
         _say(f"  {s.name:>16}: {s.n_mts:5d} MTs   {s.describe()}")
+    facts["sections"] = [
+        {"name": s.name, "mts": int(s.n_mts), "describe": s.describe()} for s in ds.sections
+    ]
     for note in ds.notes:
         _say(f"  note: {note}")
+    for error in ds.load_errors:
+        name, _, why = error.partition(": ")
+        journal.warn(f"{name} could not be read: {why}" if why else error)
     # Fail before hours of matching: one volume format and one data type per stack.
     _say(f"  formats: {stack_formats_line(ds)}")
 
@@ -425,13 +629,21 @@ def run_stitch(
             ".tif: image-only stitching)."
         )
     mode = "MT-based" if use_mt else "image-only"
+    facts["mode"] = mode
     _say(f"  mode: {mode}\n")
+    no_volume = [s.name for s in ds.sections if not s.has_volume()]
+    if no_volume and len(no_volume) < len(ds):
+        journal.warn(
+            "no volume is written and the image fill is skipped: "
+            f"{', '.join(no_volume)} {'has' if len(no_volume) == 1 else 'have'} no volume"
+        )
 
     # --- track clean-up, start steps (on the section graphs, before the joins) --- #
     refine = None
     refine_start = None
     t_refine = None
     if refine_tracks and use_mt:
+        journal.begin("clean-start", "Clean-up before the joins", header=False)
         t = time.perf_counter()
         refine = refine_settings.RefineSettings()
         # Read at call time, so an experiment can switch where the smoothing runs.
@@ -440,6 +652,10 @@ def run_stitch(
         _say("--- Track clean-up before the joins (--refine-tracks) ---")
         for line in _start_lines(refine_start, ds.names):
             _say(line)
+        _dev(f"  settings: {_settings_text(refine)}")
+        facts["settings"] = settings + [
+            (f"clean-up: {k}", str(v)) for k, v in _settings_items(refine)
+        ]
         _say("")
     elif refine_tracks:
         _say("--- Track clean-up skipped: not every section has a microtubule graph ---\n")
@@ -448,6 +664,7 @@ def run_stitch(
     # One pool of worker processes for the interfaces, shared by the solve and the fill. Its
     # processes start when the first interfaces are mapped.
     with cut_pool(workers) as pool:
+        rep["pool"] = pool
         # --- poses: MT-based or image-only ------------------------------------- #
         t = time.perf_counter()
         t_solve = 0.0
@@ -473,6 +690,7 @@ def run_stitch(
                 # cannot hold). The MT pose solve is the no-volume path below.
                 from pandorica.stitch.image_pose import image_only_poses
 
+                journal.begin("image-poses", "Rotation and shift from the images", header=False)
                 _say(
                     "--- Coarse poses from image (rotation + shift + anisotropic scale; "
                     "applied to MTs) ---"
@@ -486,11 +704,12 @@ def run_stitch(
                     ds,
                     metric=method if method != "mi" else "ncc",
                     workers=workers,
-                    log=_dev,
+                    log=_image_log,
                     on_interface=_coarse_clean,
                 )
                 t_coarse = time.perf_counter() - _tc
                 _say("")
+                journal.begin("mt-warp", "Microtubule warp", header=False)
                 _say("--- MT fine residual warp (relative to the image coarse; live) ---")
                 _ts = time.perf_counter()
                 result = stitch_sections(
@@ -505,6 +724,7 @@ def run_stitch(
                 )
                 t_solve = time.perf_counter() - _ts
             else:
+                journal.begin("mt-warp", "Microtubule warp", header=False)
                 _say("--- No volumes: MT pose solve (coarse rotation -> register; live) ---")
                 _ts = time.perf_counter()
                 result = stitch_sections(
@@ -563,6 +783,23 @@ def run_stitch(
                     )
                 )
                 _joint_status(row)
+            for k, pairs in enumerate(chain_pairs):
+                label = ds.interface_label(k).replace("->", " → ")
+                _dev(f"  {label}: {len(pairs)} pairs joined by the decision")
+            facts["cuts"] = [
+                {
+                    "label": row["interface"].replace("->", " → ").strip(),
+                    "chained": bool(row["chained"]),
+                    "match": float(row["match_frac"]),
+                    "warp_ok": bool(row["warp_ok"]),
+                    "rotation_deg": float(row["coarse_deg"]),
+                    "image_flagged": bool(row["hybrid_flag"])
+                    or image_cuts.get(row["interface"].strip(), {}).get("flagged", False),
+                    "pairs": len(chain_pairs[k]),
+                    "reasons": row["reasons"],
+                }
+                for k, row in enumerate(rows)
+            ]
             for line in _guard_lines(
                 interface_guard, [ds.interface_label(k) for k in range(len(ds) - 1)]
             ):
@@ -602,6 +839,16 @@ def run_stitch(
                         f"(match {img_m * 100:.0f}%)  ->  MT {mt_a:+.1f}° "
                         f"(match {mt_m * 100:.0f}%){aniso_s}"
                     )
+            facts["rescues"] = [
+                {
+                    "label": ds.interface_label(k).replace("->", " → "),
+                    "image_deg": float(img_a),
+                    "image_match": float(img_m),
+                    "mt_deg": float(mt_a),
+                    "mt_match": float(mt_m),
+                }
+                for k, img_a, mt_a, img_m, mt_m, _ in result.rescues
+            ]
 
             if result.scale_gates:
                 _say("")
@@ -616,9 +863,19 @@ def run_stitch(
                         f"(match {m_full * 100:.0f}%)  ->  rotation-only "
                         f"(match {m_rot * 100:.0f}%)"
                     )
+            facts["scale_gates"] = [
+                {
+                    "label": ds.interface_label(k).replace("->", " → "),
+                    "det": float(det),
+                    "match_full": float(m_full),
+                    "match_rot": float(m_rot),
+                }
+                for k, det, m_full, m_rot in result.scale_gates
+            ]
         else:
             from pandorica.stitch.image_pose import image_only_poses
 
+            journal.begin("image-only", "Rotation and shift from the images", header=False)
             _say("!" * 71)
             _say("! WARNING: image-only stitching (no microtubule graphs).")
             _say("! The inter-section ROTATION is recovered from image content alone.")
@@ -632,7 +889,7 @@ def run_stitch(
                 ds,
                 metric=method if method != "mi" else "ncc",
                 workers=workers,
-                log=_dev,
+                log=_image_log,
                 on_interface=_coarse_clean,
             )
             t_solve = time.perf_counter() - _ts
@@ -641,19 +898,43 @@ def run_stitch(
             chain_accepted = None
             chain_fit = None
             interface_guard = None
+            facts["cuts"] = [
+                {
+                    "label": ds.interface_label(k).replace("->", " → "),
+                    "chained": None,
+                    "match": None,
+                    "warp_ok": None,
+                    "rotation_deg": image_cuts.get(ds.interface_label(k), {}).get("rot"),
+                    "image_flagged": image_cuts.get(ds.interface_label(k), {}).get(
+                        "flagged", False
+                    ),
+                    "pairs": None,
+                    "reasons": "",
+                }
+                for k in range(len(ds) - 1)
+            ]
         t_stitch = time.perf_counter() - t
         _dev("")
         _dev("--- Global per-section poses (section 0 = gauge) ---")
         for name, p in zip(ds.names, poses, strict=True):
             _dev(f"  {name:>16}: {_fmt_pose(p)}")
         _dev("")
+        facts["poses"] = [
+            {"name": name, "angle": p.angle, "tx": p.tx, "ty": p.ty, "scale": p.scale}
+            for name, p in zip(ds.names, poses, strict=True)
+        ]
 
         # --- image-fill (MT-free regions; also the fine warp for image-only) --- #
         image_warps = None
+        fill_outcomes = None
         t_fill = 0.0
+        if not image_fill:
+            facts["image_fill"] = {"reason": "off (--no-image-fill)"}
         if image_fill and not has_vol:
+            facts["image_fill"] = {"reason": "skipped, not every section has a volume"}
             _say("--- Image-fill skipped (no volumes) ---\n")
         if image_fill and has_vol:
+            journal.begin("image-fill", "Image fill", header=False)
             t = time.perf_counter()
             fill = imgwarp.image_residual_warps(
                 ds,
@@ -665,19 +946,41 @@ def run_stitch(
                 pool=pool,
             )
             image_warps = fill.warps
+            fill_outcomes = [str(o) for o in fill.outcomes]
+            facts["image_fill"] = {"outcomes": fill_outcomes}
             t_fill = time.perf_counter() - t
             _say(f"--- Image-fill: {fill.summary()} (metric={method}) ---")
             _say(f"  settings: {fill.settings.describe()}")
             for note in fill.notes():
                 _say(f"  note: {note}")
             _say("")
+        rep["pool"] = None
 
     # --- export ------------------------------------------------------------ #
+    journal.begin("export", "Writing the volume and the graph")
+    journal.begin("export-start", "Reading the volume headers", sub=True)
     t = time.perf_counter()
     # rich Progress bar with a single live-updating line. Falls back to plain prints
     # when stdout isn't a TTY (piped logs, CI capture) so log files don't fill with
     # ANSI noise.
     import sys as _sys
+
+    export_lines: list[str] = []
+
+    def _export_log(line: str) -> None:
+        export_lines.append(line)
+        journal.export_line(line)
+
+    def _mark(message: str) -> None:
+        # The export's progress messages mark its parts, for the Time and Resources tables.
+        for prefix, key, title in _EXPORT_PARTS:
+            if message.startswith(prefix):
+                current = journal.current_step()
+                if key is None:
+                    journal.end(sub=True)
+                elif current is None or current.key != key:
+                    journal.begin(key, title, sub=True)
+                return
 
     def _export(progress):
         return stitch.export_stitched(
@@ -698,43 +1001,73 @@ def run_stitch(
             refine_start=refine_start,
             interface_guard=interface_guard,
             progress=progress,
+            log=_export_log,
+            warn=journal.warn,
+            seams=rep["seams"],
+            interface_fill=fill_outcomes,
         )
 
-    if _sys.stdout.isatty():
-        from rich.progress import (
-            BarColumn,
-            Progress,
-            TaskProgressColumn,
-            TextColumn,
-            TimeElapsedColumn,
-            TimeRemainingColumn,
-        )
-
-        with Progress(
-            TextColumn("  export: [progress.description]{task.description}"),
-            BarColumn(),
-            TaskProgressColumn(),
-            TextColumn("•"),
-            TimeElapsedColumn(),
-            TextColumn("/"),
-            TimeRemainingColumn(),
-            transient=False,
-        ) as bar:
-            task = bar.add_task("starting…", total=1000)
-            written = _export(
-                lambda m, fr: bar.update(task, completed=int(fr * 1000), description=m)
+    tty = _sys.stdout.isatty()
+    with journal.hold_terminal() if tty else nullcontext():
+        if tty:
+            from rich.progress import (
+                BarColumn,
+                Progress,
+                TaskProgressColumn,
+                TextColumn,
+                TimeElapsedColumn,
+                TimeRemainingColumn,
             )
-    else:
-        written = _export(lambda m, fr: log(f"  export: {m} ({fr * 100:.0f}%)"))
+
+            with Progress(
+                TextColumn("  export: [progress.description]{task.description}"),
+                BarColumn(),
+                TaskProgressColumn(),
+                TextColumn("•"),
+                TimeElapsedColumn(),
+                TextColumn("/"),
+                TimeRemainingColumn(),
+                transient=False,
+            ) as bar:
+                task = bar.add_task("starting…", total=1000)
+
+                def _bar(m, fr):
+                    _mark(m)
+                    bar.update(task, completed=int(fr * 1000), description=m)
+
+                written = _export(_bar)
+        else:
+
+            def _plain(m, fr):
+                _mark(m)
+                journal.echo(f"  export: {m} ({fr * 100:.0f}%)")
+
+            written = _export(_plain)
     t_export = time.perf_counter() - t
+    rep["record"] = view.load_record(written.get("record"))
+    if "volume" in written:
+        with suppress(Exception):  # the page's description of the volume only
+            from pandorica.io.volume import open_volume_file
 
-    if refine is not None:
-        # The export logged the end steps in its own stitch_log.txt, which is rewritten below.
-        _say("")
-        _say("--- Track clean-up after the joins (--refine-tracks) ---")
-        for line in _end_lines(written["log"]):
-            _say(line)
+            v = open_volume_file(written["volume"])
+            facts["volume"] = {"shape": tuple(int(n) for n in v.shape), "px": v.pixel_size}
 
+    if not dev and refine is not None:
+        # The terminal gets the track clean-up's end lines (the file has them already, in the
+        # export's lines): from the export's first "refine end:" line on.
+        start = next(
+            (i for i, line in enumerate(export_lines) if line.startswith("refine end:")), None
+        )
+        journal.echo("")
+        journal.echo("--- Track clean-up after the joins (--refine-tracks) ---")
+        for line in export_lines[start:] if start is not None else []:
+            if line.strip():
+                journal.echo(f"  {line}")
+    journal.end()
+
+    written["log"] = journal.path
+    written["page"] = join(out, PAGE_NAME)
+    rep["written"] = written
     total = time.perf_counter() - t0
     _say("")
     _say("--- Outputs ---")
@@ -759,10 +1092,16 @@ def run_stitch(
     _dev(f"  TOTAL         : {total:7.1f} s")
     _clean(f"  total time: {int(total // 60)}m {int(total % 60):02d}s")
 
-    log_path = join(out, "stitch_log.txt")
-    with open(log_path, "w") as f:
-        f.write("\n".join(report) + "\n")
-    written["log"] = log_path
-    written["report"] = "\n".join(report)
+    monitor.stop()
+    try:
+        for line in _resource_lines(journal, monitor, rep):
+            _dev(line)
+    except Exception as e:  # noqa: BLE001 - the report never stops a run
+        journal.warn(f"the resources could not be listed: {type(e).__name__}: {e}")
+    journal.finish()
+    journal.refresh()  # the last page; an error in it is a warning, not a failed run
+    journal.close()
+    with open(journal.path, encoding="utf-8") as f:
+        written["report"] = f.read()
     written["seconds"] = total
     return written
