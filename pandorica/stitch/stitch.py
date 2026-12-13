@@ -446,13 +446,14 @@ def export_stitched(
         chained.
     :param refine: the track clean-up's settings (``--refine-tracks``), or ``None`` to export
         the graph as it is (the default; nothing below then changes). Given with a chained
-        graph, the end steps (:func:`~pandorica.stitch.refine.end.refine_merged`) run on the
-        merged chains: joins of tracing breaks inside a section (on the chain ends still
-        free), joins across one missing section, short chains removed, a chain lying on
-        another removed, seam smoothing. The graph gets the fields ``PieceId``,
-        ``Smoothed``, ``RefineJoin`` (per point) and ``BreakJoins``, ``GapJoins`` (per chain);
-        the removed tracks (the pieces removed at the start, placed like the kept rows of
-        their section, and the chains removed here) go to
+        graph, the end steps (:func:`~pandorica.stitch.refine.end.prepare_merged`, then
+        :meth:`~pandorica.stitch.refine.end.MergedRefine.finish`) run on the merged chains:
+        joins of tracing breaks inside a section (on the chain ends still free), joins across
+        one missing section, short chains removed, a chain lying on another removed, seam
+        smoothing, the image at the joins across a missing section. The graph gets the
+        fields ``PieceId``, ``Smoothed``, ``RefineJoin`` (per point) and ``BreakJoins``,
+        ``GapJoins`` (per chain); the removed tracks (the pieces removed at the start, placed
+        like the kept rows of their section, and the chains removed here) go to
         ``stitched_spatialGraph_removed.am`` (Amira output only) with ``RemovedReason`` per
         track and ``SectionIdx``, ``PieceId`` per point; the record gets ``"refine"`` (see
         :func:`write_stitch_record`). With a graph that is not chained only the record and
@@ -468,7 +469,7 @@ def export_stitched(
         :func:`write_stitch_record`). An Amira graph is written in binary (little-endian;
         float fields as 32-bit floats), as the Amira volume is.
     """
-    from pandorica.io._raw import BackgroundWriter
+    from pandorica.io._raw import BackgroundWriter, CopyingWriter
     from pandorica.io.amira import AmiraVolumeWriter, write_spatial_graph
     from pandorica.io.imod import write_imod_model
     from pandorica.io.mrc import MrcVolumeWriter
@@ -556,7 +557,8 @@ def export_stitched(
     # Z-origin (Å) of each exported section volume: the graph's Z is shifted by it so a
     # microtubule point lands on the slice that images it. 0 for sections without one.
     z_origin = [0.0] * n
-    on_slices = [False] * n  # section i's volume was written: the graph follows its slices
+    on_slices = [False] * n  # section i's volume is written: the graph follows its slices
+    vol_path = None  # the stitched volume's file, when one is written
     if write_volume and h is not None:
         hc, wc, offset = _corner_bbox(poses_px, h, w)
         log += [
@@ -570,12 +572,6 @@ def export_stitched(
             """Section j's absolute pixel pose, shifted by the canvas offset."""
             return poses_px[j].shifted(float(offset[0]), float(offset[1]))
 
-        # Every output pixel (x, y), used by both warp paths (CPU and GPU). float32:
-        # ~(Hc·Wc·8) bytes — the dominant non-volume buffer — and canvas pixel coords
-        # are exact in float32. The warp fields themselves live on the coarse node
-        # grid and are upsampled one slice at a time.
-        yy, xx = np.meshgrid(np.arange(hc), np.arange(wc), indexing="ij")
-        out_pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(np.float32)
         grid = _CanvasGrid((hc, wc), warp_coarse_px)
 
         gpu_device = None
@@ -602,20 +598,56 @@ def export_stitched(
                 log.append(f"GPU chunk    : {effective_chunk} slices  (manual)")
 
         full_z = sum(n_slices)
+        vol_path = join(
+            output_dir, "stitched_volume.mrc" if vol_fmt == "mrc" else "stitched_volume.am"
+        )
+        # The graph follows the slices of each section with a volume: their counts and Z
+        # origins are the headers' (every section with a volume was opened above).
+        for i, s in enumerate(dataset.sections):
+            if s.has_volume():
+                z_thickness[i] = n_slices[i]
+                z_origin[i] = float(s.origin[2])
+                on_slices[i] = True
+    else:
+        # No volume export: still need an XY offset/px for graph placement.
+        offset = np.zeros(2)
+        # Without volumes there are no slice counts to stack the graph in Z, so
+        # every section would land at Z-offset 0 and collapse onto one plane.
+        # Use each section's own microtubule Z-extent as its thickness. Coords
+        # are physical (Å); divide by px so it stays in the slice-equivalent
+        # units the `z_off_slices * px` stack below expects (px == 1.0 here when
+        # no section carries a volume, so this is exactly the Å span).
+        for i, s in enumerate(dataset.sections):
+            if len(s.coords):
+                zc = s.coords[:, 3]
+                z_thickness[i] = float(zc.max() - zc.min()) / px
+
+    def _write_volume(kept) -> None:
+        """
+        Warp every section into the stitched volume's file, handing each slice on its way to
+        ``kept`` (:class:`~pandorica.io._raw.KeptCrops`, the density step's boxes) when given.
+        The sink is made here, so an error before it leaves no partial file.
+        """
         # Every section is warped straight into the stitched volume's file, in Z order: the
         # writer streams the bytes to "<name>.partial" and gives the file its name only once
         # complete (an error removes it). It writes on a background thread, so the next
         # chunk is warped while the drive writes; it holds at most 512 MiB of warped slices
         # (or one chunk) not yet written.
         if vol_fmt == "mrc":
-            vol_path = join(output_dir, "stitched_volume.mrc")
             sink = MrcVolumeWriter(
                 vol_path, (full_z, hc, wc), px, dtype=out_dtype, label="stitched volume"
             )
         else:
-            vol_path = join(output_dir, "stitched_volume.am")
             sink = AmiraVolumeWriter(vol_path, (full_z, hc, wc), px, dtype=out_dtype)
         writer = BackgroundWriter(sink)
+        out = writer if kept is None else CopyingWriter(writer, kept)
+        # Every output pixel (x, y), row by row, used by both warp paths (CPU and GPU).
+        # float32: ~(Hc·Wc·8) bytes — the dominant non-volume buffer — and canvas pixel
+        # coords are exact in float32. The warp fields themselves live on the coarse node
+        # grid and are upsampled one slice at a time.
+        out_pts = np.empty((hc * wc, 2), dtype=np.float32)
+        out_pts[:, 0] = np.tile(np.arange(wc, dtype=np.float32), hc)
+        out_pts[:, 1] = np.repeat(np.arange(hc, dtype=np.float32), wc)
 
         # The warp field of interface k on the node grid, in section k's frame (canvas px).
         # It serves two faces, the top of section k and the bottom of section k+1, so it is
@@ -637,9 +669,6 @@ def export_stitched(
                 # Read slab by slab: the warp asks for one slice (CPU) or one chunk (GPU) at
                 # a time, so the whole input volume is never in memory.
                 vol = s.open_volume(downscale=downscale)
-                z_thickness[i] = vol.shape[0]
-                z_origin[i] = float(s.origin[2])
-                on_slices[i] = True
                 wb, wt = _section_warp(i), _upper_warp(i)
                 # The warp fields of this section: the low-Z face carries +½·W[i-1] (its own
                 # interface), the high-Z face -½·W[i] (the next interface), blended linearly
@@ -666,13 +695,13 @@ def export_stitched(
                         device=gpu_device,
                         chunk=effective_chunk,
                         dtype=out_dtype,
-                        out=writer,
+                        out=out,
                     )
                 else:
                     _warp_volume_zblend(
-                        vol, inv_i, out_pts, grid, inverse, dtype=out_dtype, out=writer
+                        vol, inv_i, out_pts, grid, inverse, dtype=out_dtype, out=out
                     )
-                writer.end_slab()
+                out.end_slab()
                 if not inverse.converged:
                     log.append(
                         f"  [{i}] {s.name}: WARNING the warp inverse did not converge "
@@ -691,19 +720,6 @@ def export_stitched(
             _tick("writing volume", 0.9)
         written["volume"] = vol_path
         log.append(f"\nstitched volume: {(full_z, hc, wc)} -> {vol_path}")
-    else:
-        # No volume export: still need an XY offset/px for graph placement.
-        offset = np.zeros(2)
-        # Without volumes there are no slice counts to stack the graph in Z, so
-        # every section would land at Z-offset 0 and collapse onto one plane.
-        # Use each section's own microtubule Z-extent as its thickness. Coords
-        # are physical (Å); divide by px so it stays in the slice-equivalent
-        # units the `z_off_slices * px` stack below expects (px == 1.0 here when
-        # no section carries a volume, so this is exactly the Å span).
-        for i, s in enumerate(dataset.sections):
-            if len(s.coords):
-                zc = s.coords[:, 3]
-                z_thickness[i] = float(zc.max() - zc.min()) / px
 
     # --------------------------- microtubules ---------------------------------
     # When per-interface id_pairs + accept flags are supplied, build a global
@@ -713,7 +729,7 @@ def export_stitched(
     # whose QC did not accept — losing connectivity is the correct response to
     # an untrustworthy joint. Without those inputs (image-only stitching) each
     # section's MTs keep their own ids, offset so they stay independent.
-    _tick("merging microtubules", 0.95)
+    _tick("merging microtubules", 0.0)
     use_chain = interface_id_pairs is not None and interface_accepted is not None
     id_map = None
     n_filaments = None
@@ -804,6 +820,9 @@ def export_stitched(
     # Removed tracks: (points [n, 3] stitched, section [n], original piece [n], reason).
     removed_tracks: list[tuple[np.ndarray, np.ndarray, np.ndarray, int]] = []
     end_report = None  # the end steps' EndReport, once they ran
+    # The end steps after steps 1–5 (with refining), and the boxes of the volume their density
+    # step keeps as the volume is written (None when it does not run).
+    end_run = kept = None
     end_removed: list = []  # the chains they removed: (points, RowInfo, reason)
 
     merged = []
@@ -876,10 +895,10 @@ def export_stitched(
                 )
                 # orient_chain_blocks turns whole rows, so an index column beside the rows
                 # shows where each row went; the row facts follow it.
-                probe = np.column_stack(
+                tagged = np.column_stack(
                     [merged_arr[:, :4].astype(float), np.arange(len(merged_arr))]
                 )
-                turned = orient_chain_blocks(probe, sec_arr)[:, -1].astype(np.int64)
+                turned = orient_chain_blocks(tagged, sec_arr)[:, -1].astype(np.int64)
                 merged_arr = merged_arr[turned]
                 facts = facts.take(turned)
                 sec_arr = facts.section
@@ -899,10 +918,10 @@ def export_stitched(
             merged_arr = merged_arr[_keep_mask]
             sec_arr = sec_arr[_keep_mask]
             if refining:
-                from pandorica.stitch.refine.end import refine_merged
+                from pandorica.stitch.refine.end import prepare_merged
 
                 start_threshold = None if refine_start is None else refine_start.threshold_A
-                merged_arr, facts, end_report, end_removed = refine_merged(
+                end_run = prepare_merged(
                     merged_arr[:, :4],
                     facts.take(_keep_mask),
                     faces,
@@ -912,8 +931,23 @@ def export_stitched(
                     smooth_all=start_threshold is None,
                     name_end=_end_namer(dataset),
                 )
-                sec_arr = facts.section
-                removed_tracks += [(p, r.section, r.piece, why) for p, r, why in end_removed]
+                # The boxes the density step will read are kept while the volume is written
+                # below, so it reads none back from the file.
+                kept = end_run.watch_volume(
+                    vol_path, (full_z, hc, wc), vol_dtype, px, downscale, on_slices
+                )
+
+    if vol_path is not None:
+        _write_volume(kept)
+
+    _tick("writing the graph", 0.95)
+    if end_run is not None:  # end step 6 and the end steps' output
+        merged_arr, facts, end_report, end_removed = end_run.finish()
+        end_run = kept = None
+        sec_arr = facts.section
+        removed_tracks += [(p, r.section, r.piece, why) for p, r, why in end_removed]
+    if merged:
+        if use_chain:
             n_filaments = int(np.unique(merged_arr[:, 0]).size)
 
             # Diagnostic labels — let the user colour chains by their score
@@ -975,7 +1009,7 @@ def export_stitched(
                 [k, *j] for k, pairs in gone for j in _record_joins(dataset, k, pairs)
             ]
         refine_record = _refine_record(refine, refine_start, end_report)
-        log += _refine_log(refine_start, end_report) + refine_log
+        log += _refine_log(refine_start, end_report, refine) + refine_log
         if removed_tracks:
             n_end = len(end_removed)
             counts = f"{len(removed_tracks)} (start {len(removed_tracks) - n_end}, end {n_end})"
@@ -1120,6 +1154,9 @@ def _split_removed_joins(dataset: Dataset, pairs, accepted, removed) -> tuple[li
     """
     if pairs is None or not removed:
         return pairs, []
+    # Removed chains hold traced rows only: the rows the density step adds (row -1) come after
+    # every removal.
+    assert all(np.all(rows.row >= 0) for _, rows, _ in removed)
     gone_pieces = {
         (sec, int(dataset.sections[sec].coords[row, 0]))
         for _, rows, _ in removed
@@ -1157,7 +1194,7 @@ def _refine_record(s: "RefineSettings", start: "StartReport | None", end) -> dic
     }
 
 
-def _refine_log(start: "StartReport | None", end) -> list[str]:
+def _refine_log(start: "StartReport | None", end, s: "RefineSettings") -> list[str]:
     """The log lines with the counts of the track clean-up's start and end steps."""
     lines = []
     if start is not None:
@@ -1172,9 +1209,11 @@ def _refine_log(start: "StartReport | None", end) -> list[str]:
         t = "" if end.threshold_A is None else f", jerk threshold {end.threshold_A:.1f} Å"
         lines.append(
             f"refine end:   break joins {len(end.break_joins)}, gap joins {len(end.gap_joins)}, "
-            f"short chains {len(end.short)}, overlaps {len(end.overlaps)}, "
+            f"short chains {len(end.short)} ({len(end.short_kept)} kept, no track within "
+            f"{s.end_short_near_A:.0f} Å), overlaps {len(end.overlaps)}, "
             f"smoothed points {end.smoothed_points} ({where}{t})"
         )
+        lines.append("refine density: " + _density_log(end))
         if end.removed_joins or end.removed_with_chain:
             lines.append(
                 f"              joins in removed chains: {len(end.removed_joins)} between "
@@ -1182,6 +1221,28 @@ def _refine_log(start: "StartReport | None", end) -> list[str]:
                 "refine.end in the record)"
             )
     return lines
+
+
+def _density_log(end) -> str:
+    """The log line of the density step: what it did at the joins across a missing section."""
+    d = end.density or {}
+    if "skipped" in d:
+        return f"skipped ({d['skipped']})"
+    measured = [e for e in end.gap_density if e.get("measured", True)]
+    moved = [e for e in measured if e["moved"]]
+    weak = len(measured) - len(moved)
+    shift = (
+        f" (median shift {np.median([e['median_shift_A'] for e in moved]):.0f} Å)" if moved else ""
+    )
+    t = d.get("templates", {})
+    back = end.density_read_back
+    return (
+        f"gap joins {len(moved)} drawn along the microtubule{shift}, {weak} with no "
+        f"microtubule seen (RefineJoin 3), {len(end.gap_density) - len(measured)} not measured; "
+        f"templates flat {t.get('flat', 0)}, steep {t.get('steep', 0)}, voxel "
+        f"{d.get('voxel_A', 0.0):.1f} Å, in {end.density_s or 0.0:.1f} s"
+        + (f", {back} crops read back from the file" if back else "")
+    )
 
 
 def _plain(value):

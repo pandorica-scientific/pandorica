@@ -237,6 +237,125 @@ class BackgroundWriter:
                 raise
 
 
+# The most bytes a KeptCrops holds by default (a box past it is read back when asked for).
+_KEPT_BUDGET_BYTES = 256 << 20
+
+
+def _clip_box(shape, lo_zyx, hi_zyx) -> tuple[np.ndarray, np.ndarray]:
+    """The box ``[lo, hi)`` (voxel indices ``z, y, x``) clipped to a volume of ``shape``:
+    both corners inside it and ``lo <= hi`` (an empty box when it misses the volume)."""
+    shape = np.asarray(shape)
+    lo = np.clip(np.asarray(lo_zyx, dtype=np.int64), 0, shape)
+    hi = np.maximum(np.clip(np.asarray(hi_zyx, dtype=np.int64), 0, shape), lo)
+    return lo, hi
+
+
+class KeptCrops:
+    """
+    Boxes of a volume kept from its slices as they are written, served as the file serves them.
+
+    A step that reads small boxes of a volume the export is writing gets them from here,
+    without reading the file back: on a spinning disk each slice of a box read back costs a
+    seek (about 11 ms). :meth:`keep` names the boxes before the first slice is written;
+    :meth:`write` takes the slices in Z order (through :class:`CopyingWriter`); :meth:`crop`
+    answers as :meth:`RawVolume.crop` on the written file answers: the same clipping, the same
+    first voxel, the same values in this machine's byte order. A box not kept (or not yet
+    complete) is read from the file at ``path`` and counted in :attr:`read_back`.
+
+    :param shape_zyx: the volume's ``(nz, ny, nx)``.
+    :param dtype: the type the file's reader gives (the slices may come little-endian).
+    :param path: the file the volume is written to.
+    :param budget_bytes: the most bytes kept; a box past it is read back when asked for.
+    """
+
+    def __init__(self, shape_zyx, dtype, path: str, budget_bytes: int = _KEPT_BUDGET_BYTES):
+        self.shape = tuple(int(v) for v in shape_zyx)
+        self.dtype = np.dtype(dtype).newbyteorder("=")
+        self.path = path
+        self.budget_bytes = int(budget_bytes)
+        self.kept_bytes = 0
+        self.read_back = 0
+        self._boxes: dict[tuple, tuple] = {}  # (lo, hi) asked -> (clipped lo, block)
+        self._z = 0  # slices written so far (they come in Z order)
+        self._file = None
+
+    @staticmethod
+    def _key(lo_zyx, hi_zyx) -> tuple:
+        return tuple(int(v) for v in lo_zyx) + tuple(int(v) for v in hi_zyx)
+
+    def keep(self, boxes: Iterable[tuple]) -> None:
+        """
+        Keep the boxes ``(lo, hi)`` (voxel indices ``z, y, x``, as :meth:`crop` is asked them,
+        before clipping), in order of priority: a box is kept if it still fits the budget,
+        else left to be read back. A box given twice is kept once.
+
+        :raises ValueError: once a slice was written.
+        """
+        if self._z:
+            raise ValueError("boxes are kept only before the first slice is written")
+        for lo_zyx, hi_zyx in boxes:
+            key = self._key(lo_zyx, hi_zyx)
+            if key in self._boxes:
+                continue
+            lo, hi = _clip_box(self.shape, lo_zyx, hi_zyx)
+            nbytes = int(np.prod(hi - lo)) * self.dtype.itemsize
+            if self.kept_bytes + nbytes > self.budget_bytes:
+                continue
+            self._boxes[key] = (lo, np.empty(tuple(hi - lo), dtype=self.dtype))
+            self.kept_bytes += nbytes
+
+    def write(self, buf) -> None:
+        """
+        Copy the parts of the kept boxes in ``buf``: one slice ``[ny, nx]`` or several
+        ``[k, ny, nx]``, next in Z order.
+
+        :raises ValueError: when ``buf`` is not whole slices.
+        """
+        a = np.asarray(buf)
+        ny, nx = self.shape[1:]
+        if a.size % (ny * nx):
+            raise ValueError(f"the volume is written in whole slices of {ny} x {nx} voxels")
+        a = a.reshape(-1, ny, nx)
+        z0, z1 = self._z, self._z + len(a)
+        for lo, block in self._boxes.values():
+            bz, by, bx = (int(v) for v in lo)
+            nz, ny_b, nx_b = block.shape
+            a0, a1 = max(z0, bz), min(z1, bz + nz)
+            if a0 < a1:
+                block[a0 - bz : a1 - bz] = a[a0 - z0 : a1 - z0, by : by + ny_b, bx : bx + nx_b]
+        self._z = z1
+
+    def crop(self, lo_zyx, hi_zyx) -> tuple[np.ndarray, np.ndarray]:
+        """The block ``[lo, hi)``, clipped to the volume, and its first voxel (as
+        :meth:`RawVolume.crop`): from memory when the box was kept and all its slices came,
+        else read from the file."""
+        entry = self._boxes.get(self._key(lo_zyx, hi_zyx))
+        if entry is not None and self._z >= entry[0][0] + len(entry[1]):  # all its slices came
+            return entry[1].copy(), entry[0].copy()
+        if self._file is None:
+            from pandorica.io.volume import open_volume_file  # imports this module
+
+            self._file = open_volume_file(self.path)
+        self.read_back += 1
+        return self._file.crop(lo_zyx, hi_zyx)
+
+
+class CopyingWriter:
+    """Hand each buffer to a :class:`KeptCrops`, then to ``writer`` (``write`` and
+    ``end_slab``, as :class:`BackgroundWriter` takes them)."""
+
+    def __init__(self, writer, kept: KeptCrops):
+        self._writer = writer
+        self._kept = kept
+
+    def write(self, buf) -> None:
+        self._kept.write(buf)
+        self._writer.write(buf)
+
+    def end_slab(self) -> None:
+        self._writer.end_slab()
+
+
 def copy_slab_files(slabs: Iterable[str], writer, block: int = 1 << 20) -> None:
     """Feed each raw slab file to ``writer`` in ``block``-byte reads, ``end_slab()`` after each."""
     for sp in slabs:
@@ -381,6 +500,39 @@ class RawVolume(ZIndexedVolume):
                         sl = sl[::-1, :]
                     out[i] = sl[::d, ::d]
         return self._native(out)
+
+    def crop(self, lo_zyx, hi_zyx) -> tuple[np.ndarray, np.ndarray]:
+        """
+        The block ``[lo, hi)`` (voxel indices ``z, y, x``), clipped to the volume.
+
+        Read through a memory map, so only the pages under the block are read: a few
+        megabytes out of a stitched volume of many gigabytes. Values come out as slab reads
+        give them (native byte order, signed bytes shifted, rows in the volume's order).
+
+        :param lo_zyx / hi_zyx: the block's first and one-past-last voxel per axis; may lie
+            partly or wholly outside the volume.
+        :return: ``(block, lo)``: the clipped block (empty when the box misses the volume)
+            and its first voxel after clipping.
+        :raises ValueError: on a decimated view (``downscale > 1``): crops are full
+            resolution only.
+        """
+        if self.downscale != 1:
+            raise ValueError(
+                f"{_osp.basename(self.path)}: crop needs a full-resolution view "
+                f"(downscale 1, not {self.downscale})"
+            )
+        lo, hi = _clip_box(self._dims, lo_zyx, hi_zyx)
+        stored = np.memmap(
+            self.path, dtype=self._file_dtype, mode="r", offset=self._offset, shape=self._dims
+        )
+        ny = self._dims[1]
+        if self._flip:  # row y of the volume is stored row ny - 1 - y
+            rows = slice(ny - hi[1], ny - lo[1])
+            block = np.array(stored[lo[0] : hi[0], rows, lo[2] : hi[2]])[:, ::-1, :]
+        else:
+            block = np.array(stored[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]])
+        del stored
+        return self._native(block), lo
 
     def _native(self, out: np.ndarray) -> np.ndarray:
         """Stored values to the output type: native byte order, signed bytes shifted."""

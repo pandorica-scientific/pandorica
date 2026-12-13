@@ -89,7 +89,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.13.0},
+  version = {1.14.0},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

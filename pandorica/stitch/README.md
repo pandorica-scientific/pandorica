@@ -97,8 +97,13 @@ With `--refine-tracks` (the default) `stitched_spatialGraph.am` carries, beside 
 (`SectionIdx`, `AtJoint`, `JointAngleDeg`, `ChainLength`, `NJoints` and others), the point fields
 `PieceId` (the original Amira edge index of the point in its section), `Smoothed` (1 where jerk
 smoothing moved the point) and `RefineJoin` (1 at the two points of a join inside a section, 2 at
-those of a join across a missing section), and the edge fields `BreakJoins` and `GapJoins` (such
-joins per chain), so every change can be found in Amira.
+those of a join across a missing section, 3 at those of such a join where no microtubule showed in
+the volume, 4 at the points drawn along the microtubule through the missing section, which have
+`PieceId` −1), and the edge fields `BreakJoins`, `GapJoins` and `WeakGapJoins` (such joins per
+chain), so every change can be found in Amira. A join drawn through a missing section has its new
+points labelled with that section (`SectionIdx` k + 1), so `NJoints` counts it twice. The label
+names the missing section, not where each point lies: a joined end may sit up to 1,000 Å from
+its face, so the first and last new points can lie inside section k or k + 2.
 
 An 8-bit `stitched_volume.mrc` follows the MRC standard and IMOD (since 4.9): signed bytes, the
 value minus 128, with IMOD's signed-byte flag and `NVERSION` 20140. IMOD, `mrcfile` (napari),
@@ -271,18 +276,31 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or
    `stitched_model.mod`), `stitch_record.json` and a detailed log.
 
-   **Track clean-up of the stitched graph** (`--refine-tracks`; `refine_merged` in
-   `refine/end.py`, inside `export_stitched` once the chains are built and before the graph is
-   written; it needs a chained graph). In this order: (1) **tracing breaks** on the chain ends
+   **Track clean-up of the stitched graph** (`--refine-tracks`; `prepare_merged` and
+   `MergedRefine.finish` in `refine/end.py`, inside `export_stitched` once the chains are built
+   and before the graph is written; it needs a chained graph). In this order: (1) **tracing breaks** on the chain ends
    still free, by the rule of step 0 without its face limit; (2) **joins across one missing
    section**: a chain ending within 1000 Å of section k's top face and one starting within
    1000 Å of section k + 2's bottom face, neither with a row in section k + 1, both cuts
    k → k + 1 and k + 1 → k + 2 chained, at most 5000 Å apart, facing within 40°, at most 600 Å
    sideways, each the other's best; not when the straight step passes within 300 Å of
-   anything traced in section k + 1; (3) **chains under 250 Å** removed; (4) a **chain lying on a longer chain** removed,
+   anything traced in section k + 1; (3) **chains under 250 Å** removed when a chain still kept
+   comes within 150 Å of them (the shortest decided first; a short chain on its own stays); (4) a
+   **chain lying on a longer chain** removed,
    by the overlap rule of step 0, but never a chain with rows in a section where the longer one
    has none; (5) **seam smoothing**: the jerks within 1000 Å of arc length of a joint (a join
-   between sections, a break join or a gap join), with the threshold measured at the start. A
+   between sections, a break join or a gap join), with the threshold measured at the start;
+   (6) **density at the gap joins** (`refine/density.py`), only with the stitched volume this
+   export writes at `--downscale 1` (steps 1–5 run before the volume is warped; the boxes step 6
+   reads are listed then and kept as the slices are written, so it reads nothing back from the
+   disk, and a box not kept is read from the file): templates are the mean cross-sections of
+   the traced microtubules (flat and steep), and each gap join's straight step is cut every
+   100 Å (each cut averaged over ±100 Å) and scored by normalised cross-correlation within
+   100 Å of the step; a path through the cuts (at most 3 voxels of change per cut, pinned to
+   the traced ends) with a median score of at least 0.3 replaces the step by one new row per cut
+   (`PieceId` −1, `SectionIdx` k + 1); under 0.3 the step stays and the join is flagged; with
+   fewer than 3 cuts in imaged data, or one of its three sections not written, the join is not
+   measured. Traced rows are never moved by this step. A
    joined chain keeps the lower chain id. A join between sections whose chain was removed is taken
    out of its interface's `joins` in the record. The removed tracks, with those removed in step 0
    placed like the kept rows of their section, go to `stitched_spatialGraph_removed.am`.
@@ -424,7 +442,13 @@ position in the stack, from 0):
   `smoothed_points`; `face_moved`, the sections whose lowest or highest point a removed piece
   held) and `end` (`break_joins`; `gap_joins` as `[section_a, edge_a, end_a, section_b, edge_b,
   end_b]`; `short` and `overlaps` as removed chains with their length and `[section, edge]`
-  pieces, an overlap also with the chain it lay on; `removed_joins`, the joins between sections
+  pieces, a short chain also with `near_A`, the distance to the nearest chain kept, an overlap
+  with the chain it lay on; `short_kept`, the short chains kept, the same way (`near_A` `null`
+  when no other chain was left); `gap_density`, one entry per gap join in the order of
+  `gap_joins`: `straight` and `recentred` (median scores along the step and along the path),
+  `moved`, `weak`, `slabs`, `edge_slabs` (cuts whose path point lies at the 100 Å search limit),
+  `median_shift_A` and `max_shift_A`, or `measured: false`; `density`, the volume, voxel size and
+  template window counts used, or `skipped` with the reason; `removed_joins`, the joins between sections
   whose chain was removed, taken out of their interface's `joins` so the score counts only joins
   in the graph; `removed_with_chain`, the end steps' own joins whose chain a later end step
   removed; `smoothed_points`, `whole_chains`, `threshold_A`). The same counts are in

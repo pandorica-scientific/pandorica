@@ -10,6 +10,56 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>Unreleased</b></summary>
+
+📊 Density in the clean-up (EXP-018): with a section hidden, a join lies a median 27 Å from the
+traced microtubule in place of 66 Å (3,091 microtubules, four stacks). Joins between sections and
+the curated score unchanged; of 24 joins across a missing section 18 drawn and 6 flagged (among
+them the one Robert judged wrong); short chains handled right 10 → 13 of 17. The step takes
+0.3–0.8 s and reads nothing back from the disk (EXP-019; it took up to 78 s while it read the
+volume back), so a run takes about as long as with 1.13.0: Monopoles 590 s (557 s before),
+FemalePN 214 s (212 s).
+
+* **🧵 Stitcher:**
+  * *✨ New*: **a join across one missing section is checked against the image** when the export
+    writes the stitched volume at full resolution. The mean cross-section of the stack's traced
+    microtubules (a ring about 250 Å across) is compared with the volume across the straight step,
+    every 100 Å, within 100 Å of it; where the best path through these cuts (at most 3 voxels of
+    change per cut, starting and ending on the traced ends) has a median match of at least 0.3,
+    the join is drawn along it, one new point per cut. Otherwise the step stays straight and the
+    join is flagged for review. Traced points never move in this step. At `--downscale` above 1,
+    or without the volume, the step is skipped and the log says why. The parts of the volume the
+    step looks at are listed before the volume is written and kept as its slices are written, so
+    it reads nothing back from the disk.
+  * *🔧 Changed*: **the export merges the microtubules before it warps the volume**, so its
+    progress messages start with "merging microtubules" and end with "writing the graph". The
+    outputs are the same.
+  * *🔧 Changed*: **a chain under 250 Å is removed only when another chain comes within 150 Å**
+    (the shortest decided first). A short chain on its own stays: in Robert's review of 1.13.0
+    the real short pieces lay 241 Å or more from any track, the junk ones next to a track within
+    150 Å of it.
+  * *⚠️ Known issues*: the image check finds a missing microtubule, not a wrong partner: a join
+    to the wrong microtubule nearby can match well. Short junk pieces far from any track are now
+    kept (4 of the 17 short pieces Robert judged).
+* **💾 Output:**
+  * *✨ New*: graph fields `RefineJoin` 3 (the two points of a join across a missing section where
+    no microtubule showed) and 4 (the points drawn through the missing section, with `PieceId`
+    −1 and `SectionIdx` of that section), and per chain `WeakGapJoins`. A drawn join adds one to
+    the chain's `NJoints`.
+  * *✨ New*: `stitch_record.json` gains, under `refine.end`, `gap_density` (each join's match
+    along the step and along the path, whether it was drawn or flagged, and how far the path
+    moved), `density` (the volume and templates used, or why the step was skipped),
+    `short_kept`, and the distance to the nearest track of every short chain.
+  * *🔧 Changed*: the log has a `refine density` line (with the seconds the step took, and the
+    parts of the volume read back from the disk when there were any), and the short-chain count
+    names the kept ones.
+* **💾 File formats:**
+  * *✨ New*: cropped reads of an Amira or MRC volume (`RawVolume.crop`, memory-mapped), so a
+    small block of a stitched volume of many gigabytes can be read.
+
+</details>
+
+<details>
     <summary><b>1.13.0 (2026-12-13)</b></summary>
 
 📊 Track clean-up and crossing guard (EXP-017): the curated score does not change on either path

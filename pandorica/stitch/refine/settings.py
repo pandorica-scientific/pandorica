@@ -106,6 +106,41 @@ class RefineSettings:
     # After the stitch, smoothing touches only points within 1000 Å of arc length of a joint.
     seam_smooth_A: float = 1000.0
 
+    # A chain under end_min_length_A is removed only when a kept chain comes within 150 Å of
+    # it (both resampled every overlap_step_A); an isolated short chain stays. On Robert's 21
+    # reviewed short pieces (1.14.0 design) the 7 within 150 Å of a track were all junk and
+    # the 8 real ones lay 241 Å or more from any track.
+    end_short_near_A: float = 150.0
+
+    # Density at a join across one missing section, read from the stitched volume the export
+    # writes. Cross-sections of the volume perpendicular to the straight step, one every
+    # 100 Å, each averaged over ±100 Å along it, are scored by normalised cross-correlation
+    # with the mean cross-section of traced microtubules (cut to ±300 Å). A path through the
+    # slabs may move up to 100 Å off the step, by at most 3 voxels from one slab to the next,
+    # paying 0.02 of score per voxel of change. Median score along that path of at least 0.3:
+    # the join is drawn along the path; under 0.3: kept straight and flagged as showing no
+    # visible microtubule. Measured on the four test stacks (EXP-018): the path lies a median
+    # 27 Å from the true centre where the straight step lies 61 Å; lines 600 Å off any
+    # microtubule score about 0.20, the one wrong gap join 0.21.
+    gap_density_min: float = 0.3
+    density_slab_step_A: float = 100.0
+    density_slab_half_A: float = 100.0
+    density_search_A: float = 100.0
+    density_template_half_A: float = 300.0
+    density_max_jump_vox: int = 3
+    density_jump_penalty: float = 0.02
+    # The templates: up to 100 windows of 300 Å per kind (flat, steep: more than 0.7 of the
+    # direction along Z) inside traced pieces at least 1000 Å long, at least 300 Å from either
+    # end, drawn with a fixed seed from at most 2000 draws. A kind with fewer than 20 windows
+    # borrows the other's template; both under 20: no density step.
+    density_windows: int = 100
+    density_window_len_A: float = 300.0
+    density_min_piece_A: float = 1000.0
+    density_window_margin_A: float = 300.0
+    density_max_draws: int = 2000
+    density_min_windows: int = 20
+    density_steep_dz: float = 0.7
+
     def to_dict(self) -> dict:
         """Every value by name, for the stitch record."""
         return asdict(self)

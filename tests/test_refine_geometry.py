@@ -77,6 +77,21 @@ def test_settings_hold_every_value_of_the_design():
         "smooth_strength": 0.7,
         "smooth_cap_A": 125,
         "seam_smooth_A": 1000,
+        "end_short_near_A": 150,
+        "gap_density_min": 0.3,
+        "density_slab_step_A": 100,
+        "density_slab_half_A": 100,
+        "density_search_A": 100,
+        "density_template_half_A": 300,
+        "density_max_jump_vox": 3,
+        "density_jump_penalty": 0.02,
+        "density_windows": 100,
+        "density_window_len_A": 300,
+        "density_min_piece_A": 1000,
+        "density_window_margin_A": 300,
+        "density_max_draws": 2000,
+        "density_min_windows": 20,
+        "density_steep_dz": 0.7,
     }
     assert S.to_dict() == expected
     assert rs.SMOOTH_AT_START is True

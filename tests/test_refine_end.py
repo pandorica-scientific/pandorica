@@ -265,9 +265,10 @@ def test_a_chain_with_a_piece_in_the_missing_section_is_not_bridged(tmp_path):
 # --------------------------------------------------------------------------- #
 # Short chains and chains lying on another
 # --------------------------------------------------------------------------- #
-def test_a_200_A_chain_is_removed_into_the_removed_graph(tmp_path):
+def test_a_200_A_chain_beside_another_is_removed_into_the_removed_graph(tmp_path):
+    # The short chain starts 100 Å beside the long one (1.14.0: removed only next to a track).
     out = tmp_path / "out"
-    short = _piece(1, (5000, 0, 800), (5200, 0, 800))
+    short = _piece(1, (100, 0, 800), (300, 0, 800))
     ds = _dataset(
         _section(0, _piece(0, (0, 0, 0), (0, 0, 1650)), short),
         _section(1, _piece(0, (0, 0, 0), (0, 0, 1650))),
@@ -284,8 +285,52 @@ def test_a_200_A_chain_is_removed_into_the_removed_graph(tmp_path):
     end = _record(out)["refine"]["end"]
     assert [e["pieces"] for e in end["short"]] == [[[0, 1]]]
     assert end["short"][0]["length_A"] == pytest.approx(200.0)
+    assert end["short"][0]["near_A"] == pytest.approx(100.0)
+    assert end["short_kept"] == []
     assert end["overlaps"] == [] and end["removed_joins"] == []
     assert "short chains 1" in Path(written["log"]).read_text()
+
+
+def test_an_isolated_200_A_chain_is_kept(tmp_path):
+    # The nearest track is 5000 Å away: a stub of a microtubule, kept (1.14.0).
+    out = tmp_path / "out"
+    short = _piece(1, (5000, 0, 800), (5200, 0, 800))
+    ds = _dataset(
+        _section(0, _piece(0, (0, 0, 0), (0, 0, 1650)), short),
+        _section(1, _piece(0, (0, 0, 0), (0, 0, 1650))),
+    )
+    written = _export(ds, out, [[(0, 0, 1.0)]], refine=S)
+    g = read_spatial_graph(written["graph"])
+    assert len(g.num_edge_points) == 2
+    assert "removed" not in written
+    end = _record(out)["refine"]["end"]
+    assert end["short"] == []
+    assert [e["pieces"] for e in end["short_kept"]] == [[[0, 1]]]
+    assert end["short_kept"][0]["near_A"] == pytest.approx(5000.0)
+    assert "short chains 0 (1 kept, no track within 150 Å)" in Path(written["log"]).read_text()
+
+
+def test_of_two_short_chains_side_by_side_the_shorter_goes():
+    # Two short chains 100 Å apart and nothing else near: the shorter is measured first and
+    # removed next to the longer, which then has no neighbour and stays.
+    def chain(cid, x0, length, y):
+        x = np.linspace(x0, x0 + length, 5)
+        return np.column_stack([np.full(5, cid), x, np.full(5, y), np.full(5, 500.0)])
+
+    merged = np.vstack([chain(0, 0.0, 200.0, 0.0), chain(1, 0.0, 150.0, 100.0)])
+    rows = en.RowInfo(
+        section=np.zeros(10, dtype=int),
+        piece=np.repeat([0, 1], 5),
+        row=np.arange(10),
+        flags=np.zeros(10, dtype=int),
+    )
+    out, _, report, removed = en.refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9, False)
+    assert [e["chain"] for e in report.short] == [1]
+    assert report.short[0]["near_A"] == pytest.approx(100.0)
+    assert [e["chain"] for e in report.short_kept] == [0]
+    assert report.short_kept[0]["near_A"] is None  # no other chain at all
+    assert set(out[:, 0].tolist()) == {0.0}
+    assert len(removed) == 1
 
 
 def test_a_chain_lying_on_another_is_removed_with_its_join(tmp_path):
@@ -314,18 +359,22 @@ def test_a_chain_lying_on_another_is_removed_with_its_join(tmp_path):
 
 def test_a_chain_joined_across_a_gap_and_then_short_is_removed(tmp_path):
     # X (60 Å) at the top of section 0 and Y (60 Å) at the bottom of section 2 join across
-    # the 100 Å deep section 1; the joined chain is 220 Å long, under the 250 Å limit.
+    # the 100 Å deep section 1; the joined chain is 220 Å long, under the 250 Å limit, and a
+    # flat piece of section 0 ends 100 Å beside X, so the short chain goes.
     out = tmp_path / "out"
     ds = _dataset(
         _section(
-            0, _piece(0, (20000, 0, 0), (20000, 0, 1000)), _piece(1, (0, 0, 940), (0, 0, 1000))
+            0,
+            _piece(0, (20000, 0, 0), (20000, 0, 1000)),
+            _piece(1, (0, 0, 940), (0, 0, 1000)),
+            _piece(2, (100, 0, 970), (3000, 0, 970)),
         ),
         _section(1, _piece(0, (40000, 0, 0), (42000, 0, 100))),
         _section(2, _piece(0, (60000, 0, 0), (60000, 0, 1000)), _piece(1, (0, 0, 0), (0, 0, 60))),
     )
     written = _export(ds, out, [[], []], refine=S)
     g = read_spatial_graph(written["graph"])
-    assert len(g.num_edge_points) == 3
+    assert len(g.num_edge_points) == 4
     assert not g.edge_int_fields["GapJoins"].any()
     r = read_spatial_graph(written["removed"])
     assert r.edge_int_fields["RemovedReason"].tolist() == [en.REASON_SHORT_CHAIN]
@@ -452,7 +501,8 @@ def _mixed_stack():
         2,
         _piece(0, (20000 + 2400 * gx, 0, 0), (20000 + 4050 * gx, 0, 1650)),
         _piece(1, (3300 * x, 0, 0), (4950 * x, 0, 1650)),
-        _piece(2, (40000, 0, 800), (40200, 0, 800)),
+        # short, starting 100 Å beside M (which crosses z 800 at x 1537.5): removed
+        _piece(2, (1637.5, 0, 800), (1837.5, 0, 800)),
     )
     return _dataset(s0, s1, s2)
 
@@ -634,7 +684,11 @@ def test_with_refine_and_nothing_to_do_only_fields_are_added(tmp_path):
         "Smoothed",
         "RefineJoin",
     }
-    assert set(b.edge_int_fields) - set(a.edge_int_fields) == {"BreakJoins", "GapJoins"}
+    assert set(b.edge_int_fields) - set(a.edge_int_fields) == {
+        "BreakJoins",
+        "GapJoins",
+        "WeakGapJoins",
+    }
     assert not b.point_int_fields["Smoothed"].any() and not b.point_int_fields["RefineJoin"].any()
     # Every point names the piece it came from (the input ids: nothing was merged).
     sec, pid = b.point_int_fields["SectionIdx"], b.point_int_fields["PieceId"]
@@ -692,7 +746,7 @@ def test_with_imod_output_removed_tracks_are_only_listed(tmp_path):
         _section(
             0,
             _piece(0, (0, 0, 0), (0, 0, 1650)),
-            _piece(1, (5000, 0, 800), (5200, 0, 800)),
+            _piece(1, (100, 0, 800), (300, 0, 800)),
             graph_format="imod",
         ),
         _section(1, _piece(0, (0, 0, 0), (0, 0, 1650)), graph_format="imod"),

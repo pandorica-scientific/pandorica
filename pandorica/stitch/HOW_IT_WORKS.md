@@ -483,9 +483,13 @@ lines in two places, in the same run. It is on by default;
   600 Å to the side), when both cuts around section k+1 were trusted, and when
   nothing traced in section k+1 comes within 300 Å of the gap (then the
   section is not missing; the joins at its cuts were);
-- lines shorter than 250 Å are dropped;
+- a line shorter than 250 Å is dropped when another line comes within 150 Å
+  of it (it is then most often a tracing error beside a real microtubule); a
+  short line on its own stays, as the stub of a microtubule;
 - a line lying along a longer line is dropped;
-- jerks near each joint are smoothed.
+- jerks near each joint are smoothed;
+- last, with the stitched volume written in the same run, each join across a
+  missing section is checked against the image (see below).
 
 ```
    section k+2      ┃                         ┃
@@ -494,6 +498,31 @@ lines in two places, in the same run. It is on by default;
                     ●                         ●
    section k        ┃                         ┃
 ```
+
+**Following the microtubule through a missing section.** A join across a
+missing section starts as a straight step, but the microtubule seldom runs
+exactly along it. The tool first learns what a microtubule looks like in this
+stack: it averages cross-sections of the traced lines, which gives a ring
+about 250 Å across with a dark wall. Then it cuts the volume across the step
+every 100 Å and looks, within 100 Å of the step, for the place that looks most
+like that ring. The path it keeps changes little from one cut to the next and
+starts and ends on the traced ends. Where the ring shows clearly along the
+path, the join is drawn along it, one new point per cut; where it does not,
+the step stays straight and the join is marked for review.
+
+```
+   section k+2      ┃                         ┃
+                    ●                         ●
+   section k+1      (not traced, but    →      ╲  drawn through the image,
+                     visible in the image)     │  one point every 100 Å
+                    ●                         ●
+   section k        ┃                         ┃
+```
+
+This needs the volume at full resolution (`--downscale 1`); otherwise the
+joins stay straight. The check finds a missing microtubule, not a wrong
+partner: lines through plain background seldom pass it, but a join to the
+wrong microtubule nearby can pass.
 
 **Smoothing jerks, gently.** Over all the lines of a stack, the tool measures
 how far each point lies from a smoothed copy of its own line. Most points lie
@@ -505,8 +534,10 @@ joins start, never move, and no point is added or removed.
 
 **Every change can be checked.** In Amira the stitched graph marks every
 smoothed point (`Smoothed`), the two points of every new join (`RefineJoin`: 1
-inside a section, 2 across a missing section) and the original traced piece of
-every point (`PieceId`). The dropped lines go to a graph of their own,
+inside a section, 2 across a missing section, 3 across a missing section where
+no microtubule showed in the image), every point drawn through a missing
+section (`RefineJoin` 4, `PieceId` −1) and the original traced piece of every
+point (`PieceId`). The dropped lines go to a graph of their own,
 `stitched_spatialGraph_removed.am`, each with the reason it was dropped
 (`RemovedReason`). `stitch_record.json` lists every change by the original
 piece and end, and the log counts them. (With IMOD models the dropped lines are

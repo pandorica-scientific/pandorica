@@ -82,6 +82,9 @@ gitGraph
     checkout main
     merge release-1.11.0 id: "1.12.0 on PyPI"
     commit id: "1.13.0 track clean-up (EXP-017), on PyPI"
+    branch release-1.14.0
+    checkout release-1.14.0
+    commit id: "density in the clean-up (EXP-018, EXP-019), in review"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
@@ -166,7 +169,7 @@ flowchart LR
     RD --> L
     L --> RS["refine_sections<br/>track clean-up of each section graph<br/>--refine-tracks, on by default"]
     RS --> P[pipeline<br/>image coarse pose → microtubule search<br/>and join decision → crossing guard<br/>→ guarded warp → QC → image fill<br/>one cut per worker process]
-    P --> X[export_stitched<br/>poses and warps on volume and graph<br/>→ refine_merged: track clean-up<br/>of the stitched graph]
+    P --> X[export_stitched<br/>poses and warps on volume and graph<br/>→ prepare_merged, finish: track clean-up<br/>of the stitched graph]
     X --> WR
     X --> REC[stitch_record.json<br/>with refine and guard<br/>stitch_log.txt]
     REC --> SC[pandorica score<br/>against a curated truth]

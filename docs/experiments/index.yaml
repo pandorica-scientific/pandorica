@@ -140,3 +140,19 @@ experiments:
     refs: ["docs/experiments/EXP-017-track-clean-up.md", "docs/superpowers/specs/2026-12-12-refine-tracks-design.md", "CHANGELOG.md [1.13.0]"]
     output: "Shipped in 1.13.0. Curated score unchanged on both paths (1,207 correct, 0 wrong partners; F1 0.940 with images, 0.941 without). Smoothing before the matcher changes no join on three stacks and one of 10,553 on Monopoles: kept at the start. Robert's marked pairs joined: FemalePN 0 -> 7 of 49, MaleMeiosis 0 -> 8 of 43; of 23 new joins 14 confirmed, 6 against a mark, 1 disputed, 2 moved from a removed copy. Lost joins: the FemalePN crossing Robert reported (guard refusal), 2 onto pieces under 100 A. Guard acts on 2 of 22 cuts (FemalePN refuse, Monopoles swap and hand-over). Gap joins tightened to 300 A of clear space in the skipped section. Curated anti-goal: no truth piece removed with images; without images one 247 A stub the stitcher fails to join is removed (kept in the removed graph). Each curated break join attaches a curator-deleted piece. --no-refine-tracks: identical to 1.12.0 without images except where the guard acts. Clean-up 0.1-3.1 s."
     source: local-scratch
+  - id: EXP-018
+    date: "2026-12-13"
+    intent: "Can the stitched volume move a join across one missing section onto the microtubule and tell a missing microtubule from a visible one, and what tells a real short chain from junk (Robert's review of 1.13.0)?"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-018-density-cleanup.md", "docs/superpowers/specs/2026-12-13-density-cleanup-design.md", "CHANGELOG.md [Unreleased]"]
+    output: "Built as 1.14.0. Hidden-section check, 3,091 microtubules: straight step a median 66 Å from the traced line (p90 112), path through the image 27 Å (p90 50); the path's ends bend a median 46° over 50 Å. Density cannot refuse a join (a join judged right scores lower than the wrong one): drawn at a path score of 0.3 or more, else flagged (RefineJoin 3). Four stacks: joins between sections, start report and curated score identical to 1.13.0; 18 of 24 gap joins drawn, 6 flagged, the one wrong join among them. Short chains removed only within 150 Å of a chain: 13 of 17 labelled right (10 before), 4 far junk kept. Step 0.7-78 s, almost all reading the volume (about 11 ms a slice on the USB drive); crops hold only the samples' box after the final review. Reads removed in EXP-019."
+    source: local-scratch
+  - id: EXP-019
+    date: "2026-12-13"
+    intent: "The density step of 1.14.0 took up to 78 s reading back the volume the export had just written: where does the time go, and can it go without changing a byte of any output?"
+    status: done
+    data_kind: real
+    refs: ["docs/experiments/EXP-019-density-step-without-reading-back.md", "docs/superpowers/specs/2026-12-13-density-speed-design.md", "CHANGELOG.md [Unreleased]"]
+    output: "Built into 1.14.0. The data drive is a spinning disk: about 11 ms per separate read whatever its size, no gain from threads, 105 MB/s streamed. The step made about 7,000 template reads (slices of boxes) on every stack plus 117-1,422 for the joins. Now the export runs end steps 1-5 before warping the volume, lists the boxes step 6 reads (template windows drawn with a fixed seed, joins from their rows; 100 windows per kind and the joins first, 50 spare per kind, 256 MiB at most), keeps them as the slices are written and runs step 6 after the write. Step 0.7/0.8/58.1/77.9 -> 0.3/0.3/0.5/0.8 s; runs curated 61.1 -> 60.1, MaleMeiosis 67.7 -> 68.1, FemalePN 268.3 -> 214.3, Monopoles 661.4 -> 590.0 s (1.13.0: 59.0, 64.4, 212.0, 557.2). No box read back on any stack. Graph, removed graph, record, volume (SHA-256) and log (apart from date, paths, times) identical to the 1.14.0 outputs on all four stacks. Progress messages now start with the merge."
+    source: local-scratch
