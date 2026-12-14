@@ -122,6 +122,7 @@ class _PrettyLog:
         self.console = console
         self._warn_buf: list[str] = []
         self._plain_marks = not _marks_ok(console)
+        self._blank = True  # the last line shown was empty, or nothing is shown yet
 
     # ----- internal helpers ------------------------------------------------
 
@@ -134,6 +135,7 @@ class _PrettyLog:
         # Text, never markup: a warning can name a path such as [/tmp].
         self.console.print(Panel(Text(text), title="warning", border_style="yellow", expand=False))
         self._warn_buf = []
+        self._blank = False
 
     def _style_status_tokens(self, line: str) -> Text:
         """Style ``ok`` / ``FAIL`` / ``True``/``False`` tokens inline."""
@@ -189,12 +191,17 @@ class _PrettyLog:
         m = _SECTION_RE.match(line)
         if m:
             title = _plain(m.group(1)) if self._plain_marks else m.group(1)
+            if not self._blank:  # every heading has an empty line above it
+                self.console.print()
             self.console.print(Rule(Text(title), style="cyan"))  # Text: brackets as they are
+            self._blank = False
             return
 
         if line == "":
             self.console.print()
+            self._blank = True
             return
+        self._blank = False
 
         if line.startswith(HINT_PREFIX):
             # Wrapped lines keep the indent.
