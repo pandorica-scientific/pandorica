@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pandorica Stitch Workflow</title>
-<meta name="claude:search" content="A step-by-step explainer of how the Pandorica 1.14.1 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows eleven numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
+<meta name="claude:search" content="A step-by-step explainer of how the Pandorica 1.15.0 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows eleven numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Schibsted+Grotesk:wght@600;700;800&display=swap">
@@ -243,10 +243,10 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
 <div class="page">
 
 <header class="top">
-  <p class="version">Pandorica 1.14.1, the stitcher</p>
+  <p class="version">Pandorica 1.15.0, the stitcher</p>
   <h1>The stitching workflow, step by step</h1>
   <p class="lede">Pandorica takes a stack of serial-section tomograms and returns one volume and one microtubule network. This page follows one run of <code>pandorica stitch</code> from the input folder to the output files. For every step it says what we do, how we do it and which numbers we use.</p>
-  <p class="small muted">Describes version 1.14.1 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
+  <p class="small muted">Describes version 1.15.0 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
 </header>
 
 <div class="layout">
@@ -275,6 +275,7 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
   <p class="group">After the steps</p>
   <ol>
     <li><a href="#outputs"><span class="n"></span>What you get</a></li>
+    <li><a href="#share"><span class="n"></span>Sharing a case</a></li>
     <li><a href="#measure"><span class="n"></span>How we measure the result</a></li>
     <li><a href="#paths"><span class="n"></span>Two other ways to run</a></li>
     <li><a href="#limits"><span class="n"></span>Known limits</a></li>
@@ -1031,7 +1032,7 @@ my_stack/                       the same with MRC and IMOD
 <!-- ================================================================== -->
 <section class="plain" id="outputs">
   <h2>What you get</h2>
-  <p>A run writes five files into <code>stitched_output/</code> inside the input folder, unless another output folder is given, and a sixth when the clean-up removed tracks from Amira graphs.</p>
+  <p>A run writes five files into <code>stitched_output/</code> inside the input folder, unless another output folder is given, a sixth when the clean-up removed tracks from Amira graphs, and a case bundle with <code>--share</code>.</p>
   <div class="scroll">
   <table>
     <thead><tr><th>File</th><th>What it holds</th></tr></thead>
@@ -1042,6 +1043,7 @@ my_stack/                       the same with MRC and IMOD
       <tr><td><code>stitch_record.json</code></td><td>The section names, the pose of every section, the joins of every connected cut, the two fitted values of step 6, what the crossing guard changed at each cut (<code>guard</code>), every change of the clean-up with its settings (<code>refine</code>), what the image fill did at each cut (<code>image_fill</code>), and the loading options (<code>--pixel-size</code>, <code>--force-pixel-size</code>, <code>--imod-objects</code>). Pieces and ends are named as in the input, even where the clean-up merged pieces. <code>pandorica score</code> reads this file, and with <code>--data</code> reloads the stack with those options.</td></tr>
       <tr><td><code>stitch_log.txt</code></td><td>The settings of the run, the software and machine it ran on, every cut in detail, the time each part took and the resources it used. Written line by line as the run goes, each line with the time since the start; warnings start with <code>!</code>. With this file and the version number a run can be repeated exactly.</td></tr>
       <tr><td><code>stitch_report.html</code></td><td>The run's report page, for a browser, rebuilt as each step starts and ends (new in 1.14.1): what to check, a bar per section of its microtubules (joined to a neighbour, across a skipped section, not joined, removed), the cuts, the seams as the stitched volume shows them with the joined and free ends and the warp, the graph, the files, the time of each step and the resources used. One file, with no network. A run that fails or is stopped still writes it and the log, saying where it stopped.</td></tr>
+      <tr><td><code>pandorica_case_&lt;date&gt;_&lt;time&gt;.zip</code></td><td>Only with <code>--share</code> and the terms agreed (new in 1.15.0): the case bundle, from which the run can be repeated without the volumes. See <a href="#share">Sharing a case</a>.</td></tr>
     </tbody>
   </table>
   </div>
@@ -1055,7 +1057,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
   <table>
     <thead><tr><th>Heading in the log</th><th>Steps</th><th>What the lines under it say</th></tr></thead>
     <tbody>
-      <tr><td><code>Settings</code>, <code>Environment</code></td><td class="v">—</td><td>Every value of the run under its argument's name, so it can be repeated; then the command, the versions of pandorica and its main packages, the machine, the device and any thread settings.</td></tr>
+      <tr><td><code>Settings</code>, <code>Environment</code></td><td class="v">—</td><td>Every value of the run under its argument's name, so it can be repeated (<code>share</code> says <code>no</code>, or <code>yes</code> with the terms version and when they were agreed); then the command, the versions of pandorica and its main packages, numpy's linear-algebra library, the machine and its processor, the device and any thread settings.</td></tr>
       <tr><td><code>Loaded 5 sections</code></td><td class="v">1</td><td>Each section with its number of microtubules, its formats and its pixel size with where it came from; notes from loading; the formats read and written; then the path.</td></tr>
       <tr><td><code>Track clean-up before the joins</code></td><td class="v">2</td><td>How many exact copies, very short pieces and pieces lying on another were removed, how many points the jerk smoothing moved and at which threshold, and how many tracing breaks were joined; the sections whose lowest or highest point a removed piece held. Printed only with <code>--refine-tracks</code>, the default.</td></tr>
       <tr><td><code>Coarse poses from image</code></td><td class="v">3, 4</td><td>One line per cut: rotation, shift, the stretch if one was kept, and the share of cells that agree.</td></tr>
@@ -1066,10 +1068,42 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
       <tr><td><code>Track clean-up after the joins</code></td><td class="v">11</td><td>The counts of the clean-up of the joined graph: break joins, joins across a missing section, short chains (removed, and kept with no track near), chains lying on another, smoothed points; a <code>refine density</code> line with the joins drawn through the image, flagged and not measured, the seconds the step took, and how many parts of the volume it read back from the disk when there were any; the joins that left the graph with a removed chain; where the removed tracks were written.</td></tr>
       <tr><td><code>Writing the volume and the graph</code></td><td class="v">11</td><td>The export's own lines: the sections warped, the merged graph, warnings such as a warp inverse that did not converge everywhere.</td></tr>
       <tr><td><code>Outputs</code>, <code>Compute time</code>, <code>Resources</code></td><td class="v">11</td><td>The files written, the time taken, and the memory, processor time, graphics memory and disk the run used, with the report's own cost.</td></tr>
+      <tr><td><code>Case bundle</code></td><td class="v">—</td><td>Only with <code>--share</code>: the bundle's file and size, the size of each kind of piece, what was left out and why, and the seconds the bundle cost. After a failure or Ctrl-C also its status; after SIGTERM, that the partial bundle was deleted.</td></tr>
       <tr><td><code>Stopped</code></td><td class="v">any</td><td>Only when the run failed or was stopped: whether it failed or was stopped (Ctrl-C, or SIGTERM from the system), the step it was in (or the last one it finished), the error and its traceback.</td></tr>
     </tbody>
   </table>
   </div>
+</section>
+
+<!-- ================================================================== -->
+<section class="plain" id="share">
+  <h2>Sharing a case, new in 1.15.0</h2>
+  <p>We can only improve the stitcher on a stack we can run it on again. A log shows where a run went wrong, not why, and most volumes are too large to send. With <code>--share</code> a run also saves a case bundle: one ZIP file in the output folder, <code>pandorica_case_&lt;YYYY-MM-DD_HHMMSS&gt;.zip</code>, from which the run can be repeated here without the volumes.</p>
+<pre>pandorica stitch --input-dir path/to/sections --share</pre>
+  <ul class="list">
+    <li><strong>Not available yet.</strong> Sharing needs an upload form and a contact address (<code>UPLOAD_FORM_URL</code> and <code>CONTACT</code> in <code>pandorica/share/terms.py</code>). Until both are set, <code>--share</code> prints <code>--share is not available in this build: no upload form is set.</code> and the run goes on without it.</li>
+    <li><strong>The terms come first.</strong> Before step 1 the terminal shows the data-sharing terms (version 1) and asks: type <code>y</code> or <code>yes</code> to agree, <code>n</code> or <code>no</code> to run as normal. Without a terminal to answer in (a cluster job, a pipeline, a job in the background) nothing is asked, and the run goes on without sharing.</li>
+    <li><strong>What the bundle holds.</strong> Your microtubule graphs and the file headers; a copy of every section at a quarter of its resolution, and the image slices the stitch read; full-resolution boxes around microtubule ends near each cut (on a dense stack, up to about half of your volume); and the run's log, record and report. Also how the export placed each section, and the blocks of the stitched volume that the image check of step 11 read. The home folder is written as <code>~</code> in its paths.</li>
+    <li><strong>How it is made.</strong> The bundle needs no reads of its own. Once the output folder exists, a recorder keeps each slice the image steps read (steps 3, 4 and 10), as they read it. In step 11, just before the volume is written, a planner chooses the full-resolution boxes: every microtubule end, every unconnected end within 1,000 Å of a cut (the seam inspector's crop) and the blocks of the image check. While the export reads every slice to write the volume, the boxes and the quarter copy are cut from those slices.</li>
+    <li><strong>A size limit.</strong> The upload form takes at most 10 GB a file, so a bundle has a budget of 8 GB. Over it, the planner drops the boxes around every end, section by section from the most crowded, then the boxes around the unconnected ends at the cuts, cut by cut from the last, then those of the image check, then the quarter copy; each drop is noted in the log; a bundle still over the budget after every drop is written anyway, with a note that the form takes at most 10 GB a file. On the four test stacks the bundles came to 1.4, 1.4, 1.9 and 7.7 GB; the last reached the limit.</li>
+    <li><strong>At the end.</strong> The run opens the upload form in the browser, or prints its address when there is no desktop. pandorica sends nothing: you decide whether to upload. A run that fails, or is stopped with Ctrl-C, still saves its bundle; one stopped by the system (SIGTERM) does not. An error in the sharing code never stops the run: sharing is turned off with one warning.</li>
+    <li><strong>Nothing else changes.</strong> The volume, the graphs and the record are the same bytes with and without <code>--share</code> (EXP-021). The bundle made the run 14&nbsp;% longer on FemalePN (36&nbsp;s) and 27&nbsp;% longer on Monopoles (178&nbsp;s).</li>
+  </ul>
+  <h3>Rerunning a bundle</h3>
+<pre>pandorica replay pandorica_case_2026-12-14_091200.zip replay_out/    # the run again, no volume
+pandorica bench path/to/bundles/                                      # every bundle in a folder
+pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to a truth file</pre>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Command</th><th>What it does and writes</th></tr></thead>
+    <tbody>
+      <tr><td><code>pandorica replay</code></td><td>Runs the stitch on the bundle with its own settings. Every slice and box the run asks for comes from the bundle; anything the bundle lacks stops the replay with a message naming it. Writes the graphs, the record, the log and the report page (never a volume) and <code>replay_check.txt</code>: the graphs and the record compared byte for byte with the bundle's, and per cut the joins added and removed and the largest change of the pose. On the four test stacks every bundle replays to the same bytes.</td></tr>
+      <tr><td><code>pandorica bench</code></td><td>Replays every bundle in a folder and prints, per bundle and cut, the joins before and now and those added and removed; with <code>&lt;bundle name&gt;.truth.json</code> next to a bundle, also recall, precision and F1 before and now. <code>--against</code> takes "before" from an earlier bench on the same machine. Everything goes to <code>bench.json</code>.</td></tr>
+      <tr><td><code>pandorica truth</code></td><td>Turns the marks a reviewer set on a bundle's stitched graph in the seam inspector (a separate tool) into that truth file: each join marked across a cut, each end marked as a real end, and the marks it could not use, with the reason.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small muted">A replay rebuilds a block of the stitched volume that the bundle lacks with the stitched-box builder, which renders any box of the stitched volume from the full-resolution boxes with the export's own code, in about half a second; the seam inspector uses it to show a bundle. On the machine that made the bundle it matches a volume written on the processor exactly, and one written on the graphics card to within one grey level.</p>
 </section>
 
 <!-- ================================================================== -->
@@ -1145,6 +1179,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
     <li><strong>A join across a missing section follows the image only at full resolution.</strong> With <code>--downscale</code> above 1, or without the volume, it stays a straight step; <code>RefineJoin</code> = 2 marks its two ends for review. The image check finds a missing filament, not a wrong partner: a join to the wrong filament nearby can match the image well.</li>
     <li><strong>The crossing guard sees only tips near a cut.</strong> A piece with no end within 1,000 Å of the face carries no path, so its crossings are not seen. Crossings inside a section are not corrected; none was found among the close pairs reviewed inside sections.</li>
     <li><strong>One ground truth.</strong> All numbers on joins come from one curated stack of five sections.</li>
+    <li><strong>A case bundle reruns exactly only on the same kind of machine.</strong> A replay and the stitched-box builder give the same bytes on the machine and linear-algebra library that made the bundle (measured on macOS). With OpenBLAS (Linux, Windows) a pose can differ in its last digits and, rarely, a join; the replay's check then names the bundle's machine. With <code>--downscale</code> above 1 a bundle has no full-resolution boxes, and a microtubule traced on neither side of a cut cannot be found in a bundle, as the faces are not kept whole at full resolution.</li>
     <li><strong>Processor and graphics card differ slightly.</strong> Their volumes differ by one grey level in places, and the processor leaves a black band one pixel wide along the edge of each section. Microtubules and joins are not affected.</li>
   </ul>
 </section>
@@ -1176,10 +1211,11 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
     <div><dt>Hungarian method</dt><dd>The standard way to find the best one-to-one pairing between two sets.</dd></div>
     <div><dt>Expectation-maximisation</dt><dd>Fitting a model in rounds when it is not known which data points belong to which explanation.</dd></div>
     <div><dt>Coherent Point Drift</dt><dd>A method that lines up two sets of points without knowing which point matches which.</dd></div>
+    <div><dt>Case bundle</dt><dd>The ZIP file a run saves with <code>--share</code>: the graphs, the image pieces the run read and boxes around the microtubule ends, enough to repeat the run without the volumes.</dd></div>
     <div><dt>Recall, precision, F1</dt><dd>The share of true joins found, the share of made joins that are true, and one number that combines both.</dd></div>
   </dl>
   <footer>
-    <p>Written from the code of pandorica 1.13.0 on 13 December 2026.</p>
+    <p>Written from the code of pandorica 1.15.0 on 14 December 2026.</p>
     <p>For every default in one table and the evidence behind each design choice, see <code>docs/stitch-map.html</code>. For a shorter tour without numbers, see <code>pandorica/stitch/HOW_IT_WORKS.md</code>. For what changed in each version, see <code>CHANGELOG.md</code>.</p>
   </footer>
 </section>

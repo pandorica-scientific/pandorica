@@ -680,6 +680,114 @@ changes nothing in the outputs.
 
 ---
 
+## Sharing a case — `--share`, and rerunning it here
+
+Every improvement to the stitcher so far came from running it again on a stack and comparing the
+result with a truth. A user's log shows *where* a run went wrong, not *why*, and it cannot be
+rerun; and nobody can send 7–13 GB of volumes for each case. But a stitch reads little of its
+volumes: the image steps read the faces of each cut at half or quarter resolution, the joins depend
+on the graphs, and judging a join needs only the image near each end. `pandorica stitch --share`
+keeps that, in one ZIP file, the **case bundle**, which reruns here without the volumes.
+
+**Asking first.** Before anything else the terminal shows the data-sharing terms and asks for
+`y`/`yes` or `n`/`no`; no means a normal run. With no terminal to answer in (a cluster job, a
+pipeline, a job started in the background) nothing is asked and the run goes on without sharing,
+so it never waits for an answer that cannot come. Until the upload form's address and a contact
+address are filled in (`UPLOAD_FORM_URL` and `CONTACT` in `pandorica/share/terms.py`), `--share`
+says it is not available in this build and the run goes on without it.
+
+**Keeping what the run reads.** Once the output folder exists, the run opens the bundle as
+`<name>.zip.partial`, copies each graph byte for byte and only the header bytes of each volume, and
+installs a *recorder* behind `open_volume_file`, the one function every step uses to open a
+section volume. From then on each section volume it returns is wrapped: it reads exactly what
+the plain reader reads and tells the recorder which planes it read. Outside the export the
+recorder stores each plane once, as read, at the resolution it was read (`read_d2`, `read_d4`):
+that is all the image pose and the image fill need to run again exactly.
+
+**Cutting pieces from the export's own reads.** To write the stitched volume the export reads every
+slice of every section once, in order. Just before it writes, it gives the bundle the stitched
+graph and where it placed each section (the export geometry), and a *planner* chooses
+full-resolution boxes in the sections:
+
+1. around every microtubule end: from the end to the nearer face plus 10 slices, ±500 Å across;
+2. around every unconnected end within 1,000 Å of a seam: the seam inspector's crop (±1,000 Å
+   across, ±1,500 Å in depth), mapped back into each section it covers;
+3. around the blocks the density step will read (the clean-up's image check of joins across a
+   missing section), mapped back the same way.
+
+While the export reads, two *taps* see each slice go by: one averages blocks of 4 × 4 × 4 voxels
+into a quarter-resolution copy of the section, the other copies the parts of the planned boxes,
+writing each piece once its last slice has passed, so memory holds only the pieces in progress.
+The density step's blocks of the stitched volume are kept as it reads them. The bundle needs no
+reads of its own. Each of these hooks is guarded like the seam pictures: an error in one
+turns sharing off with one warning and deletes the partial file, and the run goes on.
+
+**A size limit.** The upload form takes at most 10 GB a file, so a bundle has a budget of 8 GB.
+The planner knows every piece's size before the export starts. Over budget, it drops pieces in this
+order until the bundle fits: the boxes around every end, section by section from the most crowded;
+then the boxes around the seam ends, cut by cut from the last; then the boxes around the density
+blocks; then the quarter copy. Each drop is a note in the bundle and a warning in the log. The same
+drops apply when the output drive has less free space than the volume still to be written, the
+bundle and 1 GB to spare. The planes the image steps read, the density blocks, the geometry, the
+inputs and the run's own files are never dropped: without them the bundle cannot be rerun. On the
+largest test stack (Monopoles) the bundle came to 7.7 GB at the budget: the boxes around every end
+were left out for all sections, and the seam-end boxes of one cut.
+
+**The end of the run.** After the outputs and the report page are written, the log gets a
+`--- Case bundle ---` block (the file, its size, the size of each kind of piece, the notes, the
+seconds it cost) and is closed. Then the run's own files (log, record, report page, graphs, with
+the home folder written as `~`) are copied in, the bundle's description (`manifest.json`) is
+written, and the file is renamed from `.partial` to `.zip`. The done panel names it and opens the
+upload form in the browser on a desktop, or prints its address. pandorica sends nothing. A run that
+fails, or is stopped with Ctrl-C, still finishes its bundle from what it kept, marked `failed` or
+`stopped`; a run stopped by the system (SIGTERM, usually a time limit) deletes it, as there is no
+time to write it. The stitched volume, the graphs and the record are the same bytes with or without
+`--share` (EXP-021); keeping the bundle made the run 14 % longer on FemalePN (36 s) and 27 %
+longer on Monopoles (178 s).
+
+**Rerunning a bundle.** `pandorica replay BUNDLE OUTPUT` writes the bundle's graphs and volume
+headers to a folder and runs the stitch there with the bundle's own settings. While it runs,
+`open_volume_file` answers each volume header with a stand-in volume that serves the planes from
+the bundle's stored reads and the boxes from its full-resolution pieces. Asked for anything the
+bundle does not hold, it stops with a message naming the section and the planes or the box: it
+never fills in zeros. The export does everything it does when it writes the volume except write it,
+and the density step reads its blocks from the bundle. Then the graphs and the record are compared
+with the bundle's copies byte for byte, and for each cut the joins added and removed and the
+largest change of the pose are listed in `replay_check.txt`. On the four test stacks every bundle
+replays to the same bytes. `pandorica bench` does this for a folder of bundles, scores each against
+a truth file when one lies beside it, and so shows which joins a change to the stitcher won or lost
+on real cases. `pandorica truth` makes such a truth file from the marks a reviewer sets on a bundle
+in the seam inspector (a separate tool).
+
+**Boxes of the stitched volume, without it.** A bundle cannot hold the stitched volume, but it holds
+what makes it: the full-resolution pieces and the geometry. The stitched-box builder
+(`pandorica/share/stitched.py`) renders any box of the stitched volume from them with the export's
+own per-slice code: the same points, the same inverse warp, found slice by slice from the
+section's first slice, and the same rounding. A box for the seam inspector takes about 0.5–0.7 s
+on the curated stack. On Monopoles the first box in a section takes about 5 s, almost all of it
+finding the inverse warp of each slice up to the box; the builder keeps those warps (up to
+256 MiB a section), so the next boxes near the same cut take under 1 s. A
+replay uses the builder to rebuild a density block the bundle lacks, or every block when the replay
+places the sections otherwise than the run that made the bundle (after a change to the stitcher);
+the seam inspector uses it to show a bundle, black where the bundle holds nothing.
+
+**Limits.**
+
+- *Exact only on the same kind of machine.* A replay and the builder are exact on the machine and
+  linear-algebra library that made the bundle (measured on macOS with Accelerate: 0 of 8.76
+  million voxels differ from a volume written on the processor). With OpenBLAS (Linux, Windows)
+  fits can round differently in the last digits, so poses may differ slightly and, rarely, a join;
+  the replay's check names the bundle's machine when it is not this one. A volume written on the
+  graphics card differs from the builder's boxes by at most one grey level, because the card
+  truncates where the processor rounds; the stored density blocks keep a replay exact anyway.
+- *Downscale.* With `--downscale` other than 1 the export reads reduced slices: the full-resolution
+  boxes are left out with a note, and the quarter copy is kept only when the factor divides 4.
+- *What is never kept.* The faces are not kept whole at full resolution (1.3–3.4 GB more on our
+  stacks), so a microtubule traced on neither side of a cut stays out of reach. A replay writes no
+  stitched volume. On a dense stack the budget drops boxes, as above.
+
+---
+
 ## Summary in one paragraph
 
 A cut section is distorted two ways: a **global squish** from the knife (the
@@ -701,7 +809,8 @@ breaks and jerks, and every change is marked for review. Every joint gets
 a confidence report card, and joints the tool is not sure about are flagged —
 never silently stitched; a report page lists them, with the seams as the stitched volume shows
 them. When no microtubules are present, the same coarse
-step runs and the fine bend relies on image features alone.
+step runs and the fine bend relies on image features alone. With `--share`, a run also saves a
+case bundle from which it can be rerun here, exactly, without the volumes.
 
 ---
 
@@ -755,6 +864,9 @@ step runs and the fine bend relies on image features alone.
   rather than guessing, when no check is confident enough.
 - **QC certificate** — the per-interface report card that summarises every
   check; used to accept or flag each joint.
+- **Case bundle** — the ZIP file a run saves with `--share`: the graphs, the image pieces the run
+  read and boxes around the microtubule ends, from which the run can be repeated without the
+  volumes (`pandorica replay`).
 - **Amira, MRC, TIFF** — three file formats for 3D images. Amira (`.am`) is the format of the
   Amira program; MRC (`.mrc`, `.rec`) is the common format of electron microscopy, written by
   IMOD and most reconstruction software; a TIFF stack stores one 2D image per page.

@@ -92,6 +92,7 @@ Rules (each refusal names the file and, where one exists, the fix):
 | `stitched_spatialGraph.am` | any Amira graph | binary, little-endian, in Amira's layout; the same points and fields as the text graph of before |
 | `stitched_model.mod` | every graph is an IMOD model | one open object, contours in index + 0.5, `MINX` and pixel size of the stitched volume |
 | `stitched_spatialGraph_removed.am` | `--refine-tracks` removed a track, Amira graph output | binary; one edge per removed track, in the stitched frame; edge field `RemovedReason` (1 exact copy, 2 very short piece, 3 piece lying on another in its section, 4 short chain, 5 chain lying on another), point fields `SectionIdx` and `PieceId`. With IMOD output the removed tracks are listed in the record and the log only |
+| `pandorica_case_<YYYY-MM-DD_HHMMSS>.zip` | `--share`, and the terms agreed | the case bundle: one ZIP, entries stored without compression (see *Sharing a case* below) |
 
 With `--refine-tracks` (the default) `stitched_spatialGraph.am` carries, beside its usual fields
 (`SectionIdx`, `AtJoint`, `JointAngleDeg`, `ChainLength`, `NJoints` and others), the point fields
@@ -484,6 +485,130 @@ refitted between the rounds took up its share. It is not a property of the speci
 compared between stacks. The fit cannot go below 0, so noise shows only as positive values: a
 slope of 0.1–0.3 on a gap with few joins is not evidence of an effect.
 
+## Sharing a case: `--share`, replay, bench and truth
+
+A user's log shows where a run went wrong but cannot be rerun, and users cannot send their
+volumes. **`--share`** (`run_stitch(share=True)`, 1.15.0) saves a case bundle that reruns here
+without them. Its help, the approved description of the bundle: "also save a case bundle (a ZIP
+file in the output folder) that you can upload: your microtubule graphs and the file headers; a
+copy of every section at a quarter of its resolution, and the image slices the stitch read;
+full-resolution boxes around microtubule ends near each cut (on a dense stack, up to about half of
+your volume); and the run's log, record and report. A bundle can be several gigabytes. Nothing is
+sent. The data-sharing terms are shown first and need your agreement." How the pieces are
+captured, budgeted and replayed: [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) (*Sharing a case*).
+
+* **Not available until set up.** `UPLOAD_FORM_URL` and `CONTACT` in `pandorica/share/terms.py`
+  are empty in this build. While either is empty, `--share` prints
+  `--share is not available in this build: no upload form is set.` and the run goes on without
+  it, from Python too.
+* **The terms** (`share/terms.py`, `TERMS_VERSION = 1`) are printed the width of the console before
+  the start panel, then `Agree and save the bundle? Type y or yes, or n or no:`. `y`/`yes` agrees;
+  `n`/`no`, an empty line or the end of input declines; anything else asks again; Ctrl-C ends the
+  command (exit 130). When standard input or output is not a terminal, or the process is not in
+  the terminal's foreground (a cluster job, a pipeline, `&`), nothing is asked: one line,
+  `--share needs an answer typed in a terminal: this run goes on without it.` Code that has
+  asked itself passes `share_consent=Consent(...)`; `run_stitch(share=True)` without one asks the
+  same way. The log's Settings block says `share : no` or
+  `share : yes (terms version 1, agreed <date> <time>)`.
+* **The bundle**, `pandorica_case_<YYYY-MM-DD_HHMMSS>.zip` in the output folder, written as
+  `.partial` and renamed when complete. Arrays are in the Zarr version 2 layout, no compressor,
+  written by our own code (no new dependency); `README.txt` inside says how to open them.
+
+  | Entry | Holds |
+  |---|---|
+  | `manifest.json` | format 1, the pandorica version, the consent, the status (`finished`, `failed`, `stopped`), the run's settings, the device, the machine (platform, processor, numpy's linear-algebra library, thread variables, workers), each section's header attributes and shape, the arrays, the size of each kind of piece, notes on what was left out |
+  | `terms.txt`, `README.txt` | the terms as agreed; what is inside, in plain words |
+  | `inputs/` | each graph byte for byte; each volume's header stub (Amira: up to the data, at most 32 KB; MRC: 1,024 bytes and the extended header; TIFF: empty) |
+  | `volumes/<section>/read_d<d>` | every plane the image steps read at downscale d, as read; chunks 1 × 256 × 256 |
+  | `volumes/<section>/quarter` | the whole section averaged over blocks of 4 × 4 × 4 voxels |
+  | `volumes/<section>/full` | full-resolution boxes, sparse; chunks 16 × 64 × 64 |
+  | `stitched/density/` | the blocks of the stitched volume the density step read (`.npy`) |
+  | `geometry/` | `export.json` (pixel size, canvas, each section's slices and pose, grid spacing, type, device) and `fields.npz` (each cut's warp at the grid nodes) |
+  | `run/` | the log, record, report page and graphs; for an IMOD stack also an Amira copy of the stitched graph with `SectionIdx`; the home folder written as `~` |
+
+  Bundles from users are read as untrusted: entries only by the names the manifest lists, `.npy`
+  without pickles, every `.zarray` checked, a compressed entry refused.
+* **The end of the run.** The done panel gains `bundle`, `size` and `upload`: the form opened in the
+  default browser on a desktop (not over SSH: macOS, Windows, or Linux with a display; text
+  browsers refused), else the address to open. The log ends with a `--- Case bundle ---` block: the file,
+  its size, the size of each kind of piece, the notes and the seconds it cost. The record gains
+  nothing. A failure or Ctrl-C still finishes the bundle (`failed`, `stopped`; the browser opens
+  only after a failure); SIGTERM deletes it. An error in the sharing code never fails the run: it
+  turns sharing off with one warning, `the case bundle was left out: <Type>: <message>`.
+* **Measured** (EXP-021, the four test stacks). Without `--share` the volume, graph, removed graph
+  and record are byte-identical to 1.14.0's (the record apart from `image_fill`, added in 1.14.1);
+  with it they are byte-identical to the run without it, and every bundle replays to
+  byte-identical graphs and record. Bundles: curated 1.4 GB, MaleMeiosis 1.4 GB, FemalePN 1.9 GB,
+  Monopoles 7.7 GB (at the 8 GB budget: the every-end boxes of all sections and then one cut's
+  seam-end boxes left out, each with a note). Extra time of a shared run, with nothing else
+  running: FemalePN 36 s (14 %), Monopoles 178 s (27 %).
+
+**`pandorica replay BUNDLE OUTPUT [--json]`** reruns a bundle with its own settings (a setting this
+version does not take is dropped, a missing one takes its default; each is a note) and prints a
+`replay` panel: the verdict (`same as the bundle`, or what differs), the check file, the report and
+the log. OUTPUT gets the graphs, `stitch_record.json`, `stitch_log.txt`, `stitch_report.html` and
+`replay_check.txt`, never a volume; the bundle's inputs are extracted to `OUTPUT/.bundle_inputs/`
+(emptied first). `replay_check.txt` compares the graphs byte for byte, the record byte for byte once
+`pandorica_version` is set equal, and per cut lists the joins added and removed and the largest
+move of the pose (Å and degrees); when the bundle was made on another machine (system, processor,
+linear-algebra library, thread settings) the verdict says that last-digit differences are expected.
+The command exits 0 whether or not the result differs; `--json` prints the comparison instead. A
+folder holding a stitch run's results (`stitch_record.json` without `replay_check.txt`) is refused
+before anything is written; an earlier replay's folder may be reused. A read of anything the bundle
+does not hold stops the replay (`cannot replay`, exit 1) naming the section and the planes or box.
+
+```bash
+pandorica replay ~/cases/pandorica_case_2026-12-14_091200.zip ~/cases/replay_FemalePN
+```
+
+**`pandorica bench FOLDER [--out DIR] [--against EARLIER] [--json]`** replays every `*.zip` of
+FOLDER into `OUT/<bundle name>/` (default OUT: `FOLDER/bench_<version>_<YYYY-MM-DD_HHMM>`) and
+prints one table per bundle: per cut the joins `before → now`, added and removed; with
+`<bundle name>.truth.json` next to the bundle, a second table of recall, precision and F1
+`before → now` per cut and for all cuts (`score_joins`, as `pandorica score`). "Before" is the
+bundle's own record, or with `--against` that of an earlier bench on this machine (its folder or
+`bench.json`), so a difference the machine makes is not blamed on the code. A bundle that needs
+data it does not hold is one line, `needs data the bundle does not hold: …`, and the bench goes
+on. Everything, each replay's record included, goes to `OUT/bench.json`; `--json` prints it.
+
+```bash
+pandorica bench ~/cases               # writes ~/cases/bench_1.15.0_<date>_<time>/
+pandorica bench ~/cases --against ~/cases/bench_1.15.0_2026-12-14_1012
+```
+
+**`pandorica truth MARKS BUNDLE [--out FILE] [--force]`** turns the seam inspector's marks on a
+bundle's stitched graph into a truth file in the `pandorica score` format, by default
+`<bundle name>.truth.json` next to the bundle, where `bench` finds it (an existing file is replaced
+only with `--force`). The seam inspector is a separate local tool (`napari_general`, not part of
+pandorica); `inspect-seams CASE.zip` opens a bundle there after `uv sync --extra bundle`, rendering
+the crops with the builder below. Rules (`share/truth.py`): `connect` across one seam is a join,
+once; `real_end` an unmatched end; a tip used twice, or a join its partner's own mark contradicts,
+is skipped with the reason; `connect` inside one section, `not_traced` and `unsure` are listed
+under `review`. Ends are named as the record names them, also where a chain holds two pieces of one
+section (the graph's `PieceId`). Marks made on another graph are refused (the SHA-1 of its
+vertices). The command prints the file, the counts of joins and real ends, the review counts and
+each skipped mark.
+
+```bash
+pandorica truth ~/cases/pandorica_case_2026-12-14_091200_seam_review.json \
+    ~/cases/pandorica_case_2026-12-14_091200.zip
+```
+
+**The stitched-box builder** (`share/stitched.py`):
+`StitchedView(geometry, source).render(lo, hi, lenient=False)` gives any box of the stitched
+volume from full-resolution section boxes (a bundle's `full` arrays, `bundle_source`, or real
+volumes, `volume_source`) through the export's own per-slice step (`_warp_window`, shared with
+`_warp_volume_zblend`). An inspector box takes about 0.5–0.7 s on the curated stack; on Monopoles
+(4,096-pixel sections) the first box in a section takes about 5 s and the next ones near it under
+1 s, because the builder keeps the inverse warp of every slice it works out, up to
+`FIELD_CACHE_BYTES` (256 MiB) a section, and always every `KEEP_EVERY`-th (16th). It is exact
+on the machine and linear-algebra library that made the bundle: against a volume written on the
+processor (`--no-use-gpu`) 0 of 8.76 million voxels differ (macOS, Accelerate); against one
+written on the graphics processor, voxels differ by at most one grey level (the card truncates
+where the processor rounds). With OpenBLAS the tests check at most one grey level in at most
+0.1 % of voxels. Strict, a voxel the source lacks raises `MissingBundleData`; `lenient=True` (the
+inspector) fills it with 0 and returns a coverage mask.
+
 ## Module map
 
 ```
@@ -518,8 +643,20 @@ amira            Amira volumes (every image type), spatial graphs, SerialSection
 mrc              MRC reader and writer (no library)
 tiff             TIFF stack reader (OpenCV)
 imod             IMOD binary model reader and writer, model-on-volume checks
-volume           extension -> reader dispatch; graph points against a volume
+volume           extension -> reader dispatch; graph points against a volume; the read recorder
+                 (recording) and the bundle overlay (volume_overlay) behind open_volume_file
 _raw             shared lazy slab reader (RawVolume), placeholder pixel size, 32-bit header values
+
+pandorica.share (the case bundle of --share, 1.15.0):
+terms            the data-sharing terms, the question, Consent, the upload form and contact address
+browser          the upload form opened only on a desktop
+session          ShareSession: one run's bundle, from opening it to finishing it
+capture          ReadRecorder and RecordingVolume, the box planner and budget, the taps, the
+                 export's hooks (ShareHooks), the export geometry
+store, bundle    Zarr version 2 arrays in an uncompressed ZIP; BundleWriter and Bundle
+replay           BundleVolume, BundleCrops, replay and the comparison (pandorica replay)
+stitched         the stitched-box builder (StitchedView)
+bench, truth     pandorica bench; seam-inspector marks to a truth file (pandorica truth)
 ```
 
 ## Related work

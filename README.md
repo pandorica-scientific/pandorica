@@ -86,6 +86,55 @@ interface's pose error against the hand-recorded `coarse_gt.json`:
 pandorica score <input_dir>/stitched_output SerialSectionStack.am --data <input_dir>
 ```
 
+## Sharing a case
+
+When a stitch goes wrong on your data, you can share the case with us without sending your
+volumes. Add `--share`:
+
+```bash
+pandorica stitch --input-dir <input_dir> --share
+```
+
+**Not available yet.** Sharing needs an upload form and a contact address, set in
+`pandorica/share/terms.py` (`UPLOAD_FORM_URL`, `CONTACT`). Until both are set, `--share` prints
+`--share is not available in this build: no upload form is set.` and the run goes on without it.
+
+Before anything runs, the terminal shows the data-sharing terms (version 1) in full and asks you to
+type `y` or `yes` to agree, or `n` or `no` to run as normal. Read them there: they are the only
+wording that counts (they are also in [`pandorica/share/terms.py`](pandorica/share/terms.py) and
+saved in every bundle as `terms.txt`). The question is asked only in a terminal, with the run in
+the foreground: a cluster job or a pipeline goes on without `--share`.
+
+With your agreement the run also saves one ZIP file, the case bundle, in the output folder:
+`pandorica_case_<YYYY-MM-DD_HHMMSS>.zip`. It holds your microtubule graphs and the file headers; a
+copy of every section at a quarter of its resolution, and the image slices the stitch read;
+full-resolution boxes around microtubule ends near each cut (on a dense stack, up to about half of
+your volume); and the run's log, record and report. A bundle can be several gigabytes (1.4 to 7.7
+GB on our four test stacks). Above 8 GB the run leaves out boxes, the least useful first, and
+names each in the bundle and the log. Your home folder is written as `~` in its
+paths. At the end the run opens the upload form in your browser, or prints its address when there
+is no desktop (for example over a remote SSH connection). **pandorica sends nothing itself:** you
+decide whether to upload the bundle. A run that fails, or that you stop with Ctrl-C, still saves
+its bundle. Without `--share`, or with a no, the run saves nothing extra. With it, the stitched
+volume, the graphs and the record are the same bytes as without it. On our test stacks the run
+took 14 % longer on a mid-sized stack (36 s) and 27 % longer on a dense one (3 minutes)
+([EXP-021](docs/experiments/EXP-021-share-case-bundle.md)).
+
+Three commands work on bundles, mainly for the people who develop pandorica:
+
+```bash
+pandorica replay pandorica_case_<date>.zip <output_dir>   # rerun the case without the volumes
+pandorica bench <folder_of_bundles>                       # rerun every bundle in a folder
+pandorica truth <marks>.json pandorica_case_<date>.zip    # seam-inspector marks to a truth file
+```
+
+`replay` writes the graphs, the record, the log and the report page (no volume) and
+`replay_check.txt`, which says whether the result is the same as the bundle's, cut by cut. `bench`
+lists, for each bundle and cut, the joins before and now and, when `<bundle name>.truth.json` lies
+next to the bundle, recall, precision and F1 before and now. `truth` turns the marks made on a
+bundle in the seam inspector (a separate tool, not part of this package) into such a truth file.
+Details: [`pandorica/stitch/README.md`](pandorica/stitch/README.md#sharing-a-case---share-replay-bench-and-truth).
+
 ## Citation
 
 If `pandorica` contributes to a publication or presentation, please cite the

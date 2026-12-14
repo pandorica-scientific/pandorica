@@ -2,7 +2,7 @@
 
 This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
 release on PyPI, which checks it passes on the way, and where each record of it is kept. It
-describes the process as it ran for 1.8.0 to 1.14.1.
+describes the process as it ran for 1.8.0 to 1.15.0.
 
 ## Who does what
 
@@ -59,6 +59,19 @@ The rubber-duck review sends questions that only the maintainer can answer back 
 | Production scan | The branch is searched for duplicated code, compatibility shims nothing uses any more, names that no longer exist, and leftovers from the work. | a clean-up commit |
 | Pull request | One pull request per release, from `release/X.Y.Z` to `main`. CI must pass. The maintainer merges. | the pull request |
 
+1.15.0 (sharing a case) ran the build task by task. The design was approved with the maintainer's
+own words kept in it (the flag's name, the wording of the terms, the upload by form). The plan was
+reviewed, and before any code a check compared the names and signatures each task shares with
+others; three mismatches were decided as rulings. Ten build tasks followed, each built test first
+by one agent and then reviewed by another, once for what the design asks and once for code
+quality; a task was complete only when its review came back clean, after one round of fixes where
+one was needed, and the minor findings left were written down. A reviewer that had seen none of
+the work then read the whole branch; its findings, among them that the terms understated what a
+bundle holds, were fixed in one wave with a test each and reviewed again. The validation on the
+four real stacks is EXP-021, and the tests of the replay and the stitched-box builder ran once in
+a Linux container with OpenBLAS before CI. Nothing was committed until the release: each task left
+a snapshot of the files instead, and its review read the difference between two snapshots.
+
 ## Branches and versions
 
 ```mermaid
@@ -86,7 +99,9 @@ gitGraph
     checkout release-1.14.0
     commit id: "density in the clean-up (EXP-018, EXP-019)"
     commit id: "run report (EXP-020), 1.14.1"
-    commit id: "docs 1.14.1, in review"
+    commit id: "docs 1.14.1"
+    commit id: "case bundle (EXP-021), 1.15.0"
+    commit id: "docs 1.15.0, in review"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
@@ -97,7 +112,8 @@ gitGraph
   earlier work on the branch gets its own commit before new work starts. A branch can end in a
   later version than its name: `release/1.11.0` grew a speed-up and was released as 1.12.0, and
   1.11.0 was never published; its changelog block became part of 1.12.0's. In the same way
-  `release/1.14.0` grew the run report and is released as 1.14.1.
+  `release/1.14.0` grew the run report (1.14.1) and then the case bundle, and is released as
+  1.15.0: 1.14.1 was not published on its own, and its changes ship in 1.15.0.
 - Work that was measured and not shipped stays on its own branch with its experiment record (for
   example `item3/whole-stack-decision`, EXP-008).
 - The version lives in one place, `pandorica/_version.py`. `python scripts/sync_version.py` copies
@@ -151,6 +167,11 @@ with a GitHub security alert.
   compared on macOS, where numpy uses Apple's Accelerate; with OpenBLAS (CI on Linux) the tests
   compare the decisions exactly and the numbers to a tolerance (`tests/rounding.py`), because
   OpenBLAS rounds some products differently by processor and by thread count.
+- **Users' cases can be rerun** (1.15.0). A case bundle from `pandorica stitch --share` reruns
+  without its volumes (`pandorica replay`), to the same bytes on the machine that made it;
+  `pandorica bench` reruns a folder of bundles with the current code and scores them against a
+  truth file when there is one, so a shared case can serve as a regression test the way the
+  curated stack does. The tests never open a browser or a window.
 
 ## Data, scratch work and privacy
 
@@ -159,6 +180,10 @@ with a GitHub security alert.
 - Throwaway work goes to `scratch-workspace/` in the repository, which git ignores.
 - Designs, plans and the build ledger stay local; the experiment records, the changelog and the
   pull request carry what others need.
+- Case bundles that users upload hold their unpublished data under the terms they agreed to
+  (`pandorica/share/terms.py`): like the datasets they never go into git, and they are deleted
+  when the user asks. pandorica reads them as untrusted files (entries only by the names the
+  manifest lists, no pickles, every array header checked, compressed entries refused).
 
 ## How the code fits together
 
@@ -180,6 +205,11 @@ flowchart LR
     L -. steps, warnings .-> RJ
     P -. cuts .-> RJ
     X -. faces, ends, warp .-> RJ
+    SH["share, with --share<br/>a recorder on the volume reads,<br/>taps on the export's slices<br/>→ case bundle, one ZIP"]
+    RD -. planes read .-> SH
+    X -. plan, slices, density blocks .-> SH
+    SH --> RB["pandorica replay, bench<br/>rerun bundles without the volumes,<br/>stitched-box builder"]
+    TR["pandorica truth<br/>seam-inspector marks → truth file"] --> RB
 ```
 
 The stitcher's own stages are described in [`HOW_IT_WORKS.md`](../pandorica/stitch/HOW_IT_WORKS.md)
