@@ -20,7 +20,7 @@ from pandorica.stitch import cli as stitch_cli
 from pandorica.stitch.cli import run_stitch
 from pandorica.stitch.dataset import Dataset, Section
 from pandorica.stitch.report import view
-from pandorica.stitch.report.journal import RunTerminated, strip_time
+from pandorica.stitch.report.journal import HINT_PREFIX, RunTerminated, strip_time
 from tests.test_cli_refine import _graph_stack, _line, _memory_stack
 
 _TIMED = re.compile(r"^\[\d+:\d\d:\d\d\.\d\] ")
@@ -90,6 +90,45 @@ def test_the_default_terminal_view_gets_no_new_lines(tmp_path):
     for hidden in ("--- Resources ---", "--- Environment ---", "pairs joined by the decision"):
         assert not any(hidden in line for line in lines), hidden
     assert any(line.startswith("  refine end:") for line in lines)
+
+
+def test_every_cut_line_has_a_mark_and_says_joined(tmp_path):
+    _, lines = _run(tmp_path)
+    cuts = [line for line in lines if re.match(r"^  [✓!✗] sec\d+ → sec\d+   ", line)]
+    assert len(cuts) == 2
+    assert all(re.search(r"   (not )?joined · \d+% matched", line) for line in cuts)
+    assert not any("connected" in line for line in lines)
+
+
+def test_the_headings_get_their_explanation_once(tmp_path):
+    _, lines = _run(tmp_path)
+    joints = lines.index("--- Joints ---")
+    assert lines[joints + 1].startswith(HINT_PREFIX + "matched: the share of microtubule ends")
+    assert sum(line.startswith(HINT_PREFIX + "matched:") for line in lines) == 1
+    loaded = next(k for k, line in enumerate(lines) if line.startswith("--- Loaded "))
+    assert lines[loaded + 1] == HINT_PREFIX + "MTs: microtubules traced in each section's graph."
+
+
+def test_the_log_has_no_terminal_only_lines(tmp_path):
+    _run(tmp_path)
+    log = "\n".join(_log(tmp_path))
+    assert HINT_PREFIX not in log and "the share of microtubule ends" not in log
+    assert not any(mark in log for mark in ("✓", "✗"))
+
+
+def test_the_run_returns_the_page_s_verdict(tmp_path):
+    written, lines = _run(tmp_path)
+    assert written["verdict"]["headline"] == "All 2 cuts joined."
+    assert written["verdict"]["to_check"] == []
+    assert not any("verdict" in line for line in _log(tmp_path) + lines)
+
+
+def test_the_command_shows_the_result_before_the_done_panel(tmp_path):
+    _graph_stack(tmp_path / "graphs")
+    args = ["--output-dir", str(tmp_path / "out"), "--workers", "1", "--no-use-gpu"]
+    res = CliRunner().invoke(cli.main, ["stitch", "--input-dir", str(tmp_path / "graphs"), *args])
+    assert res.exit_code == 0, res.output
+    assert res.output.index("All 2 cuts joined.") < res.output.index("─ done ─")
 
 
 def test_a_failing_step_leaves_a_log_and_a_page_and_raises(tmp_path, monkeypatch):

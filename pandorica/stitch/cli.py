@@ -190,6 +190,112 @@ def _guard_lines(guard: list[dict | None], labels: list[str]) -> list[str]:
     return lines
 
 
+# What a block's numbers mean, one or two lines under its heading in the terminal (never in the
+# log): the words of docs/superpowers/specs/2026-12-14-terminal-readability-design.md.
+_HINTS = {
+    "loaded": ("MTs: microtubules traced in each section's graph.",),
+    "clean-up": (
+        "Fixes to the traced microtubules before they are joined; counts only, nothing to act on.",
+    ),
+    "image-poses": (
+        "A first guess of each cut's rotation and shift, from the images.",
+        "agree: the share of image patches that fit it; 20–90% is usual. The microtubules check "
+        "the guess next.",
+    ),
+    "mt-warp": ("Fits each cut to the microtubule ends; cuts finish in any order.",),
+    "mt-solve": (
+        "Finds each cut's rotation and shift from the microtubule ends, then fits the warp; cuts "
+        "finish in any order.",
+    ),
+    "joints": (
+        "matched: the share of microtubule ends joined across the cut; 60–90% is usual; under "
+        "30% the cut is not joined.",
+    ),
+    "rescue": (
+        "Where the image rotation was wrong, the microtubules' rotation was used. Nothing to do.",
+    ),
+    "scale-gate": ("Where the image stretch made the match worse, it was dropped. Nothing to do.",),
+    "image-only": (
+        "Rotation and shift from the images alone: no microtubules check them, so look at any "
+        "cut marked !.",
+        "agree: the share of image patches that fit it; 20–90% is usual.",
+    ),
+    "fill": (
+        "Aligns the areas without microtubules from the image. A refused cut keeps the "
+        "microtubule warp; that is normal.",
+    ),
+    "fill-image-only": (
+        "Aligns each cut from the image. A refused cut keeps the rotation and shift; that is "
+        "normal.",
+    ),
+}
+
+
+def _pose_line(info: dict, use_mt: bool) -> tuple[str, bool]:
+    """One cut's line under the image poses, and whether it is marked: ``!`` only where the
+    image step was unsure or too few image patches agreed (the microtubules check every pose
+    next; agree alone says nothing of right or wrong)."""
+    lbl = info["label"].replace("->", " → ")
+    sh = info["shift"]
+    bits = [f"rotate {info['rot']:+.1f}°", f"shift {abs(sh[0]):.0f}×{abs(sh[1]):.0f} px"]
+    if info.get("aniso_committed"):
+        bits.append(f"stretch {info['sx']:.2f}×{info['sy']:.2f}")
+    unsure = bool(info.get("flagged"))
+    few = not info.get("trans_ok", True)
+    line = (
+        f"  {'!' if unsure or few else ' '} {lbl}   {', '.join(bits)}   ({info['agree']:.0%} agree)"
+    )
+    if unsure or few:
+        why = [w for w, on in (("unsure", unsure), ("too few image patches agreed", few)) if on]
+        then = "the microtubules check it next" if use_mt else "look at this seam"
+        line += f"   {'; '.join(why)}; {then}"
+    return line, unsure or few
+
+
+def _cut_line(
+    row: dict,
+    *,
+    rescue: tuple[float, float] | None = None,
+    stretch_dropped: bool = False,
+    refused: int = 0,
+    rotation_unsure: bool = False,
+) -> str:
+    """One cut's line in the default view (the dense coarse/rel/match/warp/QC table goes to the
+    log): a mark (✗ not joined; ! joined with a change worth knowing: the microtubules'
+    rotation used (``rescue``: the image's and the microtubules' angles), the warp left out,
+    joins refused by the crossing guard; ✓ joined), the matched % and what the run did."""
+    lbl = row["interface"].replace("->", " → ").strip()
+    notes = [row["reasons"]] if not row["chained"] and row["reasons"] else []
+    warn = False
+    if rescue is not None:
+        notes.append(
+            f"the image rotation ({rescue[0]:+.1f}°) was wrong; the microtubules set "
+            f"{rescue[1]:+.1f}°"
+        )
+        warn = True
+    elif rotation_unsure:
+        notes.append(
+            "rotation unsure; the microtubule match confirmed it"
+            if row["chained"]
+            else "the rotation was unsure too"
+        )
+    if stretch_dropped:
+        notes.append("image stretch dropped")
+    if row["chained"] and not row["warp_ok"]:
+        notes.append("warp left out (too twisty); the volume keeps the rotation and shift")
+        warn = True
+    if refused:
+        notes.append(f"crossing guard refused {refused} join{'' if refused == 1 else 's'}")
+        warn = True
+    if row["chained"]:
+        mark, state = ("!" if warn else "✓"), "joined"
+    else:
+        mark, state = "✗", "not joined"
+    return f"  {mark} {lbl}   {state} · {row['match_frac'] * 100:.0f}% matched" + "".join(
+        f" · {n}" for n in notes
+    )
+
+
 # The export's progress messages (by their start) and the part of the export each begins,
 # for the Time and Resources tables; ``None`` ends the last part.
 _EXPORT_PARTS = (
@@ -496,7 +602,9 @@ def run_stitch(
         Nothing is sent. The data-sharing terms are shown first and need your agreement.
     :param log: line logger (default ``print``); receives each terminal line.
     :return: dict with output paths (``page`` is the report page, ``stitch_report.html``;
-        ``log`` is ``stitch_log.txt``), the log's text (``report``) and the run's seconds.
+        ``log`` is ``stitch_log.txt``), the log's text (``report``), the run's seconds, and
+        ``verdict``: the page's verdict (``headline``, ``sub``, ``to_check``, ``checked``), which
+        the command shows as its Result panel.
 
     The output folder gets ``stitch_log.txt``, written line by line as the run goes (each
     line starts with the time since the start), and ``stitch_report.html``, a page rebuilt
@@ -648,7 +756,7 @@ def _run_stitch(
     imod_objects = args["imod_objects"]
     dev = args["dev"]
     t0 = time.perf_counter()
-    _say, _dev, _clean = journal.say, journal.detail, journal.clean
+    _say, _dev, _clean, _hint = journal.say, journal.detail, journal.clean, journal.hint
     facts = journal.facts
     facts["stack"] = _stack_name(input_dir)
     facts["device"] = device
@@ -700,19 +808,15 @@ def _run_stitch(
         _dev("")
 
     def _coarse_clean(info):
-        # One readable line per interface in the default view; the full "[image-pose] …"
-        # line is recorded via _dev / the log file.
-        lbl = info["label"].replace("->", " → ")
-        sh = info["shift"]
-        bits = [f"rotate {info['rot']:+.1f}°", f"shift {abs(sh[0]):.0f}×{abs(sh[1]):.0f} px"]
-        if info.get("aniso_committed"):
-            bits.append(f"stretch {info['sx']:.2f}×{info['sy']:.2f}")
-        line = f"  {lbl}   {', '.join(bits)}   ({info['agree']:.0%} agree)"
-        flagged = bool(info.get("flagged") or not info.get("trans_ok", True))
-        if flagged:
-            line += "   — REVIEW (verify visually)"
+        # One readable line per interface in the default view (see _pose_line); the full
+        # "[image-pose] …" line is recorded via _dev / the log file.
+        line, flagged = _pose_line(info, use_mt)
         _clean(line)
         image_cuts[info["label"]] = {"rot": float(info["rot"]), "flagged": flagged}
+
+    def _explain(key):
+        for line in _HINTS[key]:
+            _hint(line)
 
     def _image_log(line):
         _dev(line)
@@ -720,21 +824,6 @@ def _run_stitch(
             facts.setdefault("image_lines", []).append(str(line).strip())
 
     image_cuts: dict[str, dict] = {}
-
-    def _joint_status(row):
-        # One readable status line per joint in the default view (replaces the dense
-        # coarse/rel/match/warp/QC table, which goes to _dev / the log file).
-        lbl = row["interface"].replace("->", " → ").strip()
-        m = f"{row['match_frac'] * 100:.0f}% matched"
-        if not row["chained"]:
-            _clean(
-                f"  REVIEW  {lbl}   not connected · {m}"
-                + (f" · {row['reasons']}" if row["reasons"] else "")
-            )
-        elif not row["warp_ok"]:
-            _clean(f"  {lbl}   connected · {m} · warp too twisty — kept coarse alignment")
-        else:
-            _clean(f"  {lbl}   connected · {m} · warp applied")
 
     # --- load -------------------------------------------------------------- #
     journal.begin("load", "Loading the sections", header=False)
@@ -760,6 +849,7 @@ def _run_stitch(
     use_mt = n_graph == len(ds)
     t_load = time.perf_counter() - t
     _say(f"--- Loaded {len(ds)} sections ({', '.join(ds.names)}) ---")
+    _explain("loaded")
     for s in ds.sections:
         _say(f"  {s.name:>16}: {s.n_mts:5d} MTs   {s.describe()}")
     facts["sections"] = [
@@ -821,6 +911,7 @@ def _run_stitch(
         refine_start = refine_sections(ds, refine, smooth=refine_settings.SMOOTH_AT_START)
         t_refine = time.perf_counter() - t
         _say("--- Track clean-up before the joins (--refine-tracks) ---")
+        _explain("clean-up")
         for line in _start_lines(refine_start, ds.names):
             _say(line)
         _dev(f"  settings: {_settings_text(refine)}")
@@ -866,6 +957,7 @@ def _run_stitch(
                     "--- Coarse poses from image (rotation + shift + anisotropic scale; "
                     "applied to MTs) ---"
                 )
+                _explain("image-poses")
                 _dev(
                     "    NOTE: the inter-section ROTATION is image-derived; the MT match "
                     "fraction below validates it (a wrong rotation collapses the match)."
@@ -882,6 +974,7 @@ def _run_stitch(
                 _say("")
                 journal.begin("mt-warp", "Microtubule warp", header=False)
                 _say("--- MT fine residual warp (relative to the image coarse; live) ---")
+                _explain("mt-warp")
                 _ts = time.perf_counter()
                 result = stitch_sections(
                     coords,
@@ -897,6 +990,7 @@ def _run_stitch(
             else:
                 journal.begin("mt-warp", "Microtubule warp", header=False)
                 _say("--- No volumes: MT pose solve (coarse rotation -> register; live) ---")
+                _explain("mt-solve")
                 _ts = time.perf_counter()
                 result = stitch_sections(
                     coords,
@@ -935,8 +1029,11 @@ def _run_stitch(
                 for iface in result.base.interfaces
             ]
             _say("--- Joints ---")
+            _explain("joints")
             rows = stitch.interface_rows(result, ds)
-            for row in rows:
+            rescued = {r[0]: r for r in result.rescues}
+            gated = {g[0] for g in result.scale_gates}
+            for k, row in enumerate(rows):
                 _dev(
                     f"  {row['interface']:>16}: coarse={row['coarse_deg']:+7.1f}°  "
                     f"rel={row['relative_deg']:+7.2f}°  match={row['match_frac'] * 100:4.0f}%"
@@ -953,7 +1050,17 @@ def _run_stitch(
                         else ""
                     )
                 )
-                _joint_status(row)
+                rescue = rescued.get(k)
+                _clean(
+                    _cut_line(
+                        row,
+                        rescue=None if rescue is None else (rescue[1], rescue[2]),
+                        stretch_dropped=k in gated,
+                        refused=len((interface_guard[k] or {}).get("refused", [])),
+                        rotation_unsure=bool(row["hybrid_flag"])
+                        or image_cuts.get(row["interface"].strip(), {}).get("flagged", False),
+                    )
+                )
             for k, pairs in enumerate(chain_pairs):
                 label = ds.interface_label(k).replace("->", " → ")
                 _dev(f"  {label}: {len(pairs)} pairs joined by the decision")
@@ -1001,6 +1108,7 @@ def _run_stitch(
                     f"--- MT rotation rescue: {len(result.rescues)} interface(s) where "
                     "the image coarse rotation failed (the dense MTs re-estimated it) ---"
                 )
+                _explain("rescue")
                 for k, img_a, mt_a, img_m, mt_m, aniso in result.rescues:
                     aniso_s = (
                         f"  aniso=({aniso[0]:.3f},{aniso[1]:.3f})" if aniso is not None else ""
@@ -1028,6 +1136,7 @@ def _run_stitch(
                     "image-coarse scale was dropped (the dense MTs matched better "
                     "rotation-only — an overfit stretch that warps the volume corner) ---"
                 )
+                _explain("scale-gate")
                 for k, det, m_full, m_rot in result.scale_gates:
                     _say(
                         f"  {ds.interface_label(k):>16}: image scale det={det:.3f} "
@@ -1055,6 +1164,7 @@ def _run_stitch(
             _say("! and prefer providing *_spatialGraph.am (MT-based) when possible.")
             _say("!" * 71)
             _say("--- Image-only coarse poses (weighted-RANSAC rigid: rotation + shift) ---")
+            _explain("image-only")
             _ts = time.perf_counter()
             poses = image_only_poses(
                 ds,
@@ -1121,6 +1231,7 @@ def _run_stitch(
             facts["image_fill"] = {"outcomes": fill_outcomes}
             t_fill = time.perf_counter() - t
             _say(f"--- Image-fill: {fill.summary()} (metric={method}) ---")
+            _explain("fill" if use_mt else "fill-image-only")
             _say(f"  settings: {fill.settings.describe()}")
             for note in fill.notes():
                 _say(f"  note: {note}")
@@ -1281,4 +1392,8 @@ def _run_stitch(
     with open(journal.path, encoding="utf-8") as f:
         written["report"] = f.read()
     written["seconds"] = total
+    # The page's verdict, for the command's Result panel; not a file, so set after the
+    # Outputs block and the bundle.
+    with suppress(Exception):  # the report never stops a run
+        written["verdict"] = view.verdict(journal, rep["record"])
     return written

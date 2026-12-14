@@ -739,6 +739,12 @@ def _details(journal) -> dict:
     }
 
 
+def verdict(journal, record: dict | None) -> dict | None:
+    """The page's verdict: its headline, the things to check and the things the run checked
+    itself. The command shows it again at the end of the run, in the terminal."""
+    return _verdict(journal, record)
+
+
 def build_view(journal, monitor=None, seams=None, record=None, written=None, folder=None) -> dict:
     """Everything the page shows, as plain data (see the module's description)."""
     # A keeper that failed is not read at all: what it holds may be partial.

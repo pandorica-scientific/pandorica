@@ -823,10 +823,10 @@ my_stack/                       the same with MRC and IMOD
       <li><strong>Too few tips.</strong> A cut with fewer than 2 tips on a face, or fewer than 2 joins, is treated as image-only: accepted, not connected, no microtubule warp. Step 10 covers it.</li>
       <li><strong>One last filter for steep microtubules.</strong> A join between two nearly vertical tips has no usable direction in the plane to judge it by. If its shift differs from the median of its 8 nearest joins by more than 2 ρ, it is dropped from the list used to link microtubules. It has still helped to shape the warp.</li>
     </ul>
-    <p>In the terminal each cut gets one of three lines. The percentage is the share of joined tips from the table above. The values here are examples.</p>
-<pre>  sec01 → sec02   connected · 84% matched · warp applied
-  sec02 → sec03   connected · 61% matched · warp too twisty — kept coarse alignment
-  REVIEW  sec03 → sec04   not connected · 12% matched · low match fraction (0.12 &lt; 0.3)</pre>
+    <p>In the terminal each cut gets one line, starting with a mark: <code>✓</code> joined, <code>!</code> joined with something worth knowing (the microtubules' rotation used in place of the image's, the warp left out, or joins refused by the crossing guard), <code>✗</code> not joined. The percentage is the share of joined tips from the table above: green from 50 %, yellow from 30 %, red under 30 %, where the cut is not joined. The values here are examples.</p>
+<pre>  ✓ sec01 → sec02   joined · 84% matched
+  ! sec02 → sec03   joined · 61% matched · warp left out (too twisty); the volume keeps the rotation and shift
+  ✗ sec03 → sec04   not joined · 12% matched · low match fraction (0.12 &lt; 0.3)</pre>
     <p>The part ends with <code>overall accepted: True</code> only if every cut is accepted. The verdict is printed and logged. It does not change what is written.</p>
   </div>
   <div class="block">
@@ -1060,7 +1060,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
       <tr><td><code>Settings</code>, <code>Environment</code></td><td class="v">—</td><td>Every value of the run under its argument's name, so it can be repeated (<code>share</code> says <code>no</code>, or <code>yes</code> with the terms version and when they were agreed); then the command, the versions of pandorica and its main packages, numpy's linear-algebra library, the machine and its processor, the device and any thread settings.</td></tr>
       <tr><td><code>Loaded 5 sections</code></td><td class="v">1</td><td>Each section with its number of microtubules, its formats and its pixel size with where it came from; notes from loading; the formats read and written; then the path.</td></tr>
       <tr><td><code>Track clean-up before the joins</code></td><td class="v">2</td><td>How many exact copies, very short pieces and pieces lying on another were removed, how many points the jerk smoothing moved and at which threshold, and how many tracing breaks were joined; the sections whose lowest or highest point a removed piece held. Printed only with <code>--refine-tracks</code>, the default.</td></tr>
-      <tr><td><code>Coarse poses from image</code></td><td class="v">3, 4</td><td>One line per cut: rotation, shift, the stretch if one was kept, and the share of cells that agree.</td></tr>
+      <tr><td><code>Coarse poses from image</code></td><td class="v">3, 4</td><td>One line per cut: rotation, shift, the stretch if one was kept, and the share of cells that agree. In the terminal a cut the image step was unsure of is marked <code>!</code>, and agree is dim: on its own it says nothing of right or wrong (FemalePN's right rotations had 23–32 %).</td></tr>
       <tr><td><code>MT fine residual warp</code></td><td class="v">5 to 8</td><td>One <code>aligning</code> line per cut while it is worked on, and <code>re-aligning</code> for a cut that step 9 sent back.</td></tr>
       <tr><td><code>Joints</code></td><td class="v">6, 8</td><td>The verdict line of every cut; a <code>crossing guard</code> line for each cut where the guard of step 6 changed a join (swapped, reassigned, refused); then <code>overall accepted</code>.</td></tr>
       <tr><td><code>MT rotation rescue</code>, <code>MT scale-gate</code></td><td class="v">9</td><td>Printed only when step 9 changed a cut: the angle or the match before and after.</td></tr>
@@ -1073,6 +1073,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
     </tbody>
   </table>
   </div>
+  <p>The terminal shows the same headings with two additions that are not in the log: a dim line under most headings saying what its numbers mean, and, after a finished run, a <strong>Result</strong> panel with the report page's verdict: the headline (for example <code>All 10 cuts joined.</code>), each thing to check marked <code>!</code> with where to look, the things the run checked itself, and the page's path.</p>
 </section>
 
 <!-- ================================================================== -->

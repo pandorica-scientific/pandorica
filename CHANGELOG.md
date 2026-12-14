@@ -95,6 +95,15 @@ FemalePN 214 s (212 s).
     or SIGTERM (a cluster's time limit). The log ends with `--- Stopped ---`, the step, the error
     and the traceback; the page says it did not finish. On SIGTERM the worker processes are
     stopped too and the command exits with 143. The error is raised again, as before.
+  * *🔧 Changed*: **the terminal is easier to read on a first run.** Each cut's line starts with
+    a mark: ✓ joined, ! joined with something worth knowing (the microtubules' rotation used, the
+    warp left out, joins refused by the crossing guard), ✗ not joined; its matched % is green from
+    50 %, yellow from 30 % and red under 30 % (the join gate). A rotation the image step was
+    unsure of is marked !; agree is shown dim, as it says nothing of right or wrong by itself (all
+    of FemalePN's right rotations had 23–32 %). A dim line under each heading says what its
+    numbers mean. At the end a **Result** panel repeats the page's verdict: what to check, what
+    the run checked itself, and where the page is (`run_stitch` returns it as `verdict`). Without
+    ✓ and ✗ in the console's encoding the marks are `ok` and `x`. The log does not change.
   * *🔧 Changed*: the done panel names the report page. `run_stitch` returns it as `page`;
     `written["report"]`, the log's text, now has the time at the start of each line
     (`pandorica.stitch.report.journal.strip_time` removes it).

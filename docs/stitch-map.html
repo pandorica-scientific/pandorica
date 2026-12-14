@@ -1007,7 +1007,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <li><b>Accepted</b> means every gating check passes; otherwise the interface is flagged and the reasons are logged. The run's overall verdict is "every interface accepted".</li>
         <li><b>Chainable</b> needs only the two match checks, so a joint whose warp failed can still link its microtubules.</li>
         <li>An interface with fewer than 2 ends on a face, or fewer than 2 pairs, is <b>image-only</b>: accepted, not chainable, no MT warp; the fill covers it.</li>
-        <li><b>In the terminal</b> each joint gets one line: <code>connected · warp applied</code>, <code>connected · warp too twisty — kept coarse alignment</code> (the MT warp is not applied; the fill warp still can be), or <code>REVIEW … not connected</code>. The full table always goes to <code>stitch_log.txt</code>; <code>--dev</code> also prints it.</li>
+        <li><b>In the terminal</b> each joint gets one line with a mark: <code>✓ … joined · 76% matched</code>; <code>! … joined</code> with what the run changed there (the microtubules' rotation used, the warp left out as too twisty, where the MT warp is not applied and the fill warp still can be, or joins refused by the crossing guard); or <code>✗ … not joined</code>. The matched % is green from 50 %, yellow from 30 % and red under 30 % (<code>qc_min_match_fraction</code>). A dim line under each heading says what its numbers mean, and a Result panel at the end repeats the page's verdict (<code>written["verdict"]</code>). The full table always goes to <code>stitch_log.txt</code>; <code>--dev</code> also prints it.</li>
       </ul>
     </div>
 

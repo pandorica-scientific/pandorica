@@ -34,13 +34,15 @@ from pathlib import Path
 
 import click
 from docstring_parser import parse as _parse_docstring
-from rich.console import Console
+from rich.console import Console, Group
+from rich.padding import Padding
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
 from pandorica._version import version as _VERSION
+from pandorica.stitch.report.journal import HINT_PREFIX
 
 warnings.simplefilter("ignore", UserWarning)
 
@@ -53,6 +55,47 @@ warnings.simplefilter("ignore", UserWarning)
 _SECTION_RE = re.compile(r"^---\s+(.*?)\s+---\s*$")
 _WARNING_LINE = "!"
 
+# Matched % on a cut line: under the stitcher's join gate (``CutSettings.qc_min_match_fraction``)
+# a cut is not joined; from MATCH_GOOD on it is as the test stacks' joined cuts (60-90 %).
+MATCH_GATE = 30
+MATCH_GOOD = 50
+# The mark that starts a cut or pose line, its style, and what a console without it prints.
+_MARKS = {"✓": ("bold green", "ok"), "!": ("bold yellow", "!"), "✗": ("bold red", "x")}
+_MARK_RE = re.compile(r"^  ([✓!✗]) ")
+_MATCHED_RE = re.compile(r"(\d+)% matched")
+_AGREE_RE = re.compile(r"\d+% agree")
+_NOT_JOINED_RE = re.compile(r"\bnot joined\b")
+
+
+def _matched_style(pct: int) -> str:
+    """The colour of a cut's matched %: red under the join gate, yellow below MATCH_GOOD."""
+    if pct < MATCH_GATE:
+        return "bold red"
+    if pct < MATCH_GOOD:
+        return "yellow"
+    return "green"
+
+
+# What a console without them prints for the characters a Windows code page lacks.
+_PLAIN = {"✓": "ok", "✗": "x", "→": "->"}
+
+
+def _marks_ok(console: Console) -> bool:
+    """Whether the console can print the marks ✓ and ✗ and the arrow → (a Windows code page
+    cannot)."""
+    try:
+        "".join(_PLAIN).encode(console.encoding or "utf-8")
+    except (LookupError, UnicodeEncodeError):
+        return False
+    return True
+
+
+def _plain(text: str) -> str:
+    """``text`` with ✓, ✗ and → spelled ``ok``, ``x`` and ``->``."""
+    for char, plain in _PLAIN.items():
+        text = text.replace(char, plain)
+    return text
+
 
 class _PrettyLog:
     """Stream the report lines emitted by ``run_stitch`` and render them with rich.
@@ -64,6 +107,10 @@ class _PrettyLog:
     * ``! ...`` lines (the run's warnings and the image-only warning block)
       collect into one yellow warning panel.
     * ``ok`` / ``FAIL`` / ``accepted`` tokens get green / red highlighting.
+    * A cut or pose line's mark (``✓`` / ``!`` / ``✗``) is green / yellow / red, its matched %
+      coloured by :func:`_matched_style`, its agree % dim (agree alone says nothing of right or
+      wrong). Without the marks in the console's encoding they print ``ok`` / ``!`` / ``x``.
+    * Lines starting with :data:`HINT_PREFIX` (what a block's numbers mean) are shown dim.
     * Any line whose first non-space character is ``#`` is **dropped** from
       the terminal — that's the banner/citation block, which the CLI already
       replaced with its own rich panel. The plain-text version still lands
@@ -74,6 +121,7 @@ class _PrettyLog:
     def __init__(self, console: Console) -> None:
         self.console = console
         self._warn_buf: list[str] = []
+        self._plain_marks = not _marks_ok(console)
 
     # ----- internal helpers ------------------------------------------------
 
@@ -81,7 +129,10 @@ class _PrettyLog:
         if not self._warn_buf:
             return
         text = "\n".join(self._warn_buf).strip()
-        self.console.print(Panel(text, title="warning", border_style="yellow", expand=False))
+        if self._plain_marks:
+            text = _plain(text)
+        # Text, never markup: a warning can name a path such as [/tmp].
+        self.console.print(Panel(Text(text), title="warning", border_style="yellow", expand=False))
         self._warn_buf = []
 
     def _style_status_tokens(self, line: str) -> Text:
@@ -95,6 +146,23 @@ class _PrettyLog:
         ):
             for m in re.finditer(rf"\b{re.escape(token)}\b", line):
                 styled.stylize(style, m.start(), m.end())
+        return styled
+
+    def _style_line(self, line: str) -> Text:
+        """A report line with its mark, matched %, agree % and status words styled."""
+        mark = _MARK_RE.match(line)
+        if self._plain_marks:
+            line = _plain(line)
+        styled = self._style_status_tokens(line)
+        if mark:
+            style, plain = _MARKS[mark.group(1)]
+            styled.stylize(style, 2, 2 + (len(plain) if self._plain_marks else 1))
+        for m in _MATCHED_RE.finditer(line):
+            styled.stylize(_matched_style(int(m.group(1))), m.start(), m.end())
+        for m in _AGREE_RE.finditer(line):
+            styled.stylize("dim", m.start(), m.end())
+        for m in _NOT_JOINED_RE.finditer(line):
+            styled.stylize("bold red", m.start(), m.end())
         return styled
 
     # ----- callback --------------------------------------------------------
@@ -120,14 +188,22 @@ class _PrettyLog:
         # Section dividers (``--- foo ---``) → rich.rule.
         m = _SECTION_RE.match(line)
         if m:
-            self.console.print(Rule(m.group(1), style="cyan"))
+            title = _plain(m.group(1)) if self._plain_marks else m.group(1)
+            self.console.print(Rule(Text(title), style="cyan"))  # Text: brackets as they are
             return
 
         if line == "":
             self.console.print()
             return
 
-        self.console.print(self._style_status_tokens(line))
+        if line.startswith(HINT_PREFIX):
+            # Wrapped lines keep the indent.
+            hint = line[len(HINT_PREFIX) :]
+            hint = Text(_plain(hint) if self._plain_marks else hint, style="dim")
+            self.console.print(Padding(hint, (0, 0, 0, 2), expand=False))
+            return
+
+        self.console.print(self._style_line(line))
 
     # ----- lifecycle -------------------------------------------------------
 
@@ -151,6 +227,48 @@ def _startup_panel(console: Console, input_dir: str, output_dir: str | None) -> 
     body.append(f"input_dir : {input_dir}\n")
     body.append(f"output_dir: {out}")
     console.print(Panel(body, title="PANDORICA", border_style="cyan", expand=False))
+
+
+def _result_view(written: dict, plain: bool = False) -> Panel | None:
+    """The Result panel: the report page's verdict (``written["verdict"]``), each thing to check
+    marked ``!`` with where to look, each thing the run checked itself as one dim line, and the
+    page's path; ``None`` without a verdict. Yellow when there is something to check. With
+    ``plain``, → is spelled ``->`` (a console that cannot print it)."""
+    v = written.get("verdict")
+    if not v:
+        return None
+    spell = _plain if plain else str
+    head = Text(spell(v["headline"]), style="bold")
+    if v.get("sub"):
+        head.append(" " + spell(v["sub"]))
+    grid = Table.grid(padding=(0, 1))
+    grid.add_column(no_wrap=True)
+    grid.add_column()
+    for item in v.get("to_check", []):
+        cell = Text(spell(item["what"]))
+        where = item.get("where") or ""
+        if item.get("table"):  # the page shows the list; here only where to find it
+            where = where.rstrip(" :.") + "; the list is in the report page."
+        if where:
+            cell.append("\n" + spell(where), style="dim")
+        grid.add_row(Text("!", style="bold yellow"), cell)
+    for item in v.get("checked", []):
+        cell = Text(spell(item["bold"]), style="bold")
+        cell.append(spell(item["rest"]), style="dim")
+        grid.add_row(Text("·", style="dim"), cell)
+    parts = [head]
+    if grid.row_count:
+        parts += [Text(""), grid]
+    if written.get("page"):
+        parts += [Text(""), Text(f"Details: {written['page']}")]
+    border = "yellow" if v.get("to_check") else "green"
+    return Panel(Group(*parts), title="Result", border_style=border, expand=False)
+
+
+def _result_panel(console: Console, written: dict) -> None:
+    panel = _result_view(written, plain=not _marks_ok(console))
+    if panel is not None:
+        console.print(panel)
 
 
 def _summary_panel(console: Console, written: dict) -> None:
@@ -355,6 +473,7 @@ def _stitch_callback(**kwargs) -> None:
             with suppress(Exception):  # never replaces the run's own error
                 _bundle_after_error(console, failure)
     pretty.close()
+    _result_panel(console, written)
     if "bundle" in written:
         written["upload"] = _upload(open_browser=True)
     _summary_panel(console, written)

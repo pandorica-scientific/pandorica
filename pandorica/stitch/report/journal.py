@@ -35,6 +35,8 @@ PAGE_NAME = "stitch_report.html"
 _PREVIOUS = {LOG_NAME: "stitch_log.previous.txt", PAGE_NAME: "stitch_report.previous.html"}
 
 _TIME_RE = re.compile(r"^\[\d+:\d\d:\d\d\.\d\] ")
+# The start of a line that explains a block of the terminal view: terminal only, never the log.
+HINT_PREFIX = "  ~ "
 
 
 def strip_time(line: str) -> str:
@@ -200,6 +202,12 @@ class RunJournal:
         """Terminal only, with or without ``--dev`` (the file has the line already)."""
         for line in self._lines(msg):
             self._to_terminal(line)
+
+    def hint(self, msg) -> None:
+        """Terminal only, with or without ``--dev``: what a block's numbers mean, as lines
+        starting with :data:`HINT_PREFIX` (the command shows them dim)."""
+        for line in self._lines(msg):
+            self._to_terminal(HINT_PREFIX + line)
 
     def warn(self, msg) -> None:
         """File and terminal, marked ``!``, and kept for the page's list of things to check."""

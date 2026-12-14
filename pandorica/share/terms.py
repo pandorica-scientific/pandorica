@@ -48,6 +48,13 @@ TERMS = [
         "future extensions, including keeping them as a test case.",
     ),
     (
+        "Technical use only.",
+        "Your data are used only as test cases for pandorica: nobody studies, interprets or "
+        "publishes their biology, and no biological conclusion is drawn from them. They are "
+        "handled as de-identified data: results name them by a case number, never by your "
+        "file, sample or folder names.",
+    ),
+    (
         "Confidential.",
         "Only people who work on pandorica and are bound by the same confidentiality see "
         "your data. Results are shown only in a way that does not reveal your unpublished "
@@ -69,7 +76,6 @@ TERMS = [
         "(your name or e-mail from the upload, user names in file paths) are handled under "
         "the GDPR, only for this purpose.",
     ),
-    ("Law.", "Czech law applies."),
 ]
 
 

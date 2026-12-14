@@ -54,7 +54,8 @@ def test_the_panel_holds_the_terms_word_for_word(monkeypatch):
         full = " ".join(f"{lead} {rest}".replace("{contact}", "privacy@example.org").split())
         assert full in text, full
         assert full in plain, full
-    assert "PolyForm Noncommercial 1.0.0" in text and "Czech law applies." in text
+    assert "PolyForm Noncommercial 1.0.0" in text and "law applies" not in text
+    assert "3. Technical use only. Your data are used only as test cases" in terms_text()
     assert "Nothing is sent." in text and "version 1" in text
 
 
@@ -158,7 +159,7 @@ def test_terms_text_is_plain_and_names_the_contact(monkeypatch):
     assert text.splitlines()[0].endswith(f"version {TERMS_VERSION}")
     assert "privacy@example.org" in text and "{contact}" not in text
     assert "[bold]" not in text and "\x1b" not in text
-    assert "7. Law. Czech law applies." in text
+    assert text.splitlines()[-1].startswith("7. Personal data")  # no clause on the law
 
 
 def test_available_needs_both_the_form_and_the_contact(monkeypatch):
