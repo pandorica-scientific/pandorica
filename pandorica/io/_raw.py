@@ -266,13 +266,24 @@ class KeptCrops:
     :param dtype: the type the file's reader gives (the slices may come little-endian).
     :param path: the file the volume is written to.
     :param budget_bytes: the most bytes kept; a box past it is read back when asked for.
+    :param on_crop: called with ``(lo, block)`` for every block :meth:`crop` returns, kept or
+        read back: the clipped box's first voxel and a read-only view of the block (the case
+        bundle keeps them). ``None``: nothing is called.
     """
 
-    def __init__(self, shape_zyx, dtype, path: str, budget_bytes: int = _KEPT_BUDGET_BYTES):
+    def __init__(
+        self,
+        shape_zyx,
+        dtype,
+        path: str,
+        budget_bytes: int = _KEPT_BUDGET_BYTES,
+        on_crop=None,
+    ):
         self.shape = tuple(int(v) for v in shape_zyx)
         self.dtype = np.dtype(dtype).newbyteorder("=")
         self.path = path
         self.budget_bytes = int(budget_bytes)
+        self.on_crop = on_crop
         self.kept_bytes = 0
         self.read_back = 0
         self._boxes: dict[tuple, tuple] = {}  # (lo, hi) asked -> (clipped lo, block)
@@ -331,13 +342,19 @@ class KeptCrops:
         else read from the file."""
         entry = self._boxes.get(self._key(lo_zyx, hi_zyx))
         if entry is not None and self._z >= entry[0][0] + len(entry[1]):  # all its slices came
-            return entry[1].copy(), entry[0].copy()
-        if self._file is None:
-            from pandorica.io.volume import open_volume_file  # imports this module
+            block, lo = entry[1].copy(), entry[0].copy()
+        else:
+            if self._file is None:
+                from pandorica.io.volume import open_volume_file  # imports this module
 
-            self._file = open_volume_file(self.path)
-        self.read_back += 1
-        return self._file.crop(lo_zyx, hi_zyx)
+                self._file = open_volume_file(self.path)
+            self.read_back += 1
+            block, lo = self._file.crop(lo_zyx, hi_zyx)
+        if self.on_crop is not None:
+            view = np.asarray(block).view()
+            view.flags.writeable = False
+            self.on_crop(np.array(lo), view)
+        return block, lo
 
 
 class CopyingWriter:

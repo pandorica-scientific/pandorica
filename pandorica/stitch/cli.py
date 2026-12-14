@@ -19,6 +19,7 @@ GPU is auto-selected (CUDA → MPS → CPU) and memory-bounded (slice-chunked wa
 lazy volume loading), so the same call runs on a workstation, a Mac, or a CUDA box.
 """
 
+import inspect
 import time
 from contextlib import nullcontext, suppress
 from dataclasses import fields
@@ -220,6 +221,33 @@ def _settings_text(settings) -> str:
     return ", ".join(f"{k}={v}" for k, v in _settings_items(settings))
 
 
+def _processor() -> str:
+    """The processor: its architecture, and the name the system gives it when it differs."""
+    import platform
+
+    machine, name = platform.machine(), platform.processor()
+    return machine if not name or name == machine else f"{machine} ({name})"
+
+
+def _linear_algebra() -> dict:
+    """numpy's linear-algebra library and its version, as ``numpy.show_config`` reports them
+    (it decides how fits round in their last digits)."""
+    try:
+        import numpy as np
+
+        blas = np.show_config(mode="dicts")["Build Dependencies"]["blas"]
+        return {
+            "name": str(blas.get("name") or "unknown"),
+            "version": str(blas.get("version") or "unknown"),
+        }
+    except Exception:  # noqa: BLE001 - an older numpy, or a build that does not say
+        return {"name": "unknown", "version": "unknown"}
+
+
+def _linear_algebra_text(lib: dict) -> str:
+    return lib["name"] if lib["version"] == "unknown" else f"{lib['name']} {lib['version']}"
+
+
 def _environment(device: str) -> list[tuple[str, str]]:
     """What the run ran on: the command, versions, the machine, the device, thread settings.
     Package versions come from their metadata, so nothing is imported for this."""
@@ -248,18 +276,87 @@ def _environment(device: str) -> list[tuple[str, str]]:
         ("pandorica", _VERSION),
         ("Python", platform.python_version()),
         ("numpy", ver("numpy")),
+        ("linear algebra", _linear_algebra_text(_linear_algebra())),
         ("scipy", ver("scipy")),
         ("torch", ver("torch")),
         ("OpenCV", ver("opencv-python-headless", "opencv-python")),
         ("psutil", ver("psutil")),
         ("Jinja2", ver("jinja2")),
         ("platform", platform.platform()),
+        ("processor", _processor()),
         ("processor cores", str(os.cpu_count())),
         ("memory", f"{psutil.virtual_memory().total / 2**30:.0f} GB"),
         ("device", gpu),
     ]
     env += [(v, os.environ[v]) for v in _THREAD_VARIABLES if os.environ.get(v)]
     return env
+
+
+def _machine(workers: int) -> dict:
+    """The machine as the case bundle's manifest records it: what decides how fits round
+    (platform, processor, numpy's linear-algebra library, thread variables, workers), and
+    nothing the log's Environment block does not list."""
+    import os
+    import platform
+
+    return {
+        "platform": platform.platform(),
+        "system": platform.system(),
+        "processor": _processor(),
+        "linear_algebra": _linear_algebra(),
+        "threads": {v: os.environ[v] for v in _THREAD_VARIABLES if os.environ.get(v)},
+        "workers": int(workers),
+    }
+
+
+def _share_settings(args: dict) -> dict:
+    """The run's settings for the case bundle: the annotated ``run_stitch`` parameters as
+    called, JSON-safe, the home folder in paths written as ``~``."""
+    import numbers
+
+    from pandorica.share.bundle import redact_home
+
+    out = {}
+    for name, p in inspect.signature(run_stitch).parameters.items():
+        if p.annotation is inspect.Parameter.empty:
+            continue
+        v = args[name]
+        if v is None or isinstance(v, bool):
+            pass
+        elif isinstance(v, numbers.Integral):
+            v = int(v)
+        elif isinstance(v, numbers.Real):
+            v = float(v)
+        else:
+            v = redact_home(str(v))
+        out[name] = v
+    return out
+
+
+def _share_consent(share: bool, consent):
+    """The consent a run with ``share`` goes on with; ``None`` runs without sharing.
+
+    A build without an upload form says so; without a consent the terms are asked on the
+    terminal (a Rich console on standard output), as the command does. A terminal that
+    cannot be read is no answer.
+    """
+    if not share:
+        return None
+    from rich.console import Console
+
+    from pandorica.share import terms
+
+    console = Console(highlight=False)
+    if not terms.available():
+        console.print(terms.NOT_AVAILABLE, style="yellow", markup=False)
+        return None
+    if consent is not None:
+        return consent
+    try:
+        return terms.ask(console)
+    except (OSError, ValueError):  # a broken terminal read: no answer
+        console.print(terms.NO_TERMINAL, style="yellow", markup=False)
+        return None
 
 
 def _resource_lines(journal, monitor, rep: dict) -> list[str]:
@@ -318,6 +415,9 @@ def run_stitch(
     force_pixel_size: float | None = None,
     imod_objects: str | None = None,
     dev: bool = False,
+    share: bool = False,
+    share_consent=None,
+    replay=None,
     log=print,
 ) -> dict:
     """
@@ -388,6 +488,12 @@ def run_stitch(
         per-section pose matrices, and the per-stage timing to the terminal (for
         debugging). Default ``False`` prints a clean, legible summary instead; the
         full detail is **always** written to ``stitch_log.txt`` either way.
+    :param share: also save a case bundle (a ZIP file in the output folder) that you can
+        upload: your microtubule graphs and the file headers; a copy of every section at a
+        quarter of its resolution, and the image slices the stitch read; full-resolution boxes
+        around microtubule ends near each cut (on a dense stack, up to about half of your
+        volume); and the run's log, record and report. A bundle can be several gigabytes.
+        Nothing is sent. The data-sharing terms are shown first and need your agreement.
     :param log: line logger (default ``print``); receives each terminal line.
     :return: dict with output paths (``page`` is the report page, ``stitch_report.html``;
         ``log`` is ``stitch_log.txt``), the log's text (``report``) and the run's seconds.
@@ -397,11 +503,30 @@ def run_stitch(
     after each step: what to check, the cuts, the microtubules per section, the seams, the
     time and the resources used. A run that fails or is stopped (Ctrl-C, SIGTERM) still
     leaves both, saying where it stopped, and the error is raised again.
+
+    With ``share``, the case bundle is ``pandorica_case_<YYYY-MM-DD_HHMMSS>.zip`` in the output
+    folder, and the returned dict gains ``bundle`` (its path) and ``bundle_bytes``. A run that
+    fails or is stopped with Ctrl-C still finishes the bundle from what was captured (its
+    manifest says ``failed`` or ``stopped``) and puts ``{"path", "bytes", "status"}`` on the
+    raised error as ``share_bundle``; SIGTERM deletes the partial bundle. Sharing never fails
+    a run: an error in it turns it off with one warning.
+
+    Code that has asked for the agreement itself passes ``share_consent`` (a
+    ``pandorica.share.terms.Consent``) with ``share=True``; without one the terms are asked on
+    the terminal. ``replay`` is for the bundle's own tools (``pandorica replay``): a
+    ``pandorica.share.replay.ReplaySource``, with the sections' volumes served from the bundle;
+    the export then does all it does when it writes the volume but write it, and the run has no
+    seam pictures. Neither is a command-line option.
     """
     args = {k: v for k, v in locals().items() if k != "log"}  # as called, for the settings
     import os as _os
 
     check_not_starting_worker()
+    if share and replay is not None:
+        raise ValueError("a replay of a case bundle does not save a bundle of its own")
+    # The terms come before anything else; declined or not asked, the run goes on without.
+    args["share_consent"] = _share_consent(share, share_consent)
+    args["share"] = args["share_consent"] is not None
     out = output_dir or join(input_dir, "stitched_output")
     if workers is None:
         workers = max(1, (_os.cpu_count() or 4) - 2)
@@ -449,11 +574,26 @@ def run_stitch(
         pool = rep["pool"]
         return [] if pool is None else pool.worker_pids()
 
+    sharing = None
+    if args["share"]:
+        from pandorica.share.session import ShareSession
+
+        sharing = ShareSession(
+            args["share_consent"],
+            journal,
+            lambda: {
+                "settings": _share_settings(args),
+                "device": device,
+                "machine": _machine(workers),
+            },
+        )
     monitor.set_pids(_pool_pids)
     monitor.start()
     with terminate_raises(_pool_pids):
         try:
-            written = _run_stitch(journal, monitor, rep, args, out, workers, device, gpu_on, _page)
+            written = _run_stitch(
+                journal, monitor, rep, args, out, workers, device, gpu_on, _page, sharing
+            )
         except BaseException as exc:
             # Written down while SIGTERM is still caught, and ignored: a second signal does
             # not cut the record short.
@@ -462,13 +602,34 @@ def run_stitch(
                 monitor.stop()
                 with suppress(Exception):  # the page never replaces the run's own error
                     _page()
+                if sharing is not None:  # the bundle's block, the log closed, the bundle
+                    sharing.end_failed(exc)
                 journal.close()
             raise
+        finally:
+            if sharing is not None:
+                sharing.close()  # the recorder removed; a bundle not finished deleted
     return written
 
 
-def _run_stitch(journal, monitor, rep, args, out, workers, device, gpu_on, _page) -> dict:
-    """The body of :func:`run_stitch`, with its journal, monitor and report state."""
+def _share_setting(share: bool, consent) -> str:
+    """The Settings line of ``share``: no, or yes with the terms version and when agreed."""
+    if not share:
+        return "no"
+    if consent is None:
+        return "yes"
+    try:
+        when = f"{datetime.fromisoformat(consent.agreed_at):%Y-%m-%d %H:%M}"
+    except ValueError:
+        when = consent.agreed_at
+    return f"yes (terms version {consent.terms_version}, agreed {when})"
+
+
+def _run_stitch(
+    journal, monitor, rep, args, out, workers, device, gpu_on, _page, sharing=None
+) -> dict:
+    """The body of :func:`run_stitch`, with its journal, monitor and report state, and the
+    case bundle's session (``sharing``) when the run shares."""
     input_dir = args["input_dir"]
     image_fill = args["image_fill"]
     method = args["method"]
@@ -504,11 +665,18 @@ def _run_stitch(journal, monitor, rep, args, out, workers, device, gpu_on, _page
         ),
         "workers": f"{workers}" if args["workers"] is None else "",
     }
-    width = max(len(k) for k in args)
+    shown = {
+        k: v for k, v in args.items() if k != "share_consent" and not (k == "replay" and v is None)
+    }
+    width = max(len(k) for k in shown)
     settings = []
-    for k, v in args.items():
+    for k, v in shown.items():
         note = resolved.get(k, "")
         text = f"{v}" + (f"   ({note})" if note else "")
+        if k == "share":
+            text = _share_setting(v, args["share_consent"])
+        elif k == "replay":
+            text = basename(str(v))
         _say(f"{k:<{width}} : {text}")
         settings.append((k, text))
     facts["settings"] = settings
@@ -581,7 +749,10 @@ def _run_stitch(journal, monitor, rep, args, out, workers, device, gpu_on, _page
     # <input>/stitched_output and then reported as an empty folder.
     makedirs(out, exist_ok=True)
     journal.open(out)
-    rep["seams"] = SeamKeeper(ds.names)
+    if sharing is not None:  # the bundle, and the recorder on every volume read from here
+        sharing.start(ds, out)
+    # A replay writes no volume, so it has no seam pictures.
+    rep["seams"] = SeamKeeper(ds.names) if args["replay"] is None else None
     has_vol = all(s.has_volume() for s in ds.sections)
     # Every section has a microtubule graph. Decided before the track clean-up, so a section
     # it empties does not switch the run to image-only.
@@ -1005,6 +1176,8 @@ def _run_stitch(journal, monitor, rep, args, out, workers, device, gpu_on, _page
             warn=journal.warn,
             seams=rep["seams"],
             interface_fill=fill_outcomes,
+            share=None if sharing is None else sharing.export_hooks(),
+            replay=args["replay"],
         )
 
     tty = _sys.stdout.isatty()
@@ -1100,7 +1273,11 @@ def _run_stitch(journal, monitor, rep, args, out, workers, device, gpu_on, _page
         journal.warn(f"the resources could not be listed: {type(e).__name__}: {e}")
     journal.finish()
     journal.refresh()  # the last page; an error in it is a warning, not a failed run
+    if sharing is not None:  # the --- Case bundle --- block, the last lines of the log
+        sharing.log_block(written)
     journal.close()
+    if sharing is not None:  # the run's own files copied, the bundle finished
+        sharing.finish(written)
     with open(journal.path, encoding="utf-8") as f:
         written["report"] = f.read()
     written["seconds"] = total

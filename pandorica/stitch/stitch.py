@@ -18,7 +18,7 @@ import json
 import time
 from collections.abc import Callable, Sequence
 from os import makedirs
-from os.path import join
+from os.path import basename, join
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -36,6 +36,8 @@ from pandorica.stitch.geometry import id_groups, pose_to_pixel
 from pandorica.stitch.dataset import Dataset
 
 if TYPE_CHECKING:
+    from pandorica.share.capture import ShareHooks
+    from pandorica.share.replay import ReplaySource
     from pandorica.stitch.refine.settings import RefineSettings
     from pandorica.stitch.refine.start import StartReport
     from pandorica.stitch.report.seams import SeamKeeper
@@ -196,19 +198,27 @@ class _CanvasGrid:
             [map_coordinates(field[..., c], rc, order=1, mode="nearest") for c in (0, 1)]
         )
 
-    def upsample(self, field: np.ndarray) -> np.ndarray:
+    def upsample(self, field: np.ndarray, window=None) -> np.ndarray:
         """
         A node field at every canvas pixel: ``[Hc·Wc, 2]`` float32 in the order of the
         export's ``out_pts`` (row-major, x fastest). Separable bilinear interpolation,
         equal to :meth:`lookup` at the pixel positions.
+
+        :param window: ``(y0, y1, x0, x1)``: only the canvas rows ``y0..y1-1`` and columns
+            ``x0..x1-1`` (``[(y1-y0)·(x1-x0), 2]``, same order). Every value is computed by
+            the same elementwise steps as on the whole canvas, so to the same bits.
         """
         hc, wc = self.out_hw
         f = np.asarray(field, dtype=np.float32)
         iy0, iy1, wy = _axis_weights(hc, self.shape[0], self.y_step)
         ix0, ix1, wx = _axis_weights(wc, self.shape[1], self.x_step)
+        if window is not None:
+            y0, y1, x0, x1 = window
+            iy0, iy1, wy = iy0[y0:y1], iy1[y0:y1], wy[y0:y1]
+            ix0, ix1, wx = ix0[x0:x1], ix1[x0:x1], wx[x0:x1]
         rows = f[iy0] * (1.0 - wy)[:, None, None] + f[iy1] * wy[:, None, None]  # (hc, n_x, 2)
         out = rows[:, ix0] * (1.0 - wx)[None, :, None] + rows[:, ix1] * wx[None, :, None]
-        return out.reshape(hc * wc, 2)
+        return out.reshape(len(wy) * len(wx), 2)
 
 
 def _invert_field(
@@ -274,6 +284,13 @@ class _SliceInverse:
         """Share of the bottom field at slice ``k``."""
         return 1.0 - k / (self.n - 1) if self.n > 1 else 1.0
 
+    def resume(self, k: int, e: np.ndarray) -> None:
+        """Go on from slice ``k``, whose field this sequence gave as ``e``: slice ``k + 1``
+        is then warm-started from ``e``, as if every slice up to ``k`` had just been asked.
+        Each slice's field depends only on the slice before it, so the fields that follow
+        are the same, to the bit, as those of a sequence run from slice 0."""
+        self._k, self._e = int(k), e
+
     def __call__(self, k: int) -> np.ndarray | None:
         """Node field ``E_k`` (``[n_y, n_x, 2]``), or ``None`` when no warp applies."""
         if self.bottom is None and self.top is None:
@@ -333,27 +350,121 @@ def _warp_volume_zblend(
     stream = out is not None
     if not stream:
         out = np.empty((z, hc, wc), dtype=dtype)
-    coords = last = None
+    coords = last = None  # the sampling grid, kept while the slices share one field
     for k in range(z):
         e = slice_inverse(k)
-        if coords is None or e is not last:
-            pts = out_pts if e is None else out_pts - grid.upsample(e)
-            src = apply_pose(inv_pose, pts)  # input (x, y)
-            coords = np.vstack([src[:, 1], src[:, 0]])  # map_coordinates wants (row, col)
-            last = e
-        src_k = volume[k]
-        if src_k.dtype == np.float16:  # scipy has no float16 interpolation
-            src_k = src_k.astype(np.float32)
-        sl = (
-            map_coordinates(src_k, coords, order=1, mode="constant", cval=0.0)
-            .reshape(hc, wc)
-            .astype(dtype)
-        )
+        if e is not last:
+            coords = None
+        sl, coords = _warp_window(volume[k], inv_pose, out_pts, grid, e, None, dtype, coords=coords)
+        last = e
         if stream:
             out.write(np.ascontiguousarray(sl))
         else:
             out[k] = sl
     return out
+
+
+def _window_points(window) -> np.ndarray:
+    """The output pixels ``(x, y)`` of the canvas window ``(y0, y1, x0, x1)`` as the export's
+    ``out_pts`` holds them (float32, row-major, x fastest)."""
+    y0, y1, x0, x1 = (int(v) for v in window)
+    pts = np.empty(((y1 - y0) * (x1 - x0), 2), dtype=np.float32)
+    pts[:, 0] = np.tile(np.arange(x0, x1, dtype=np.float32), y1 - y0)
+    pts[:, 1] = np.repeat(np.arange(y0, y1, dtype=np.float32), x1 - x0)
+    return pts
+
+
+# A canvas of at most this many pixels: a window's sampling coordinates are taken from the
+# whole canvas's (cheap there), computed exactly as the export computes them.
+_WHOLE_CANVAS_POINTS = 1 << 16
+
+
+def _window_coords(inv_pose: Pose, out_pts: np.ndarray, grid: _CanvasGrid, e, window=None):
+    """
+    Where the export samples the input for the output points ``out_pts`` of one slice: the
+    point ``inv_pose(y − E(y))`` of each, as ``[2, M]`` float64 ``(row, col)`` (what
+    ``map_coordinates`` takes).
+
+    :param e: the slice's inverse node field (``E``), or ``None`` without a warp.
+    :param window: ``None``: ``out_pts`` are the whole canvas (the export's call);
+        ``(y0, y1, x0, x1)``: they are that window's (:func:`_window_points`), and the
+        coordinates are those the whole canvas gets there, to the bit. The upsampling of ``E``
+        is elementwise. The pose is a matrix product, and the product rounds the last row of
+        an array of odd length (up to 1599 rows) without a fused multiply-add, every other row
+        with one (measured with numpy 2.5 and Accelerate on Apple silicon: every row of whole
+        canvases of 74 256 to 20 million pixels, odd or even, and of every even length up to
+        5000 rows is fused). So a window's points are multiplied as an array of even length,
+        and the windows of a canvas of at most :data:`_WHOLE_CANVAS_POINTS` pixels come from
+        the whole canvas, computed as the export computes it. Another linear-algebra library
+        may round otherwise; ``tests/test_share_stitched.py`` checks windows against the whole
+        canvas.
+    """
+    if window is not None:
+        y0, y1, x0, x1 = (int(v) for v in window)
+        hc, wc = grid.out_hw
+        if (y0, y1, x0, x1) == (0, hc, 0, wc):
+            window = None  # the whole canvas: the export's own call
+        elif hc * wc <= _WHOLE_CANVAS_POINTS:
+            whole = _window_coords(inv_pose, _window_points((0, hc, 0, wc)), grid, e)
+            at = (np.arange(y0, y1)[:, None] * wc + np.arange(x0, x1)[None, :]).ravel()
+            return whole[:, at]
+    pts = out_pts if e is None else out_pts - grid.upsample(e, window)
+    if window is not None and len(pts) % 2:
+        src = apply_pose(inv_pose, np.vstack([pts, pts[-1:]]))[:-1]  # an even length
+    else:
+        src = apply_pose(inv_pose, pts)  # input (x, y)
+    return np.vstack([src[:, 1], src[:, 0]])  # map_coordinates wants (row, col)
+
+
+def _warp_window(
+    src_k,
+    inv_pose: Pose,
+    out_pts,
+    grid: _CanvasGrid,
+    e,
+    window,
+    dtype,
+    src_lo=(0, 0),
+    coords=None,
+):
+    """
+    One output slice (or a window of it) warped from one input slice: the export's per-slice
+    step, shared by :func:`_warp_volume_zblend` and the stitched-box builder
+    (:mod:`pandorica.share.stitched`).
+
+    Linear interpolation with ``mode="constant"`` and 0 beyond the input (scipy reads no voxel
+    for a sample outside ``[0, n - 1]`` on any axis); integer outputs are rounded to the
+    nearest value by scipy, then cast to ``dtype``.
+
+    :param src_k: the input slice ``[Y, X]``, or the box of it that starts at ``src_lo``.
+    :param out_pts: the output points, ``(x, y)`` per pixel in row order: the whole canvas'
+        (the export's) or the window's (:func:`_window_points`); unused when ``coords`` is
+        given. The sampling coordinates are made from them by :func:`_window_coords`.
+    :param e: the slice's inverse node field, or ``None``; unused when ``coords`` is given.
+    :param window: ``None`` (the whole canvas) or ``(y0, y1, x0, x1)``.
+    :param src_lo: ``(row, col)`` of ``src_k``'s first voxel in the input slice. The sampling
+        coordinates are moved by it (exactly: whole numbers). A box gives the same values as
+        the whole slice where each sample's voxels (``floor`` and ``floor + 1`` of each axis,
+        within the slice) lie in the box, and the box reaches the slice's edge wherever a
+        sample reads the edge voxel.
+    :param coords: the sampling coordinates from an earlier slice with the same field (the
+        export builds them once for a section without a warp); ``None`` builds them.
+    :return: ``(slice, coords)``: the warped ``[h, w]`` slice in ``dtype``, and the sampling
+        coordinates (input frame, before ``src_lo``) to pass back while the field is the same.
+    """
+    if coords is None:
+        coords = _window_coords(inv_pose, out_pts, grid, e, window)
+    if window is None:
+        hw = grid.out_hw
+    else:
+        hw = (int(window[1]) - int(window[0]), int(window[3]) - int(window[2]))
+    at = coords
+    if src_lo[0] or src_lo[1]:
+        at = coords - np.array([[float(src_lo[0])], [float(src_lo[1])]])
+    if src_k.dtype == np.float16:  # scipy has no float16 interpolation
+        src_k = src_k.astype(np.float32)
+    sl = map_coordinates(src_k, at, order=1, mode="constant", cval=0.0).reshape(hw).astype(dtype)
+    return sl, coords
 
 
 def _corner_bbox(poses_px: Sequence[Pose], h: int, w: int) -> tuple[int, int, np.ndarray]:
@@ -402,6 +513,8 @@ def export_stitched(
     warn: Callable[[str], None] | None = None,
     seams: "SeamKeeper | None" = None,
     interface_fill: Sequence[str | None] | None = None,
+    share: "ShareHooks | None" = None,
+    replay: "ReplaySource | None" = None,
 ) -> dict[str, str]:
     """
     Write a stitched volume + merged microtubule graph under the solved poses.
@@ -480,6 +593,19 @@ def export_stitched(
         is guarded: an error switches it off with one warning and changes nothing else.
     :param interface_fill: optional ``[n-1]`` outcomes of the image fill, one per interface
         (``FillOutcome`` text, or ``None``), written to the record as ``"image_fill"``.
+    :param share: the case bundle's :class:`~pandorica.share.capture.ShareHooks`
+        (``pandorica stitch --share``), with its recorder installed around the call. Before the
+        volume is written it gets the export's geometry and the stitched graph (``plan``), the
+        sections' slices while they are warped (``reading_export``), each block the density
+        step reads (``keep_density``) and, for an IMOD stack, the graph for an Amira copy
+        (``keep_amira_graph``). Every call is guarded: an error turns sharing off with one
+        warning and changes nothing else. A run that writes no volume never plans.
+    :param replay: a case bundle's :class:`~pandorica.share.replay.ReplaySource`
+        (``pandorica replay``), with the sections' volumes served from the bundle. The export
+        then does everything it does when it writes a volume (the headers read, the same
+        canvas, z mapping and graph) but write it: ``written`` has no ``volume``, and the
+        clean-up's density step reads its blocks from the bundle (``replay.crops``) instead of
+        the slices written. ``share`` is not used with it.
     :return: dict of written paths (``volume``, ``graph``, ``removed``, ``record``, ``log``
         as available; ``log`` only when the export wrote its own). ``record`` is
         ``stitch_record.json`` (see :func:`write_stitch_record`). An Amira graph is written in
@@ -535,6 +661,20 @@ def export_stitched(
         finally:
             seams.seconds += time.perf_counter() - t
 
+    def _share(hook, *args) -> None:
+        """Call the case bundle's ``hook`` (a method name, or a function that computes the
+        arguments too). An error turns sharing off with one warning (the bundle is dropped);
+        the volume, the graph and the record are written as without it."""
+        if share is None or not share.enabled:
+            return
+        t = time.perf_counter()
+        try:
+            hook() if callable(hook) else getattr(share, hook)(*args)
+        except Exception as e:  # noqa: BLE001 - sharing never stops the export
+            share.fail(e)
+        finally:
+            share.seconds += time.perf_counter() - t
+
     class _SeamTap:
         """The seam keeper as one more reader of the volume's slices (guarded)."""
 
@@ -559,11 +699,13 @@ def export_stitched(
     px = 1.0
     h = w = None
     n_slices = [0] * len(dataset.sections)
+    section_hw = [(0, 0)] * len(dataset.sections)  # each volume's rows and columns, as read
     for i, s in enumerate(dataset.sections):
         if not s.has_volume():
             continue
         v0 = s.open_volume(downscale=downscale)
         n_slices[i] = v0.shape[0]
+        section_hw[i] = (int(v0.shape[1]), int(v0.shape[2]))
         if h is None:
             px = s.pixel_size
             h, w = v0.shape[1], v0.shape[2]
@@ -678,6 +820,13 @@ def export_stitched(
                 zc = s.coords[:, 3]
                 z_thickness[i] = float(zc.max() - zc.min()) / px
 
+    def _node_field(k: int) -> np.ndarray | None:
+        """The warp field of interface ``k`` on the node grid, in section ``k``'s frame."""
+        wk = _iface_warp(k)
+        return None if wk is None else grid.field(FramedWarp(wk, _frame_off(k), px))
+
+    early_fields: dict[int, np.ndarray | None] = {}  # evaluated for the case bundle's plan
+
     def _write_volume(kept) -> None:
         """
         Warp every section into the stitched volume's file, handing each slice on its way to
@@ -710,12 +859,15 @@ def export_stitched(
         # The warp field of interface k on the node grid, in section k's frame (canvas px).
         # It serves two faces, the top of section k and the bottom of section k+1, so it is
         # evaluated once and dropped when both are done.
+        # With sharing, the fields were evaluated for its plan before (the same bytes).
         fields: dict[int, np.ndarray | None] = {}
 
         def _face_field(k: int) -> np.ndarray | None:
             if k not in fields:
-                wk = _iface_warp(k)
-                fields[k] = None if wk is None else grid.field(FramedWarp(wk, _frame_off(k), px))
+                if k in early_fields:
+                    fields[k] = early_fields[k]
+                else:
+                    fields[k] = _node_field(k)
                 if fields[k] is not None:
                     _seam("keep_field", k, fields[k], grid.x_step, grid.y_step)
             return fields[k]
@@ -785,6 +937,57 @@ def export_stitched(
             _tick("writing volume", 0.9)
         written["volume"] = vol_path
         _log(f"\nstitched volume: {(full_z, hc, wc)} -> {vol_path}")
+
+    def _share_density(lo, block) -> None:
+        """Each block the density step reads, for the case bundle (guarded)."""
+        _share("keep_density", lo, block)
+
+    def _replay_crops():
+        """A replay's density blocks, served from the bundle. They are blocks of the volume
+        the bundle's run wrote: they apply only when this export's geometry is exactly the
+        bundle's (``crops.match`` serves none otherwise, and raises without a builder)."""
+        crops = replay.crops
+        crops.match(_export_geometry())
+        return crops
+
+    def _export_geometry():
+        """The export's geometry as it places each section (the case bundle's, and what a
+        replay checks against the bundle's): the warp fields evaluated now (and reused by
+        ``_write_volume``)."""
+        from pandorica.share.capture import ExportGeometry
+
+        early_fields.update((k, _node_field(k)) for k in range(n - 1))
+        on_gpu = use_gpu and gpu_device not in (None, "cpu")
+        frames = [_frame_off(i) for i in range(n)]
+        return ExportGeometry(
+            px=px,
+            downscale=downscale,
+            hc=hc,
+            wc=wc,
+            offset=offset,
+            n_slices=n_slices,
+            section_hw=section_hw,
+            frames=frames,
+            coarse_px=warp_coarse_px,
+            fields=[early_fields[k] for k in range(n - 1)],
+            dtype=out_dtype.str,
+            device=str(gpu_device) if on_gpu else "cpu",
+            inverses=[invert_pose(f) for f in frames],
+            z_origin=z_origin,
+            names=[s.name for s in dataset.sections],
+        )
+
+    def _share_plan(rows) -> None:
+        """The case bundle's plan, before the volume is written: the export's geometry, the
+        chains before the end steps, the boxes the density step will read and each section's
+        own rows."""
+        geometry = _export_geometry()
+        if rows is None:
+            rows, secs = np.zeros((0, 4)), np.zeros(0, dtype=np.int64)
+        else:
+            secs = sec_arr if use_chain else np.concatenate(section_idx_per_row)
+        boxes = end_run.density_boxes if kept is not None else []
+        share.plan(rows[:, :4], secs, geometry, boxes, [s.coords for s in dataset.sections])
 
     # --------------------------- microtubules ---------------------------------
     # When per-interface id_pairs + accept flags are supplied, build a global
@@ -1006,11 +1209,30 @@ def export_stitched(
                 # The boxes the density step will read are kept while the volume is written
                 # below, so it reads none back from the file.
                 kept = end_run.watch_volume(
-                    vol_path, (full_z, hc, wc), vol_dtype, px, downscale, on_slices
+                    vol_path,
+                    (full_z, hc, wc),
+                    vol_dtype,
+                    px,
+                    downscale,
+                    on_slices,
+                    crops=_replay_crops() if replay is not None and vol_path else None,
+                    on_crop=None if share is None else _share_density,
                 )
 
-    if vol_path is not None:
-        _write_volume(kept)
+    if vol_path is not None and replay is not None:
+        # A replay: everything as when the volume is written, but the volume itself.
+        _log(
+            f"\nstitched volume: {(full_z, hc, wc)}, not written (a replay of "
+            f"{basename(str(replay))})"
+        )
+    elif vol_path is not None:
+        if share is not None:
+            _share(lambda: _share_plan(merged_arr if merged else None))
+            _share("reading_export", True)
+        try:
+            _write_volume(kept)
+        finally:
+            _share("reading_export", False)
 
     _tick("writing the graph", 0.95)
     if end_run is not None:  # end step 6 and the end steps' output
@@ -1064,6 +1286,7 @@ def export_stitched(
             graph_path = join(output_dir, "stitched_model.mod")
             g_px, g_size = _imod_frame(dataset, merged_arr, px, h, full_z, hc, wc, write_volume)
             write_imod_model(graph_path, merged_arr, g_px, g_size)
+            _share("keep_amira_graph", merged_arr, write_fields)
         else:
             graph_path = join(output_dir, "stitched_spatialGraph.am")
             write_spatial_graph(graph_path, merged_arr, binary=True, **write_fields)

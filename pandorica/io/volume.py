@@ -15,6 +15,7 @@ the stitcher reads all three the same way.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from os.path import splitext
 
 import numpy as np
@@ -38,8 +39,45 @@ def volume_format(path: str) -> str:
     return VOLUME_EXTS[ext]
 
 
-def open_volume_file(path: str, downscale: int = 1):
-    """The lazy volume of ``path``, chosen by its extension; reads the header only."""
+_recorder = None  # the ReadRecorder of ``pandorica stitch --share``, while one is installed
+_overlay = None  # a resolver ``(path, downscale) -> volume | None`` asked before the file
+
+
+@contextmanager
+def recording(recorder):
+    """Install ``recorder``: ``open_volume_file`` then gives its ``wrap(path, downscale,
+    reader)`` the reader it opened and returns what that returns.
+
+    :raises RuntimeError: when a recorder is already installed.
+    """
+    global _recorder
+    if _recorder is not None:
+        raise RuntimeError("a read recorder is already installed")
+    _recorder = recorder
+    try:
+        yield recorder
+    finally:
+        _recorder = None
+
+
+@contextmanager
+def volume_overlay(resolver):
+    """Install ``resolver(path, downscale)``: ``open_volume_file`` asks it first and returns
+    its answer unless that is ``None``.
+
+    :raises RuntimeError: when an overlay is already installed.
+    """
+    global _overlay
+    if _overlay is not None:
+        raise RuntimeError("a volume overlay is already installed")
+    _overlay = resolver
+    try:
+        yield resolver
+    finally:
+        _overlay = None
+
+
+def _open_reader(path: str, downscale: int):
     fmt = volume_format(path)
     if fmt == "amira":
         from pandorica.io.amira import LazyAmiraVolume
@@ -52,6 +90,22 @@ def open_volume_file(path: str, downscale: int = 1):
     from pandorica.io.tiff import LazyTiffVolume
 
     return LazyTiffVolume(path, downscale=downscale)
+
+
+def open_volume_file(path: str, downscale: int = 1):
+    """The lazy volume of ``path``, chosen by its extension; reads the header only.
+
+    While a volume overlay is installed it is asked first; while a read recorder is
+    installed, a file it knows is returned wrapped so that its reads are reported.
+    """
+    if _overlay is not None:
+        found = _overlay(path, downscale)
+        if found is not None:
+            return found
+    reader = _open_reader(path, downscale)
+    if _recorder is not None:
+        return _recorder.wrap(path, downscale, reader)
+    return reader
 
 
 # A graph may run past its volume's top and bottom faces: tracing often continues into the

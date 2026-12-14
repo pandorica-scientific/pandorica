@@ -15,6 +15,7 @@ import pytest
 from click.testing import CliRunner
 
 from pandorica import cli
+from pandorica.share.terms import Consent
 from pandorica.stitch import cli as stitch_cli
 from pandorica.stitch.cli import run_stitch
 from pandorica.stitch.dataset import Dataset, Section
@@ -68,8 +69,11 @@ def test_the_settings_list_every_run_stitch_argument(tmp_path):
     head = text.index("--- Settings (every value, for reproducing the run) ---")
     block = text[head + 1 : text.index("", head)]
     names = [line.split(":")[0].strip() for line in block]
-    expected = [p for p in inspect.signature(run_stitch).parameters if p != "log"]
+    params = inspect.signature(run_stitch).parameters
+    # share_consent and replay carry no annotation (not options); a replay prints only when set
+    expected = [p for p, v in params.items() if v.annotation is not v.empty and p != "log"]
     assert names == expected
+    assert re.search(r"^share +: no$", "\n".join(text), re.M)
 
 
 def test_the_log_names_pairs_per_cut_and_the_worker_processes(tmp_path):
@@ -284,3 +288,18 @@ def test_report_code_that_fails_on_a_finished_run_is_only_a_warning(tmp_path, mo
     assert "graph" in written
     assert any("the environment could not be listed" in line for line in lines)
     assert any("the resources could not be listed" in line for line in lines)
+
+
+def test_the_share_setting_line_names_the_terms_version_and_the_time():
+    consent = Consent(1, "yes", "2026-12-14T09:12:41+01:00")
+    assert (
+        stitch_cli._share_setting(True, consent) == "yes (terms version 1, agreed 2026-12-14 09:12)"
+    )
+    assert stitch_cli._share_setting(False, None) == "no"
+
+
+def test_a_replay_prints_the_bundle_file_name_only(tmp_path):
+    _run(tmp_path, replay="/somewhere/pandorica_case_2026-12-14_0912.zip")
+    text = "\n".join(strip_time(line) for line in _log(tmp_path))
+    assert re.search(r"^replay +: pandorica_case_2026-12-14_0912\.zip$", text, re.M)
+    assert "/somewhere" not in text

@@ -21,6 +21,9 @@ from os.path import isdir, join, basename
 import numpy as np
 import pytest
 
+# The case bundle's demo stack and its two session runs (``pandorica stitch --share``).
+from tests.share_helpers import plain_case, share_demo, shared_case  # noqa: F401
+
 # --------------------------------------------------------------------------- #
 # Dataset discovery
 # --------------------------------------------------------------------------- #

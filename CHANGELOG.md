@@ -10,9 +10,50 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
-    <summary><b>1.14.1 (2026-12-13)</b></summary>
+    <summary><b>1.15.0 (2026-12-14)</b></summary>
 
-1.14.0 was not released: its changes are part of 1.14.1.
+1.14.0 and 1.14.1 were not released: their changes are part of 1.15.0.
+
+📊 Sharing a case (EXP-021): on the four test stacks the volume, the graphs and the record are the
+same, byte for byte, with and without `--share`, and every bundle replays to the same graphs and
+record. Bundles came to 1.4, 1.4, 1.9 and 7.7 GB (Monopoles reached the 8 GB budget and left out
+boxes, each named). A shared run took 14 % longer on FemalePN (36 s) and 27 % on Monopoles
+(178 s). The stitched-box builder matches a volume warped on the processor bit for bit, and one
+warped on the graphics processor to one grey level.
+
+* **🗂️ Sharing a case:**
+  * *✨ New*: **`pandorica stitch --share`** shows the data-sharing terms (version 1) and asks for
+    `y`/`yes` or `n`/`no`, only in a terminal with the run in the foreground. With yes the run
+    also writes `pandorica_case_<YYYY-MM-DD_HHMMSS>.zip` in the output folder: the microtubule
+    graphs and the file headers; a copy of every section at a quarter of its resolution, and the
+    image slices the stitch read; full-resolution boxes around microtubule ends near each cut (on
+    a dense stack, up to about half of the volume); the run's log, record and report. Then it
+    opens the upload form in the browser, or prints its address. pandorica sends nothing itself.
+    Without `--share`, or with a no, nothing changes.
+  * *✨ New*: a failed run keeps its bundle (`"status": "failed"`); a run stopped with SIGTERM
+    leaves none. Sharing never fails a run: an error in it leaves one warning and the run as
+    without it. The home folder is written as `~`. Over the 8 GB budget, boxes are left out in a
+    fixed order, each named in the log and the manifest.
+  * *✨ New*: **`pandorica replay BUNDLE OUTPUT`** reruns the case from the bundle, without the
+    volumes, and checks the graphs and the record byte for byte (`replay_check.txt`, with the
+    joins added and removed per cut). It refuses an output folder that holds a run's results.
+  * *✨ New*: **`pandorica bench FOLDER`** replays every bundle in a folder with the current code:
+    the joins per cut before → now, and recall, precision and F1 when `<bundle>.truth.json` lies
+    beside the bundle; `--against` an earlier bench; `bench.json`.
+  * *✨ New*: **`pandorica truth MARKS BUNDLE`** turns the seam inspector's marks on a bundle into
+    a truth file in the `pandorica score` format, naming each end as the run record names it.
+  * *✨ New*: a stitched-box builder (`pandorica.share.stitched`) renders any box of the stitched
+    volume from a bundle; the seam inspector (napari_general, a separate tool) opens a bundle
+    with it.
+  * *🔧 Changed*: every log's settings name `share` (`no`, or the terms version and when they
+    were agreed), and its Environment block names the processor and the linear-algebra library.
+  * *⚠️ Known issues*: the upload form and the contact address are not set yet; until they are,
+    `--share` says it is not available and the run goes on without it. The builder is exact only
+    on the machine and linear-algebra library that made the bundle (measured on macOS with
+    Accelerate; elsewhere a rare voxel may differ by one grey level), and differs by one grey
+    level from a volume warped on the graphics processor. A bundle made with `--downscale` above
+    1 holds no full-resolution boxes. On a large stack the first inspector crop in a section
+    takes a few seconds.
 
 📊 Run report (EXP-020): on the four test stacks every output is the same, byte for byte, as without
 the report (volume, graph, removed graph; the record gains only `image_fill`). It costs 0.5–1.6 s

@@ -855,9 +855,18 @@ class MergedRefine:
         self._s = s
         self._volume = None  # (probe, kept crops, file name) once watch_volume readied one
         self._skipped = "no volume"  # why step 6 has no volume, for the report
+        self.density_boxes: list[tuple[np.ndarray, np.ndarray]] = []  # told to the crops
 
     def watch_volume(
-        self, path: str | None, shape_zyx, dtype, voxel_A: float, downscale: int, imaged
+        self,
+        path: str | None,
+        shape_zyx,
+        dtype,
+        voxel_A: float,
+        downscale: int,
+        imaged,
+        crops=None,
+        on_crop=None,
     ) -> "KeptCrops | None":
         """
         Get step 6 ready for the stitched volume the export is about to write.
@@ -871,8 +880,12 @@ class MergedRefine:
         :param path: the volume's file; ``None`` when none is written.
         :param shape_zyx: the volume's size; ``dtype``: the type its reader gives.
         :param imaged: one flag per section: True when the volume holds its slices.
+        :param crops: what step 6 reads its boxes from instead of a new
+            :class:`~pandorica.io._raw.KeptCrops` (a replay's, with ``shape``, ``dtype``,
+            ``keep``, ``crop`` and ``read_back``); it is told the boxes as a ``KeptCrops`` is.
+        :param on_crop: given to the new ``KeptCrops`` (see there); not used with ``crops``.
         :return: the kept crops to hand the slices to, or ``None`` when step 6 will not run
-            (the report then says why).
+            (the report then says why). :attr:`density_boxes` then lists the boxes told.
         """
         if path is None:
             self._skipped = "no volume written"
@@ -883,10 +896,11 @@ class MergedRefine:
         from pandorica.io._raw import KeptCrops
         from pandorica.stitch.refine.density import Probe
 
-        kept = KeptCrops(shape_zyx, dtype, path)
+        kept = KeptCrops(shape_zyx, dtype, path, on_crop=on_crop) if crops is None else crops
         sections = {i for i, on in enumerate(imaged) if on}
         probe = Probe(kept, (0.0, 0.0, 0.0), voxel_A, self._s, sections=sections)
-        kept.keep(self.density_crops(probe))
+        self.density_boxes = list(self.density_crops(probe))
+        kept.keep(self.density_boxes)
         self._volume = (probe, kept, basename(path))
         return kept
 
