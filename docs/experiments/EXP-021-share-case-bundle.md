@@ -139,7 +139,8 @@ as a broken bundle. It now skips names that start with a dot.
   they now list the quarter-resolution copy of every section and the full-resolution boxes,
   which can reach about half of a dense stack;
 - the upload form and contact address are empty (they are Robert's to fill; until then `--share`
-  says it is not available).
+  says it is not available). Both were set on 2026-12-14, after the review: the form is a
+  Google Form, and uploading to it needs a Google account.
 
 Eight minor findings were fixed in the same wave (a failure while warning could stop a run;
 crafted bundles could still raise tracebacks; a replay could overwrite a run's own results; the
@@ -166,8 +167,6 @@ failed first. Run 2 is the code after them.
 
 ## Open
 
-- The upload form address and the contact address (`pandorica/share/terms.py`): until both are
-  set, `--share` prints that it is not available and the run goes on without it.
 - The terms should be read by whoever drafted Robert's NDA template.
 - A bundle made with `--downscale` above 1 holds no full-resolution boxes; the inspector opens it
   without the tomogram and says why.

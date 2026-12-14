@@ -95,10 +95,6 @@ volumes. Add `--share`:
 pandorica stitch --input-dir <input_dir> --share
 ```
 
-**Not available yet.** Sharing needs an upload form and a contact address, set in
-`pandorica/share/terms.py` (`UPLOAD_FORM_URL`, `CONTACT`). Until both are set, `--share` prints
-`--share is not available in this build: no upload form is set.` and the run goes on without it.
-
 Before anything runs, the terminal shows the data-sharing terms (version 1) in full and asks you to
 type `y` or `yes` to agree, or `n` or `no` to run as normal. Read them there: they are the only
 wording that counts (they are also in [`pandorica/share/terms.py`](pandorica/share/terms.py) and
@@ -113,7 +109,8 @@ your volume); and the run's log, record and report. A bundle can be several giga
 GB on our four test stacks). Above 8 GB the run leaves out boxes, the least useful first, and
 names each in the bundle and the log. Your home folder is written as `~` in its
 paths. At the end the run opens the upload form in your browser, or prints its address when there
-is no desktop (for example over a remote SSH connection). **pandorica sends nothing itself:** you
+is no desktop (for example over a remote SSH connection). The form is a Google Form: attaching
+the bundle there needs a Google account. **pandorica sends nothing itself:** you
 decide whether to upload the bundle. A run that fails, or that you stop with Ctrl-C, still saves
 its bundle. Without `--share`, or with a no, the run saves nothing extra. With it, the stitched
 volume, the graphs and the record are the same bytes as without it. On our test stacks the run

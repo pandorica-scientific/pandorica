@@ -28,7 +28,8 @@ warped on the graphics processor to one grey level.
     graphs and the file headers; a copy of every section at a quarter of its resolution, and the
     image slices the stitch read; full-resolution boxes around microtubule ends near each cut (on
     a dense stack, up to about half of the volume); the run's log, record and report. Then it
-    opens the upload form in the browser, or prints its address. pandorica sends nothing itself.
+    opens the upload form (a Google Form; attaching the bundle needs a Google account) in the
+    browser, or prints its address. pandorica sends nothing itself.
     Without `--share`, or with a no, nothing changes.
   * *✨ New*: a failed run keeps its bundle (`"status": "failed"`); a run stopped with SIGTERM
     leaves none. Sharing never fails a run: an error in it leaves one warning and the run as
@@ -47,9 +48,7 @@ warped on the graphics processor to one grey level.
     with it.
   * *🔧 Changed*: every log's settings name `share` (`no`, or the terms version and when they
     were agreed), and its Environment block names the processor and the linear-algebra library.
-  * *⚠️ Known issues*: the upload form and the contact address are not set yet; until they are,
-    `--share` says it is not available and the run goes on without it. The builder is exact only
-    on the machine and linear-algebra library that made the bundle (measured on macOS with
+  * *⚠️ Known issues*: the builder is exact only on the machine and linear-algebra library that made the bundle (measured on macOS with
     Accelerate; elsewhere a rare voxel may differ by one grey level), and differs by one grey
     level from a volume warped on the graphics processor. A bundle made with `--downscale` above
     1 holds no full-resolution boxes. On a large stack the first inspector crop in a section

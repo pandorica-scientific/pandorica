@@ -692,9 +692,9 @@ keeps that, in one ZIP file, the **case bundle**, which reruns here without the 
 **Asking first.** Before anything else the terminal shows the data-sharing terms and asks for
 `y`/`yes` or `n`/`no`; no means a normal run. With no terminal to answer in (a cluster job, a
 pipeline, a job started in the background) nothing is asked and the run goes on without sharing,
-so it never waits for an answer that cannot come. Until the upload form's address and a contact
-address are filled in (`UPLOAD_FORM_URL` and `CONTACT` in `pandorica/share/terms.py`), `--share`
-says it is not available in this build and the run goes on without it.
+so it never waits for an answer that cannot come. The upload form's address and the contact
+address in the terms are `UPLOAD_FORM_URL` and `CONTACT` in `pandorica/share/terms.py`; a build
+with either left empty says `--share` is not available and the run goes on without it.
 
 **Keeping what the run reads.** Once the output folder exists, the run opens the bundle as
 `<name>.zip.partial`, copies each graph byte for byte and only the header bytes of each volume, and

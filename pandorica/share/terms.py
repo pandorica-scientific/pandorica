@@ -19,8 +19,11 @@ from rich.table import Table
 from rich.text import Text
 
 TERMS_VERSION = 1
-UPLOAD_FORM_URL = ""
-CONTACT = ""
+UPLOAD_FORM_URL = (
+    "https://docs.google.com/forms/d/e/"
+    "1FAIpQLSce2c2aGAYeH5eaV12pBkEK0c4kYZXV2gyd45AfrSXYgYneZA/viewform"
+)
+CONTACT = "robert.kiewisz@gmail.com"
 
 TITLE = f"--share: data-sharing terms, version {TERMS_VERSION}"
 NOT_AVAILABLE = "--share is not available in this build: no upload form is set."

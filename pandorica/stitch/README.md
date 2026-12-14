@@ -497,8 +497,9 @@ your volume); and the run's log, record and report. A bundle can be several giga
 sent. The data-sharing terms are shown first and need your agreement." How the pieces are
 captured, budgeted and replayed: [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) (*Sharing a case*).
 
-* **Not available until set up.** `UPLOAD_FORM_URL` and `CONTACT` in `pandorica/share/terms.py`
-  are empty in this build. While either is empty, `--share` prints
+* **The form and the contact.** `UPLOAD_FORM_URL` (a Google Form; attaching the bundle needs a
+  Google account) and `CONTACT` (named in the terms for deletion requests) are set in
+  `pandorica/share/terms.py`. A build with either left empty prints
   `--share is not available in this build: no upload form is set.` and the run goes on without
   it, from Python too.
 * **The terms** (`share/terms.py`, `TERMS_VERSION = 1`) are printed the width of the console before
