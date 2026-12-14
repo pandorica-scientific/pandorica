@@ -410,3 +410,59 @@ def test_coarse_reads_each_face_once(tmp_path, monkeypatch):
     _coarse(_textured_stack(tmp_path))
     # one interface: the top face of s0 and the bottom face of s1, each read once
     assert sorted(name for name, _ in calls) == ["s0.am", "s1.am"]
+
+
+# ---------------------------------------------------------------- cropped reads (1.14.0)
+
+_BOXES = [
+    ((2, 3, 4), (6, 9, 11)),  # inside
+    ((-3, 10, -2), (4, 20, 5)),  # over the edges: clipped
+    ((0, 0, 0), (11, 13, 17)),  # the whole volume
+]
+
+
+@pytest.mark.parametrize("kind", ["byte", "sbyte", "float"])
+@pytest.mark.parametrize("box", _BOXES)
+def test_crop_equals_the_same_block_of_a_whole_read(tmp_path, kind, box):
+    p = _write_lattice(tmp_path, kind, shape=(11, 13, 17))
+    ref = read_amira_volume(p)[0]
+    lo, hi = np.array(box[0]), np.array(box[1])
+    got, at = LazyAmiraVolume(p).crop(lo, hi)
+    clo = np.clip(lo, 0, ref.shape)
+    chi = np.clip(hi, 0, ref.shape)
+    assert np.array_equal(at, clo)
+    assert got.dtype == ref.dtype
+    assert np.array_equal(got, ref[clo[0] : chi[0], clo[1] : chi[1], clo[2] : chi[2]])
+
+
+def test_crop_fully_outside_is_empty(tmp_path):
+    p = _write_lattice(tmp_path, "byte", shape=(4, 5, 6))
+    got, _ = LazyAmiraVolume(p).crop((10, 10, 10), (12, 12, 12))
+    assert got.size == 0
+
+
+def test_crop_refuses_a_decimated_view(tmp_path):
+    p = _write_lattice(tmp_path, "byte", shape=(4, 5, 6))
+    with pytest.raises(ValueError, match="downscale"):
+        LazyAmiraVolume(p, downscale=2).crop((0, 0, 0), (2, 2, 2))
+
+
+def test_crop_refuses_an_ascii_lattice(tmp_path):
+    p = _write_lattice(tmp_path, "ascii", shape=(4, 5, 6))
+    with pytest.raises(ValueError, match="ASCII"):
+        LazyAmiraVolume(p).crop((0, 0, 0), (2, 2, 2))
+
+
+@pytest.mark.parametrize("reversed_rows", [True, False])
+def test_crop_of_an_mrc_follows_its_row_order(tmp_path, reversed_rows):
+    from pandorica.io.mrc import LazyMrcVolume
+    from tests.mrc_helpers import make_mrc
+
+    data = np.arange(5 * 7 * 9, dtype=np.int16).reshape(5, 7, 9)
+    kw = {"ext_type": b"FEI1", "imod": False, "store_rows_reversed": True, "ext": bytes(128)}
+    p = make_mrc(tmp_path / "v.mrc", data, nversion=20140 if reversed_rows else 0, **kw)
+    vol = LazyMrcVolume(p)
+    ref = vol[:]
+    got, at = vol.crop((1, 2, 3), (4, 6, 8))
+    assert np.array_equal(at, (1, 2, 3))
+    assert np.array_equal(got, ref[1:4, 2:6, 3:8])

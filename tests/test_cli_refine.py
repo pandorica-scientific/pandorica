@@ -7,6 +7,7 @@
 """The ``--refine-tracks`` option of ``pandorica stitch`` and its wiring in ``run_stitch``."""
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ from pandorica.io.amira import write_spatial_graph
 from pandorica.stitch import cli as stitch_cli
 from pandorica.stitch.cli import run_stitch
 from pandorica.stitch.dataset import Dataset, Section
+from pandorica.stitch.report.journal import strip_time
 
 _N_MTS = 40
 _DEPTH_A = 3000.0  # thickness of each section's graph
@@ -98,10 +100,10 @@ def test_refine_tracks_removes_a_planted_copy_and_records_it(tmp_path):
     assert all(iface["chained"] for iface in record["interfaces"])
 
     # The settings echo, the start steps and the end steps reach both the log callback and
-    # stitch_log.txt.
-    saved = (out / "stitch_log.txt").read_text().splitlines()
+    # stitch_log.txt (whose lines carry the time since the start).
+    saved = [strip_time(line) for line in (out / "stitch_log.txt").read_text().splitlines()]
     for text in (lines, saved):
-        assert any(line.startswith("refine_tracks  : True") for line in text)
+        assert any(re.match(r"refine_tracks +: True$", line) for line in text)
         assert "  exact copies removed     : 1" in text
         assert any(line.startswith("  refine end:") for line in text)
         assert any(line.startswith("  removed tracks:") for line in text)
@@ -115,9 +117,9 @@ def test_without_refine_tracks_there_is_no_clean_up(tmp_path):
     assert "removed" not in written
     record = json.loads((out / "stitch_record.json").read_text())
     assert "refine" not in record
-    saved = (out / "stitch_log.txt").read_text().splitlines()
+    saved = [strip_time(line) for line in (out / "stitch_log.txt").read_text().splitlines()]
     for text in (lines, saved):
-        assert "refine_tracks  : False" in text
+        assert any(re.match(r"refine_tracks +: False$", line) for line in text)
         assert not any("Track clean-up" in line or "refine end:" in line for line in text)
 
 
@@ -163,7 +165,7 @@ def test_a_section_the_clean_up_empties_keeps_the_run_on_the_graphs(monkeypatch,
     with pytest.raises(_Stop):
         run_stitch(str(tmp_path), str(tmp_path / "out"), workers=1, log=lines.append)
     assert [len(c) for c in seen["coords"]] == [2, 0, 2]
-    assert "  mode: MT-based\n" in lines
+    assert "  mode: MT-based" in lines
     assert any(line.startswith("  very short pieces removed: 1") for line in lines)
     # The loaded counts are those before the clean-up.
     assert any(line.strip().startswith("sec01:     1 MTs") for line in lines)

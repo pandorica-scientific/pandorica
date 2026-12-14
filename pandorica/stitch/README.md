@@ -92,13 +92,19 @@ Rules (each refusal names the file and, where one exists, the fix):
 | `stitched_spatialGraph.am` | any Amira graph | binary, little-endian, in Amira's layout; the same points and fields as the text graph of before |
 | `stitched_model.mod` | every graph is an IMOD model | one open object, contours in index + 0.5, `MINX` and pixel size of the stitched volume |
 | `stitched_spatialGraph_removed.am` | `--refine-tracks` removed a track, Amira graph output | binary; one edge per removed track, in the stitched frame; edge field `RemovedReason` (1 exact copy, 2 very short piece, 3 piece lying on another in its section, 4 short chain, 5 chain lying on another), point fields `SectionIdx` and `PieceId`. With IMOD output the removed tracks are listed in the record and the log only |
+| `pandorica_case_<YYYY-MM-DD_HHMMSS>.zip` | `--share`, and the terms agreed | the case bundle: one ZIP, entries stored without compression (see *Sharing a case* below) |
 
 With `--refine-tracks` (the default) `stitched_spatialGraph.am` carries, beside its usual fields
 (`SectionIdx`, `AtJoint`, `JointAngleDeg`, `ChainLength`, `NJoints` and others), the point fields
 `PieceId` (the original Amira edge index of the point in its section), `Smoothed` (1 where jerk
 smoothing moved the point) and `RefineJoin` (1 at the two points of a join inside a section, 2 at
-those of a join across a missing section), and the edge fields `BreakJoins` and `GapJoins` (such
-joins per chain), so every change can be found in Amira.
+those of a join across a missing section, 3 at those of such a join where no microtubule showed in
+the volume, 4 at the points drawn along the microtubule through the missing section, which have
+`PieceId` −1), and the edge fields `BreakJoins`, `GapJoins` and `WeakGapJoins` (such joins per
+chain), so every change can be found in Amira. A join drawn through a missing section has its new
+points labelled with that section (`SectionIdx` k + 1), so `NJoints` counts it twice. The label
+names the missing section, not where each point lies: a joined end may sit up to 1,000 Å from
+its face, so the first and last new points can lie inside section k or k + 2.
 
 An 8-bit `stitched_volume.mrc` follows the MRC standard and IMOD (since 4.9): signed bytes, the
 value minus 128, with IMOD's signed-byte flag and `NVERSION` 20140. IMOD, `mrcfile` (napari),
@@ -269,20 +275,34 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    auto-selected and memory-bounded (`accel.py`). Outputs, in the input's format and data
    type (see *Input and output formats*): the stitched volume (`stitched_volume.am` or
    `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or
-   `stitched_model.mod`), `stitch_record.json` and a detailed log.
+   `stitched_model.mod`), `stitch_record.json`, the log `stitch_log.txt` and the report page
+   `stitch_report.html` (see *The run report* below).
 
-   **Track clean-up of the stitched graph** (`--refine-tracks`; `refine_merged` in
-   `refine/end.py`, inside `export_stitched` once the chains are built and before the graph is
-   written; it needs a chained graph). In this order: (1) **tracing breaks** on the chain ends
+   **Track clean-up of the stitched graph** (`--refine-tracks`; `prepare_merged` and
+   `MergedRefine.finish` in `refine/end.py`, inside `export_stitched` once the chains are built
+   and before the graph is written; it needs a chained graph). In this order: (1) **tracing breaks** on the chain ends
    still free, by the rule of step 0 without its face limit; (2) **joins across one missing
    section**: a chain ending within 1000 Å of section k's top face and one starting within
    1000 Å of section k + 2's bottom face, neither with a row in section k + 1, both cuts
    k → k + 1 and k + 1 → k + 2 chained, at most 5000 Å apart, facing within 40°, at most 600 Å
    sideways, each the other's best; not when the straight step passes within 300 Å of
-   anything traced in section k + 1; (3) **chains under 250 Å** removed; (4) a **chain lying on a longer chain** removed,
+   anything traced in section k + 1; (3) **chains under 250 Å** removed when a chain still kept
+   comes within 150 Å of them (the shortest decided first; a short chain on its own stays); (4) a
+   **chain lying on a longer chain** removed,
    by the overlap rule of step 0, but never a chain with rows in a section where the longer one
    has none; (5) **seam smoothing**: the jerks within 1000 Å of arc length of a joint (a join
-   between sections, a break join or a gap join), with the threshold measured at the start. A
+   between sections, a break join or a gap join), with the threshold measured at the start;
+   (6) **density at the gap joins** (`refine/density.py`), only with the stitched volume this
+   export writes at `--downscale 1` (steps 1–5 run before the volume is warped; the boxes step 6
+   reads are listed then and kept as the slices are written, so it reads nothing back from the
+   disk, and a box not kept is read from the file): templates are the mean cross-sections of
+   the traced microtubules (flat and steep), and each gap join's straight step is cut every
+   100 Å (each cut averaged over ±100 Å) and scored by normalised cross-correlation within
+   100 Å of the step; a path through the cuts (at most 3 voxels of change per cut, pinned to
+   the traced ends) with a median score of at least 0.3 replaces the step by one new row per cut
+   (`PieceId` −1, `SectionIdx` k + 1); under 0.3 the step stays and the join is flagged; with
+   fewer than 3 cuts in imaged data, or one of its three sections not written, the join is not
+   measured. Traced rows are never moved by this step. A
    joined chain keeps the lower chain id. A join between sections whose chain was removed is taken
    out of its interface's `joins` in the record. The removed tracks, with those removed in step 0
    placed like the kept rows of their section, go to `stitched_spatialGraph_removed.am`.
@@ -295,9 +315,8 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    | `warp_coarse_px` | `8` | TPS displacement is sampled on an `(Hc/N) × (Wc/N)` coarse grid and bilinearly upsampled to canvas pixels (`_CanvasGrid`); the exact inverse of each slice's warp is solved on the same grid (`_SliceInverse`). The guarded TPS is smooth by construction, so sub-pixel error scales ~ `coarse_px² · field_curvature`. Set to `0` for full per-pixel RBF eval. ~21× faster on a full-res canvas. |
    | `gpu_chunk` | `None` → auto | Z-slices per `grid_sample` call in `accel.warp_volume_torch`. `None` budgets ~50 % of free CUDA memory (`accel.auto_gpu_chunk`); MPS has no free-memory API so it falls back to 4. Hard-coded `4` left ~10× throughput on the table on 24 GB+ cards. |
 
-   They are independent, and the `Settings (full
-   kwargs for reproduction)` block of `stitch_log.txt` records the values
-   actually used, so a re-run with the same flags is exact.
+   They are independent, and the `Settings (every value, for reproducing the run)` block of
+   `stitch_log.txt` records the values actually used, so a re-run with the same flags is exact.
 
 **Cuts side by side.** A cut needs only the ends of its two faces, its relative pose and the
 settings. The microtubule search and join decision with the rescue and the scale gate, the
@@ -310,6 +329,31 @@ Windows) the main process's linear algebra uses every core and a worker's one th
 change the last bits of a fit; `OPENBLAS_NUM_THREADS=1` makes them equal. A Python script must call
 `run_stitch` under `if __name__ == "__main__":`, because each worker process starts by running
 the script's top level; without it the run stops with an error that says so.
+
+**The run report** (`report/`, 1.14.1). `run_stitch` keeps a `RunJournal` (`report/journal.py`):
+each line goes to `stitch_log.txt` as it is written, with the time since the start
+(`[0:01:23.4]`), and to the terminal by its kind (`say` both; `detail` the file, and the terminal
+with `--dev`; `clean` the terminal without `--dev`; `warn` both, marked `!`, and the page's list
+of things to check). The run is a list of steps (the keys of `report/view.py`'s `SHORT`); the
+export's progress messages mark its sub-steps. After each step `report/view.py` builds the page's
+data and `report/render.py` writes `stitch_report.html` (Jinja2, `report/template.html`; one file,
+its data and pictures inside, no network), through a temporary file and a rename. A rerun into the
+same folder renames the earlier log and page to `*.previous.*`, deleted when it finishes; a
+`*.previous.*` already there is kept, so failed reruns never replace the log of the last finished
+run. A
+`ResourceMonitor` (`report/resources.py`) samples the run's processes, the main one and the
+workers, every 0.25 s on a thread (the interval doubles past 3,000 samples), and at every step
+boundary: memory (the footprint on macOS, resident memory elsewhere), processor time, bytes read
+and written as the operating system counts them (`proc_pid_rusage` on macOS, psutil elsewhere;
+no administrator rights) and graphics memory (CUDA, MPS). A `SeamKeeper` (`report/seams.py`)
+takes the mean of the 9 slices each side of every cut as the export writes them (through
+`CopyingWriter`, read-only, shrunk by whole blocks to at most 1,000 pixels), each cut's warp field
+and the joined and free ends at the cut; its hooks are guarded, so an error in them leaves the
+seams off the page and the outputs as they are. An error, Ctrl-C or SIGTERM (turned into
+`RunTerminated` and passed on to the workers; exit 143 from the command) ends the log with
+`--- Stopped ---`, the step, the error and the traceback, rebuilds the page, and is raised again.
+The report changes no output: on the four test stacks the volume, the graphs and the record
+(apart from `image_fill`) are byte-identical to a run without it (EXP-020).
 
 ## Coarse→fine specifics (the image-coarse default)
 
@@ -406,7 +450,7 @@ two alignments, not a score (EXP-010).
 
 **Scoring a run.** Every export writes `stitch_record.json` (section names, poses, each
 exported join as Amira edge ends, and per interface the values the join decision fitted,
-`join_fit`). `pandorica score OUTPUT TRUTH [--data DIR]` compares the record with a
+`join_fit`, and what the image fill did there, `image_fill`). `pandorica score OUTPUT TRUTH [--data DIR]` compares the record with a
 curated truth — an Amira `SerialSectionStack` file or a truth JSON (`score.py`) — and reports
 recall, precision, F1, the wrong joins by kind (wrong partner, unmatched end, outside the
 curation, no evidence), and with `--data` the pose error against `coarse_gt.json` (each pose is
@@ -424,7 +468,13 @@ position in the stack, from 0):
   `smoothed_points`; `face_moved`, the sections whose lowest or highest point a removed piece
   held) and `end` (`break_joins`; `gap_joins` as `[section_a, edge_a, end_a, section_b, edge_b,
   end_b]`; `short` and `overlaps` as removed chains with their length and `[section, edge]`
-  pieces, an overlap also with the chain it lay on; `removed_joins`, the joins between sections
+  pieces, a short chain also with `near_A`, the distance to the nearest chain kept, an overlap
+  with the chain it lay on; `short_kept`, the short chains kept, the same way (`near_A` `null`
+  when no other chain was left); `gap_density`, one entry per gap join in the order of
+  `gap_joins`: `straight` and `recentred` (median scores along the step and along the path),
+  `moved`, `weak`, `slabs`, `edge_slabs` (cuts whose path point lies at the 100 Å search limit),
+  `median_shift_A` and `max_shift_A`, or `measured: false`; `density`, the volume, voxel size and
+  template window counts used, or `skipped` with the reason; `removed_joins`, the joins between sections
   whose chain was removed, taken out of their interface's `joins` so the score counts only joins
   in the graph; `removed_with_chain`, the end steps' own joins whose chain a later end step
   removed; `smoothed_points`, `whole_chains`, `threshold_A`). The same counts are in
@@ -434,6 +484,131 @@ position in the stack, from 0):
 refitted between the rounds took up its share. It is not a property of the specimen and should not be
 compared between stacks. The fit cannot go below 0, so noise shows only as positive values: a
 slope of 0.1–0.3 on a gap with few joins is not evidence of an effect.
+
+## Sharing a case: `--share`, replay, bench and truth
+
+A user's log shows where a run went wrong but cannot be rerun, and users cannot send their
+volumes. **`--share`** (`run_stitch(share=True)`, 1.15.0) saves a case bundle that reruns here
+without them. Its help, the approved description of the bundle: "also save a case bundle (a ZIP
+file in the output folder) that you can upload: your microtubule graphs and the file headers; a
+copy of every section at a quarter of its resolution, and the image slices the stitch read;
+full-resolution boxes around microtubule ends near each cut (on a dense stack, up to about half of
+your volume); and the run's log, record and report. A bundle can be several gigabytes. Nothing is
+sent. The data-sharing terms are shown first and need your agreement." How the pieces are
+captured, budgeted and replayed: [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) (*Sharing a case*).
+
+* **The form and the contact.** `UPLOAD_FORM_URL` (a Google Form; attaching the bundle needs a
+  Google account) and `CONTACT` (named in the terms for deletion requests) are set in
+  `pandorica/share/terms.py`. A build with either left empty prints
+  `--share is not available in this build: no upload form is set.` and the run goes on without
+  it, from Python too.
+* **The terms** (`share/terms.py`, `TERMS_VERSION = 1`) are printed the width of the console before
+  the start panel, then `Agree and save the bundle? Type y or yes, or n or no:`. `y`/`yes` agrees;
+  `n`/`no`, an empty line or the end of input declines; anything else asks again; Ctrl-C ends the
+  command (exit 130). When standard input or output is not a terminal, or the process is not in
+  the terminal's foreground (a cluster job, a pipeline, `&`), nothing is asked: one line,
+  `--share needs an answer typed in a terminal: this run goes on without it.` Code that has
+  asked itself passes `share_consent=Consent(...)`; `run_stitch(share=True)` without one asks the
+  same way. The log's Settings block says `share : no` or
+  `share : yes (terms version 1, agreed <date> <time>)`.
+* **The bundle**, `pandorica_case_<YYYY-MM-DD_HHMMSS>.zip` in the output folder, written as
+  `.partial` and renamed when complete. Arrays are in the Zarr version 2 layout, no compressor,
+  written by our own code (no new dependency); `README.txt` inside says how to open them.
+
+  | Entry | Holds |
+  |---|---|
+  | `manifest.json` | format 1, the pandorica version, the consent, the status (`finished`, `failed`, `stopped`), the run's settings, the device, the machine (platform, processor, numpy's linear-algebra library, thread variables, workers), each section's header attributes and shape, the arrays, the size of each kind of piece, notes on what was left out |
+  | `terms.txt`, `README.txt` | the terms as agreed; what is inside, in plain words |
+  | `inputs/` | each graph byte for byte; each volume's header stub (Amira: up to the data, at most 32 KB; MRC: 1,024 bytes and the extended header; TIFF: empty) |
+  | `volumes/<section>/read_d<d>` | every plane the image steps read at downscale d, as read; chunks 1 × 256 × 256 |
+  | `volumes/<section>/quarter` | the whole section averaged over blocks of 4 × 4 × 4 voxels |
+  | `volumes/<section>/full` | full-resolution boxes, sparse; chunks 16 × 64 × 64 |
+  | `stitched/density/` | the blocks of the stitched volume the density step read (`.npy`) |
+  | `geometry/` | `export.json` (pixel size, canvas, each section's slices and pose, grid spacing, type, device) and `fields.npz` (each cut's warp at the grid nodes) |
+  | `run/` | the log, record, report page and graphs; for an IMOD stack also an Amira copy of the stitched graph with `SectionIdx`; the home folder written as `~` |
+
+  Bundles from users are read as untrusted: entries only by the names the manifest lists, `.npy`
+  without pickles, every `.zarray` checked, a compressed entry refused.
+* **The end of the run.** The done panel gains `bundle`, `size` and `upload`: the form opened in the
+  default browser on a desktop (not over SSH: macOS, Windows, or Linux with a display; text
+  browsers refused), else the address to open. The log ends with a `--- Case bundle ---` block: the file,
+  its size, the size of each kind of piece, the notes and the seconds it cost. The record gains
+  nothing. A failure or Ctrl-C still finishes the bundle (`failed`, `stopped`; the browser opens
+  only after a failure); SIGTERM deletes it. An error in the sharing code never fails the run: it
+  turns sharing off with one warning, `the case bundle was left out: <Type>: <message>`.
+* **Measured** (EXP-021, the four test stacks). Without `--share` the volume, graph, removed graph
+  and record are byte-identical to 1.14.0's (the record apart from `image_fill`, added in 1.14.1);
+  with it they are byte-identical to the run without it, and every bundle replays to
+  byte-identical graphs and record. Bundles: curated 1.4 GB, MaleMeiosis 1.4 GB, FemalePN 1.9 GB,
+  Monopoles 7.7 GB (at the 8 GB budget: the every-end boxes of all sections and then one cut's
+  seam-end boxes left out, each with a note). Extra time of a shared run, with nothing else
+  running: FemalePN 36 s (14 %), Monopoles 178 s (27 %).
+
+**`pandorica replay BUNDLE OUTPUT [--json]`** reruns a bundle with its own settings (a setting this
+version does not take is dropped, a missing one takes its default; each is a note) and prints a
+`replay` panel: the verdict (`same as the bundle`, or what differs), the check file, the report and
+the log. OUTPUT gets the graphs, `stitch_record.json`, `stitch_log.txt`, `stitch_report.html` and
+`replay_check.txt`, never a volume; the bundle's inputs are extracted to `OUTPUT/.bundle_inputs/`
+(emptied first). `replay_check.txt` compares the graphs byte for byte, the record byte for byte once
+`pandorica_version` is set equal, and per cut lists the joins added and removed and the largest
+move of the pose (Å and degrees); when the bundle was made on another machine (system, processor,
+linear-algebra library, thread settings) the verdict says that last-digit differences are expected.
+The command exits 0 whether or not the result differs; `--json` prints the comparison instead. A
+folder holding a stitch run's results (`stitch_record.json` without `replay_check.txt`) is refused
+before anything is written; an earlier replay's folder may be reused. A read of anything the bundle
+does not hold stops the replay (`cannot replay`, exit 1) naming the section and the planes or box.
+
+```bash
+pandorica replay ~/cases/pandorica_case_2026-12-14_091200.zip ~/cases/replay_FemalePN
+```
+
+**`pandorica bench FOLDER [--out DIR] [--against EARLIER] [--json]`** replays every `*.zip` of
+FOLDER into `OUT/<bundle name>/` (default OUT: `FOLDER/bench_<version>_<YYYY-MM-DD_HHMM>`) and
+prints one table per bundle: per cut the joins `before → now`, added and removed; with
+`<bundle name>.truth.json` next to the bundle, a second table of recall, precision and F1
+`before → now` per cut and for all cuts (`score_joins`, as `pandorica score`). "Before" is the
+bundle's own record, or with `--against` that of an earlier bench on this machine (its folder or
+`bench.json`), so a difference the machine makes is not blamed on the code. A bundle that needs
+data it does not hold is one line, `needs data the bundle does not hold: …`, and the bench goes
+on. Everything, each replay's record included, goes to `OUT/bench.json`; `--json` prints it.
+
+```bash
+pandorica bench ~/cases               # writes ~/cases/bench_1.15.0_<date>_<time>/
+pandorica bench ~/cases --against ~/cases/bench_1.15.0_2026-12-14_1012
+```
+
+**`pandorica truth MARKS BUNDLE [--out FILE] [--force]`** turns the seam inspector's marks on a
+bundle's stitched graph into a truth file in the `pandorica score` format, by default
+`<bundle name>.truth.json` next to the bundle, where `bench` finds it (an existing file is replaced
+only with `--force`). The seam inspector is a separate local tool (`napari_general`, not part of
+pandorica); `inspect-seams CASE.zip` opens a bundle there after `uv sync --extra bundle`, rendering
+the crops with the builder below. Rules (`share/truth.py`): `connect` across one seam is a join,
+once; `real_end` an unmatched end; a tip used twice, or a join its partner's own mark contradicts,
+is skipped with the reason; `connect` inside one section, `not_traced` and `unsure` are listed
+under `review`. Ends are named as the record names them, also where a chain holds two pieces of one
+section (the graph's `PieceId`). Marks made on another graph are refused (the SHA-1 of its
+vertices). The command prints the file, the counts of joins and real ends, the review counts and
+each skipped mark.
+
+```bash
+pandorica truth ~/cases/pandorica_case_2026-12-14_091200_seam_review.json \
+    ~/cases/pandorica_case_2026-12-14_091200.zip
+```
+
+**The stitched-box builder** (`share/stitched.py`):
+`StitchedView(geometry, source).render(lo, hi, lenient=False)` gives any box of the stitched
+volume from full-resolution section boxes (a bundle's `full` arrays, `bundle_source`, or real
+volumes, `volume_source`) through the export's own per-slice step (`_warp_window`, shared with
+`_warp_volume_zblend`). An inspector box takes about 0.5–0.7 s on the curated stack; on Monopoles
+(4,096-pixel sections) the first box in a section takes about 5 s and the next ones near it under
+1 s, because the builder keeps the inverse warp of every slice it works out, up to
+`FIELD_CACHE_BYTES` (256 MiB) a section, and always every `KEEP_EVERY`-th (16th). It is exact
+on the machine and linear-algebra library that made the bundle: against a volume written on the
+processor (`--no-use-gpu`) 0 of 8.76 million voxels differ (macOS, Accelerate); against one
+written on the graphics processor, voxels differ by at most one grey level (the card truncates
+where the processor rounds). With OpenBLAS the tests check at most one grey level in at most
+0.1 % of voxels. Strict, a voxel the source lacks raises `MissingBundleData`; `lenient=True` (the
+inspector) fills it with 0 and returns a coverage mask.
 
 ## Module map
 
@@ -455,7 +630,11 @@ matching/        boundary ends (mt_endpoints, FaceEnds with their traces), searc
                  point-pair rigid / affine fits (mt_transform)
 refine/          track clean-up (--refine-tracks): thresholds (settings), shared track geometry and
                  the overlap and crossing rules (geometry), jerk smoothing (smooth), section graphs
-                 before the joins (start), stitched graph after them (end)
+                 before the joins (start), stitched graph after them (end), the image check of the
+                 joins across a missing section (density)
+report/          the run report: log written as the run goes (journal), resource sampling
+                 (resources), seam pictures and counts (seams), page data (view), page (render,
+                 template.html)
 transform/       pose algebra (Pose) + global solve, guarded TPS warp, slice applier, diagnostics
 pipeline/        registration core, serial-section orchestrator, QC, process pool over the cuts
                  (parallel)
@@ -465,8 +644,20 @@ amira            Amira volumes (every image type), spatial graphs, SerialSection
 mrc              MRC reader and writer (no library)
 tiff             TIFF stack reader (OpenCV)
 imod             IMOD binary model reader and writer, model-on-volume checks
-volume           extension -> reader dispatch; graph points against a volume
+volume           extension -> reader dispatch; graph points against a volume; the read recorder
+                 (recording) and the bundle overlay (volume_overlay) behind open_volume_file
 _raw             shared lazy slab reader (RawVolume), placeholder pixel size, 32-bit header values
+
+pandorica.share (the case bundle of --share, 1.15.0):
+terms            the data-sharing terms, the question, Consent, the upload form and contact address
+browser          the upload form opened only on a desktop
+session          ShareSession: one run's bundle, from opening it to finishing it
+capture          ReadRecorder and RecordingVolume, the box planner and budget, the taps, the
+                 export's hooks (ShareHooks), the export geometry
+store, bundle    Zarr version 2 arrays in an uncompressed ZIP; BundleWriter and Bundle
+replay           BundleVolume, BundleCrops, replay and the comparison (pandorica replay)
+stitched         the stitched-box builder (StitchedView)
+bench, truth     pandorica bench; seam-inspector marks to a truth file (pandorica truth)
 ```
 
 ## Related work

@@ -366,3 +366,18 @@ def test_the_re_warp_after_a_rescue_names_its_cuts(monkeypatch):
     bad = [gt[0], pose_from_matrix(R @ S, R @ ((np.eye(2) - S) @ c0) + t)]
     assert stitch_sections(coords, coarse_poses=bad, section_names=["a", "b"], workers=1).rescues
     assert seen == [["a", "b"]]
+
+
+def test_a_running_pool_lists_its_worker_processes():
+    with par.cut_pool(2) as pool:
+        pool.map(_square, [(1,), (2,), (3,)])
+        pids = pool.worker_pids()
+    assert 1 <= len(pids) <= 2
+    assert os.getpid() not in pids
+
+
+def test_the_serial_pool_and_a_closed_pool_list_no_workers():
+    assert par.SERIAL.worker_pids() == []
+    with par.cut_pool(2) as pool:
+        pool.map(_square, [(1,), (2,)])
+    assert pool.worker_pids() == []

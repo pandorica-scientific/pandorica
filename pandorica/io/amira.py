@@ -828,6 +828,18 @@ class LazyAmiraVolume(RawVolume):
         if not self._ascii:
             super()._check_size()
 
+    def crop(self, lo_zyx, hi_zyx) -> tuple[np.ndarray, np.ndarray]:
+        """A block read through a memory map (:meth:`RawVolume.crop`); binary lattices only.
+
+        :raises ValueError: on an ASCII lattice, whose slices have no fixed byte offsets.
+        """
+        if self._ascii:
+            raise ValueError(
+                f"{_osp.basename(self.path)}: an ASCII lattice cannot be cropped; "
+                "save it as binary"
+            )
+        return super().crop(lo_zyx, hi_zyx)
+
     def _read(self, ks: range) -> np.ndarray:
         """Decimated slices ``ks`` as one ``[len(ks), Y', X']`` array."""
         if not self._ascii:

@@ -10,6 +10,155 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.15.0 (2026-12-14)</b></summary>
+
+1.14.0 and 1.14.1 were not released: their changes are part of 1.15.0.
+
+📊 Sharing a case (EXP-021): on the four test stacks the volume, the graphs and the record are the
+same, byte for byte, with and without `--share`, and every bundle replays to the same graphs and
+record. Bundles came to 1.4, 1.4, 1.9 and 7.7 GB (Monopoles reached the 8 GB budget and left out
+boxes, each named). A shared run took 14 % longer on FemalePN (36 s) and 27 % on Monopoles
+(178 s). The stitched-box builder matches a volume warped on the processor bit for bit, and one
+warped on the graphics processor to one grey level.
+
+* **🗂️ Sharing a case:**
+  * *✨ New*: **`pandorica stitch --share`** shows the data-sharing terms (version 1) and asks for
+    `y`/`yes` or `n`/`no`, only in a terminal with the run in the foreground. With yes the run
+    also writes `pandorica_case_<YYYY-MM-DD_HHMMSS>.zip` in the output folder: the microtubule
+    graphs and the file headers; a copy of every section at a quarter of its resolution, and the
+    image slices the stitch read; full-resolution boxes around microtubule ends near each cut (on
+    a dense stack, up to about half of the volume); the run's log, record and report. Then it
+    opens the upload form (a Google Form; attaching the bundle needs a Google account) in the
+    browser, or prints its address. pandorica sends nothing itself.
+    Without `--share`, or with a no, nothing changes.
+  * *✨ New*: a failed run keeps its bundle (`"status": "failed"`); a run stopped with SIGTERM
+    leaves none. Sharing never fails a run: an error in it leaves one warning and the run as
+    without it. The home folder is written as `~`. Over the 8 GB budget, boxes are left out in a
+    fixed order, each named in the log and the manifest.
+  * *✨ New*: **`pandorica replay BUNDLE OUTPUT`** reruns the case from the bundle, without the
+    volumes, and checks the graphs and the record byte for byte (`replay_check.txt`, with the
+    joins added and removed per cut). It refuses an output folder that holds a run's results.
+  * *✨ New*: **`pandorica bench FOLDER`** replays every bundle in a folder with the current code:
+    the joins per cut before → now, and recall, precision and F1 when `<bundle>.truth.json` lies
+    beside the bundle; `--against` an earlier bench; `bench.json`.
+  * *✨ New*: **`pandorica truth MARKS BUNDLE`** turns the seam inspector's marks on a bundle into
+    a truth file in the `pandorica score` format, naming each end as the run record names it.
+  * *✨ New*: a stitched-box builder (`pandorica.share.stitched`) renders any box of the stitched
+    volume from a bundle; the seam inspector (napari_general, a separate tool) opens a bundle
+    with it.
+  * *🔧 Changed*: every log's settings name `share` (`no`, or the terms version and when they
+    were agreed), and its Environment block names the processor and the linear-algebra library.
+  * *⚠️ Known issues*: the builder is exact only on the machine and linear-algebra library that made the bundle (measured on macOS with
+    Accelerate; elsewhere a rare voxel may differ by one grey level), and differs by one grey
+    level from a volume warped on the graphics processor. A bundle made with `--downscale` above
+    1 holds no full-resolution boxes. On a large stack the first inspector crop in a section
+    takes a few seconds.
+
+📊 Run report (EXP-020): on the four test stacks every output is the same, byte for byte, as without
+the report (volume, graph, removed graph; the record gains only `image_fill`). It costs 0.5–1.6 s
+a run (seam pictures and page builds) and 0.06–0.77 s of processor time on a thread of its own;
+run against run on the same drive it adds no measurable time (FemalePN 225.7 and 228.1 s
+without, 227.9 and 226.1 s with). A run stopped with SIGTERM ends within 2–9 s, exit 143.
+
+📊 Density in the clean-up (EXP-018): with a section hidden, a join lies a median 27 Å from the
+traced microtubule in place of 66 Å (3,091 microtubules, four stacks). Joins between sections and
+the curated score unchanged; of 24 joins across a missing section 18 drawn and 6 flagged (among
+them the one Robert judged wrong); short chains handled right 10 → 13 of 17. The step takes
+0.3–0.8 s and reads nothing back from the disk (EXP-019; it took up to 78 s while it read the
+volume back), so a run takes about as long as with 1.13.0: Monopoles 590 s (557 s before),
+FemalePN 214 s (212 s).
+
+* **⌨️ CLI:**
+  * *✨ New*: **a report page, `stitch_report.html`**, in the output folder, rebuilt as each step
+    starts and ends, so it can be opened while the run goes and names the step running. It opens
+    with what to check (cuts not joined, image rotations flagged for review, joins across a missing
+    section left straight, warnings) and what the run checked itself, beside a bar per section of
+    its microtubules: joined to a neighbouring section, joined across a skipped section, not joined,
+    removed by the clean-up. Then the cuts; the seams (the top of one section and the bottom of the
+    next, from the stitched volume, with the joined ends, free ends and the warp marked, and a
+    histogram of the distance between joined ends); the stitched graph and both clean-ups; the files
+    written; the time of each step; the resources used; and the settings, environment, poses and
+    full log. One file, no network, light and dark.
+  * *✨ New*: **the resources a run used**: memory at most (all pandorica processes together),
+    processor time and cores busy, graphics memory, bytes read and written, free space on the
+    output drive; a chart over the run and a table per step. The disk counts are the operating
+    system's own for the run's processes (`proc_pid_rusage` on macOS, psutil elsewhere), so they
+    need no administrator rights and include what the worker processes read.
+  * *🔧 Changed*: **`stitch_log.txt` is written as the run goes**, each line starting with the
+    time since the start (`[0:01:23.4]`). It lists every setting under its argument's full name
+    (the shortened names such as `warp_tan_weight` are gone), an `Environment` block (command,
+    versions, machine, device, thread settings), the pairs joined at each cut, the export's own
+    lines and a `Resources` block. Warnings start with `!` and also show in the terminal's yellow
+    panel and on the page. A rerun into the same folder keeps the earlier log and page as
+    `*.previous.*` until it finishes.
+  * *✨ New*: **a run that fails or is stopped still leaves its log and page**: an error, Ctrl-C
+    or SIGTERM (a cluster's time limit). The log ends with `--- Stopped ---`, the step, the error
+    and the traceback; the page says it did not finish. On SIGTERM the worker processes are
+    stopped too and the command exits with 143. The error is raised again, as before.
+  * *🔧 Changed*: **the terminal is easier to read on a first run.** Each cut's line starts with
+    a mark: ✓ joined, ! joined with something worth knowing (the microtubules' rotation used, the
+    warp left out, joins refused by the crossing guard), ✗ not joined; its matched % is green from
+    50 %, yellow from 30 % and red under 30 % (the join gate). A rotation the image step was
+    unsure of is marked !; agree is shown dim, as it says nothing of right or wrong by itself (all
+    of FemalePN's right rotations had 23–32 %). A dim line under each heading says what its
+    numbers mean. At the end a **Result** panel repeats the page's verdict: what to check, what
+    the run checked itself, and where the page is (`run_stitch` returns it as `verdict`). Without
+    ✓ and ✗ in the console's encoding the marks are `ok` and `x`. The log does not change.
+  * *🔧 Changed*: the done panel names the report page. `run_stitch` returns it as `page`;
+    `written["report"]`, the log's text, now has the time at the start of each line
+    (`pandorica.stitch.report.journal.strip_time` removes it).
+* **🧵 Stitcher:**
+  * *🔧 Changed*: warnings that were only in the log now reach the terminal and the page: a warp
+    inverse that did not converge everywhere, a graph file that could not be read (kept in
+    `Dataset.load_errors`), and sections without a volume when others have one (no volume is
+    written then).
+  * *✨ New*: **a join across one missing section is checked against the image** when the export
+    writes the stitched volume at full resolution. The mean cross-section of the stack's traced
+    microtubules (a ring about 250 Å across) is compared with the volume across the straight step,
+    every 100 Å, within 100 Å of it; where the best path through these cuts (at most 3 voxels of
+    change per cut, starting and ending on the traced ends) has a median match of at least 0.3,
+    the join is drawn along it, one new point per cut. Otherwise the step stays straight and the
+    join is flagged for review. Traced points never move in this step. At `--downscale` above 1,
+    or without the volume, the step is skipped and the log says why. The parts of the volume the
+    step looks at are listed before the volume is written and kept as its slices are written, so
+    it reads nothing back from the disk.
+  * *🔧 Changed*: **the export merges the microtubules before it warps the volume**, so its
+    progress messages start with "merging microtubules" and end with "writing the graph". The
+    outputs are the same.
+  * *🔧 Changed*: **a chain under 250 Å is removed only when another chain comes within 150 Å**
+    (the shortest decided first). A short chain on its own stays: in Robert's review of 1.13.0
+    the real short pieces lay 241 Å or more from any track, the junk ones next to a track within
+    150 Å of it.
+  * *⚠️ Known issues*: the image check finds a missing microtubule, not a wrong partner: a join
+    to the wrong microtubule nearby can match well. Short junk pieces far from any track are now
+    kept (4 of the 17 short pieces Robert judged).
+* **💾 Output:**
+  * *✨ New*: `stitch_record.json` gains, per interface, `image_fill`: what the image fill did at
+    that cut.
+  * *✨ New*: graph fields `RefineJoin` 3 (the two points of a join across a missing section where
+    no microtubule showed) and 4 (the points drawn through the missing section, with `PieceId`
+    −1 and `SectionIdx` of that section), and per chain `WeakGapJoins`. A drawn join adds one to
+    the chain's `NJoints`.
+  * *✨ New*: `stitch_record.json` gains, under `refine.end`, `gap_density` (each join's match
+    along the step and along the path, whether it was drawn or flagged, and how far the path
+    moved), `density` (the volume and templates used, or why the step was skipped),
+    `short_kept`, and the distance to the nearest track of every short chain.
+  * *🔧 Changed*: the log has a `refine density` line (with the seconds the step took, and the
+    parts of the volume read back from the disk when there were any), and the short-chain count
+    names the kept ones.
+* **💾 File formats:**
+  * *✨ New*: cropped reads of an Amira or MRC volume (`RawVolume.crop`, memory-mapped), so a
+    small block of a stitched volume of many gigabytes can be read.
+* **📦 General:**
+  * *✨ New*: dependencies psutil (≥ 6.0) and Jinja2 (≥ 3.1).
+  * *⚠️ Known issues*: memory is the memory footprint on macOS (as Activity Monitor shows it) and
+    the resident memory elsewhere, so the two do not compare one to one. The graphics memory on
+    CUDA is the peak of the whole process, so a second run in the same Python process reports
+    the first one's peak if it was higher.
+
+</details>
+
+<details>
     <summary><b>1.13.0 (2026-12-13)</b></summary>
 
 📊 Track clean-up and crossing guard (EXP-017): the curated score does not change on either path

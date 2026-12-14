@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% if head.refresh %}<meta http-equiv="refresh" content="15">
+{% endif %}
+<title>{{ head.title }}, stitch report</title>
+<style>
+  :root {
+    --bg: #f4f6f8;
+    --surface: #ffffff;
+    --ink: #1a2128;
+    --ink-2: #46515c;
+    --muted: #66717c;
+    --rule: #d8dde2;
+    --track: #e4e8ec;
+    --accent: #2b5d8c;
+    --good: #1d7347;
+    --good-bg: #e6f3eb;
+    --check: #8f5408;
+    --check-bg: #fbf0dc;
+    --bad: #a3271b;
+    --bad-bg: #fbe7e4;
+    --s1: #2a78d6;
+    --s2: #eb6834;
+    --s3: #cdd3d9;
+    --band: #eaeef2;
+    --serif: "Iowan Old Style", "Charter", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+    --sans: "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #13171b;
+      --surface: #1b2126;
+      --ink: #e6eaee;
+      --ink-2: #b6bfc8;
+      --muted: #8b96a1;
+      --rule: #2d353c;
+      --track: #2a3238;
+      --accent: #74a6d6;
+      --good: #63c495;
+      --good-bg: #17302a;
+      --check: #e8a948;
+      --check-bg: #33280f;
+      --bad: #f08a7e;
+      --bad-bg: #3a1b18;
+      --s1: #3987e5;
+      --s2: #d95926;
+      --s3: #3d464e;
+      --band: #1b2127;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.55 var(--sans);
+    font-variant-numeric: tabular-nums;
+  }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 64px; }
+
+  /* Run heading */
+  h1 {
+    font: 600 40px/1.1 var(--serif);
+    margin: 0 0 6px;
+    letter-spacing: -0.01em;
+  }
+  .meta { margin: 0 0 32px; color: var(--ink-2); }
+  .meta .updated { display: block; font-size: 13px; color: var(--muted); }
+  .state { margin: 0 0 28px; padding: 14px 18px; border-left: 4px solid var(--check); background: var(--check-bg); }
+  .state p { margin: 0; }
+  .state .head { font-weight: 600; font-size: 17px; }
+  .state.failed { border-left-color: var(--bad); background: var(--bad-bg); }
+  .state.failed .head { color: var(--bad); }
+  .state pre { margin-top: 10px; max-height: 320px; }
+  .state details { border: 0; margin-top: 6px; }
+  .state details summary { padding: 4px 0; font-size: 13px; color: var(--accent); }
+
+  /* Verdict and the section stack, side by side */
+  .top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 40px;
+    align-items: start;
+    padding-bottom: 36px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .verdict h2 {
+    font: 500 32px/1.15 var(--serif);
+    margin: 0 0 4px;
+  }
+  .sub { margin: 0 0 22px; font-size: 16px; color: var(--ink-2); }
+  h3.group {
+    font: 600 15px/1.4 var(--sans);
+    color: var(--ink-2);
+    margin: 0 0 10px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--rule);
+  }
+  ul.checks, ul.checked { list-style: none; margin: 0 0 26px; padding: 0; }
+  .item { display: grid; grid-template-columns: 28px 1fr; gap: 12px; margin: 0 0 18px; }
+  .icon {
+    width: 24px; height: 24px; border-radius: 50%;
+    display: grid; place-items: center;
+    font: 700 14px/1 var(--sans);
+    margin-top: 1px;
+  }
+  .item.check .icon { background: var(--check-bg); color: var(--check); }
+  .item.warning .what { font-weight: 500; }
+  .what { margin: 0; font-weight: 600; font-size: 16px; line-height: 1.4; }
+  .where { margin: 2px 0 8px; color: var(--ink-2); }
+  table.mini { width: auto; min-width: 70%; background: transparent; font-size: 13.5px; margin: 0 0 6px; }
+  table.mini th, table.mini td { padding: 4px 14px 4px 0; }
+  table.mini thead th { font-size: 12.5px; }
+  td.path, .path { font-family: var(--mono); font-size: 13px; color: var(--ink); white-space: nowrap; }
+  details.why { border: 0; }
+  details.why summary { padding: 2px 0; font: 600 13px/1.4 var(--sans); color: var(--accent); }
+  details.why p { margin: 4px 0 0; color: var(--ink-2); font-size: 14px; max-width: 62ch; }
+  ul.checked li { display: grid; grid-template-columns: 28px 1fr; gap: 12px; margin: 0 0 8px; font-size: 14px; color: var(--ink-2); }
+  ul.checked b { color: var(--ink); font-weight: 600; }
+  .tick { color: var(--good); font-weight: 700; justify-self: center; }
+
+  figure { margin: 0; }
+  figcaption { font-size: 13px; color: var(--muted); margin: 12px 0 8px; max-width: 52ch; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 12px; font-size: 13px; color: var(--ink-2); }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 6px; }
+  .sec { display: grid; grid-template-columns: 56px 1fr 36px; align-items: center; gap: 10px; height: 30px; }
+  .sec-name { font: 600 13.5px/1 var(--mono); }
+  .bars { display: flex; gap: 2px; height: 20px; }
+  .seg { width: var(--w); height: 100%; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; }
+  .bars .seg:last-child { border-radius: 0 4px 4px 0; }
+  .seg-neighbour { background: var(--s1); color: #fff; }
+  .seg-skip { background: var(--s2); color: #fff; }
+  .seg-none { background: var(--s3); color: var(--ink); }
+  .seg-removed { background: repeating-linear-gradient(45deg, var(--s3) 0 3px, transparent 3px 6px); color: var(--ink); }
+  .sec-n { font-size: 13px; color: var(--ink-2); text-align: right; }
+  .cut { display: grid; grid-template-columns: 56px 1fr; gap: 10px; align-items: center; min-height: 30px; }
+  .cut-line { justify-self: center; width: 2px; height: 100%; background: var(--rule); }
+  .cut-text { font-size: 13px; color: var(--ink-2); }
+  .st { font-weight: 600; margin-right: 6px; white-space: nowrap; }
+  .st-good { color: var(--good); }
+  .st-check { color: var(--check); }
+
+  /* Sections below */
+  section.block { padding: 32px 0 8px; }
+  section.block > h2 { font: 600 22px/1.3 var(--serif); margin: 0 0 4px; }
+  .lead { margin: 0 0 16px; color: var(--ink-2); max-width: 75ch; }
+  .wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; background: var(--surface); }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+  thead th { font-size: 13px; font-weight: 600; color: var(--muted); border-bottom-color: var(--ink-2); }
+  tbody th { font-weight: 600; white-space: nowrap; }
+  td.num, .num { text-align: right; }
+  td .num { display: inline-block; min-width: 3.2em; }
+  .unknown { color: var(--muted); font-style: italic; }
+  .meter {
+    display: inline-block; vertical-align: middle;
+    width: 96px; height: 10px; background: var(--track); border-radius: 2px;
+  }
+  .meter > span {
+    display: block; height: 100%; width: var(--v);
+    background: var(--accent); border-radius: 0 4px 4px 0;
+  }
+
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+  .two h3 { font: 600 15px/1.4 var(--sans); margin: 0 0 6px; }
+  .two ul { margin: 0; padding-left: 18px; color: var(--ink-2); }
+  .two li { margin: 0 0 4px; }
+
+  a { color: var(--accent); }
+  .trow {
+    display: grid;
+    grid-template-columns: minmax(150px, 260px) 1fr 72px;
+    gap: 12px; align-items: center; padding: 5px 0;
+    font-size: 14px;
+  }
+  .tbar { height: 12px; width: var(--w); min-width: 2px; background: var(--accent); border-radius: 0 4px 4px 0; }
+  .total { margin: 8px 0 0; font-weight: 600; }
+
+  details { border-top: 1px solid var(--rule); }
+  details:last-of-type { border-bottom: 1px solid var(--rule); }
+  summary {
+    cursor: pointer; padding: 12px 4px;
+    font: 600 15px/1.4 var(--sans);
+  }
+  summary span { font-weight: 400; color: var(--muted); margin-left: 8px; }
+  summary:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  details > div { padding: 0 4px 20px; }
+  details ul.plain { margin: 0; padding-left: 18px; font: 13px/1.5 var(--mono); color: var(--ink-2); }
+  pre {
+    margin: 0; padding: 16px; max-height: 480px; overflow: auto;
+    background: var(--surface); border: 1px solid var(--rule);
+    font: 12.5px/1.5 var(--mono); color: var(--ink-2);
+  }
+  footer { margin-top: 40px; font-size: 13px; color: var(--muted); }
+
+  .folder { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 0 0 12px; }
+  .folder code { font: 13px/1.4 var(--mono); background: var(--surface); border: 1px solid var(--rule); padding: 6px 8px; overflow-wrap: anywhere; }
+  button, select {
+    font: 13px/1.2 var(--sans); color: var(--ink); background: var(--surface);
+    border: 1px solid var(--rule); border-radius: 4px; padding: 6px 10px; cursor: pointer;
+  }
+  button:hover, select:hover { border-color: var(--ink-2); }
+  button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button[aria-pressed="true"] { background: var(--accent); color: var(--surface); border-color: var(--accent); }
+
+  .controls {
+    position: sticky; top: 0; z-index: 2;
+    display: flex; flex-wrap: wrap; gap: 10px 28px; align-items: center;
+    padding: 10px 0; margin: 0 0 8px;
+    background: var(--bg); border-bottom: 1px solid var(--rule);
+    font-size: 14px;
+  }
+  .controls fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+  .controls legend { float: left; font-weight: 600; margin-right: 4px; color: var(--ink-2); }
+  .controls label { display: inline-flex; gap: 6px; align-items: center; }
+  .controls > label { font-weight: 600; color: var(--ink-2); }
+  .controls select { font-weight: 400; }
+
+  .seam { padding: 24px 0; border-bottom: 1px solid var(--rule); }
+  .seam h3 { font: 600 19px/1.3 var(--serif); margin: 0 0 4px; }
+  .key { margin: 0 0 12px; font-size: 13.5px; color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 4px 16px; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 6px; }
+  .seam-body { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(220px, 1fr); gap: 28px; align-items: start; }
+  .view { position: relative; background: #000; line-height: 0; }
+  .view canvas, .view svg { width: 100%; height: auto; display: block; }
+  .view svg { position: absolute; inset: 0; height: 100%; }
+  .facts dl { margin: 0 0 16px; display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 14px; }
+  .facts dt { color: var(--muted); }
+  .facts dd { margin: 0; font-weight: 600; }
+  .facts h4 { font: 600 13px/1.4 var(--sans); color: var(--ink-2); margin: 0 0 4px; }
+  .hist svg { width: 100%; height: auto; display: block; }
+  .hist text { font: 11px var(--sans); fill: var(--muted); }
+  .hist .bar { fill: var(--accent); }
+  .hist .grid { stroke: var(--rule); stroke-width: 1; }
+  @media (max-width: 820px) { .seam-body { grid-template-columns: 1fr; } }
+  .res-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 28px; margin: 0 0 22px; }
+  .res-sum div { border-top: 2px solid var(--rule); padding-top: 10px; }
+  .res-sum dt { font-size: 13px; color: var(--muted); margin: 0 0 2px; }
+  .res-sum dd { margin: 0; }
+  .res-sum .v { display: block; font: 500 19px/1.3 var(--serif); }
+  .res-sum .s { display: block; font-size: 13px; color: var(--ink-2); margin-top: 2px; }
+  .res-fig { margin: 0 0 14px; }
+  .res-chart { position: relative; }
+  .res-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .res-chart text { font: 11.5px var(--sans); fill: var(--muted); font-variant-numeric: tabular-nums; }
+  .res-chart .ptitle { font-weight: 600; fill: var(--ink-2); font-size: 12.5px; }
+  .res-chart .band-label { fill: var(--ink-2); font-size: 11.5px; }
+  .res-chart .grid { stroke: var(--rule); stroke-width: 1; }
+  .res-chart .bound { stroke: var(--rule); stroke-width: 1; }
+  .res-chart .xhair { stroke: var(--ink-2); stroke-width: 1; }
+  .res-tip {
+    position: absolute; pointer-events: none; z-index: 3;
+    background: var(--surface); border: 1px solid var(--rule); border-radius: 6px;
+    padding: 8px 10px; font-size: 13px; line-height: 1.5; box-shadow: 0 4px 14px rgb(0 0 0 / 0.12);
+    min-width: 190px; white-space: nowrap;
+  }
+  .res-tip .when { font-weight: 600; margin-bottom: 2px; }
+  .res-tip .row { display: flex; gap: 8px; align-items: center; }
+  .res-tip .row b { margin-left: auto; padding-left: 14px; font-variant-numeric: tabular-nums; }
+  @media (max-width: 820px) { .res-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+
+  @media (max-width: 820px) {
+    .top, .two { grid-template-columns: 1fr; }
+    h1 { font-size: 32px; }
+    .verdict h2 { font-size: 25px; }
+  }
+  @media print {
+    body { background: #fff; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{ head.title }}</h1>
+  <p class="meta">
+    {% if head.status == "running" %}
+    Started by pandorica {{ head.version }} on {{ head.when }}.
+    {% else %}
+    Stitched by pandorica {{ head.version }} on {{ head.when }}. The run took {{ head.took }}.
+    {% endif %}
+    <span class="updated">Page last updated at {{ head.updated }}.</span>
+  </p>
+  {% if head.running %}
+  <div class="state" role="status">
+    <p class="head">Running: {{ head.running.step }}, since {{ head.running.since }}.</p>
+    <p>This page updates itself every 15 seconds until the run ends.</p>
+  </div>
+  {% endif %}
+  {% if head.failure %}
+  <div class="state failed" role="alert">
+    <p class="head">{{ head.failure.headline }}</p>
+    <p>{{ head.failure.error }}</p>
+    {% for note in head.failure.notes %}
+    <p>{{ note }}</p>
+    {% endfor %}
+    <details><summary>Where in the code</summary><pre>{{ head.failure.traceback }}</pre></details>
+  </div>
+  {% endif %}
+
+  {% if verdict or stack %}
+  <div class="top">
+    {% if verdict %}
+    <section class="verdict" aria-labelledby="verdict">
+      <h2 id="verdict">{{ verdict.headline }}</h2>
+      <p class="sub">{{ verdict.sub }}</p>
+      {% if verdict.to_check %}
+      <h3 class="group">To check</h3>
+      <ul class="checks">
+        {% for item in verdict.to_check %}
+        <li class="item check{% if item.warning %} warning{% endif %}">
+          <span class="icon" aria-hidden="true">!</span>
+          <div>
+            <p class="what">{{ item.what }}</p>
+            {% if item.where %}<p class="where">{{ item.where }}</p>{% endif %}
+            {% if item.table %}
+            <table class="mini">
+              <thead><tr>{% for h in item.table.head %}<th scope="col"{% if item.table.num[loop.index0] %} class="num"{% endif %}>{{ h }}</th>{% endfor %}</tr></thead>
+              <tbody>
+                {% for row in item.table.rows %}
+                <tr>{% for v in row %}<td class="{% if item.table.num[loop.index0] %}num{% elif loop.first %}path{% endif %}">{{ v }}</td>{% endfor %}</tr>
+                {% endfor %}
+              </tbody>
+            </table>
+            {% endif %}
+            {% if item.why %}
+            <details class="why"><summary>What this means</summary><p>{{ item.why }}</p></details>
+            {% endif %}
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if verdict.checked %}
+      <h3 class="group">Checked by the run</h3>
+      <ul class="checked">
+        {% for item in verdict.checked %}
+        <li><span class="tick" aria-hidden="true">✓</span><span><b>{{ item.bold }}</b>{{ item.rest }}</span></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if stack %}
+    <figure class="stack" aria-labelledby="stack-title">
+      <h3 class="group" id="stack-title">Microtubules per section</h3>
+      <p class="legend">
+        <span><span class="sw seg-neighbour"></span>joined to a neighbouring section</span>
+        <span><span class="sw seg-skip"></span>joined across a skipped section</span>
+        <span><span class="sw seg-none"></span>not joined</span>
+        {% if stack.removed %}<span><span class="sw seg-removed"></span>removed by the clean-up</span>{% endif %}
+      </p>
+      {% for row in stack.rows %}
+      {% if row.kind == "sec" %}
+      <div class="sec"><span class="sec-name">{{ row.name }}</span><span class="bars">{% for s in row.segs %}<span class="seg seg-{{ s.key }}" style="--w:{{ s.w }}%" title="{{ s.title }}">{% if s.label %}<span class="seg-n">{{ s.n }}</span>{% endif %}</span>{% endfor %}</span><span class="sec-n">{{ row.total }}</span></div>
+      {% else %}
+      <div class="cut"><span class="cut-line"></span><span class="cut-text">{% if row.good %}<span class="st st-good"><span aria-hidden="true">✓</span> joined</span>{% else %}<span class="st st-check"><span aria-hidden="true">!</span> check</span>{% endif %} {{ row.text }}</span></div>
+      {% endif %}
+      {% endfor %}
+      <figcaption>In stack order, the bottom section first. Each bar is a section's traced microtubules; between two bars, the cut and how many microtubules were joined across it.{% if stack.ends %} {{ stack.ends[0] }} and {{ stack.ends[1] }} are the ends of the stack: microtubules leaving through their outer faces cannot be joined there.{% endif %}</figcaption>
+      <details class="why"><summary>Show the numbers</summary>
+        <table class="mini">
+          <thead><tr><th scope="col">Section</th><th scope="col" class="num">In all</th><th scope="col" class="num">To a neighbour</th><th scope="col" class="num">Across a skipped one</th><th scope="col" class="num">Not joined</th><th scope="col" class="num">Removed</th></tr></thead>
+          <tbody>
+            {% for r in stack.table %}
+            <tr><th scope="row">{{ r[0] }}</th>{% for v in r[1:] %}<td class="num">{{ v }}</td>{% endfor %}</tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </details>
+    </figure>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if cuts %}
+  <section class="block" aria-labelledby="cuts">
+    <h2 id="cuts">Cuts</h2>
+    <p class="lead">How each pair of neighbouring sections was put together.{% if not image_only %} "Ends matched" is the share of microtubule ends at the cut that found a partner on the other side.{% endif %}</p>
+    <div class="wrap">
+      <table>
+        <thead>
+          <tr><th scope="col">Cut</th><th scope="col" class="num">Microtubules joined</th><th scope="col">Ends matched</th><th scope="col" class="num">Rotation</th><th scope="col">Warp</th><th scope="col">Image fill</th><th scope="col">Crossing guard</th></tr>
+        </thead>
+        <tbody>
+          {% for c in cuts %}
+          <tr>
+            <th scope="row">{{ c.label }}</th>
+            <td class="num">{{ "–" if c.joined is none else c.joined }}</td>
+            <td>{% if c.match is none %}–{% else %}<span class="meter" style="--v:{{ c.match }}%"><span></span></span> <span class="num">{{ c.match }}%</span>{% endif %}</td>
+            <td class="num">{{ c.rotation or "–" }}</td>
+            <td>{{ c.warp }}</td>
+            <td>{{ c.fill }}</td>
+            <td>{{ c.guard }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if seams %}
+  <section class="block" aria-labelledby="seams">
+    <h2 id="seams">Seams</h2>
+    {% if pictures %}
+    <p class="lead">Each cut after the warp: the top of the lower section and the bottom of the upper section, each the mean of its {{ face_slices }} outermost slices, laid over each other. Where the two faces agree the picture turns <span data-agree>yellow</span>; a fringe of one colour shows where they do not. Lines join the microtubule ends that were joined across the cut, each end carried straight on to the cut; circles are ends near the cut that found no partner; arrows show how far the warp moved each place.</p>
+    {% else %}
+    <p class="lead">Each cut seen from above, without pictures (no stitched volume was written). Lines join the microtubule ends that were joined across the cut, each end carried straight on to the cut; circles are ends near the cut that found no partner.</p>
+    {% endif %}
+    <div class="controls" role="group" aria-label="Seam picture options">
+      {% if pictures %}
+      <label>Colours
+        <select id="scheme">
+          <option value="rg">Red and green</option>
+          <option value="mg">Magenta and green (colour-blind safe)</option>
+          <option value="ob">Orange and blue (colour-blind safe)</option>
+        </select>
+      </label>
+      <fieldset>
+        <legend>Faces</legend>
+        <label><input type="radio" name="face" value="both" checked> Both</label>
+        <label><input type="radio" name="face" value="a"> Lower</label>
+        <label><input type="radio" name="face" value="b"> Upper</label>
+        <button type="button" id="flick" aria-pressed="false">Flick between them</button>
+      </fieldset>
+      {% endif %}
+      <fieldset>
+        <legend>Marks</legend>
+        <label><input type="checkbox" id="show-pairs" checked> Joined ends</label>
+        <label><input type="checkbox" id="show-free" checked> Free ends</label>
+        {% if pictures %}<label><input type="checkbox" id="show-warp"> Warp arrows</label>{% endif %}
+      </fieldset>
+    </div>
+    <div id="seam-list"></div>
+    <script type="application/json" id="seam-data">{{ seams | tojson }}</script>
+  </section>
+  {% endif %}
+
+  {% if graph %}
+  <section class="block" aria-labelledby="graph">
+    <h2 id="graph">The stitched graph</h2>
+    <p class="lead">{{ graph.lead }}</p>
+    {% if graph.before or graph.after %}
+    <div class="two">
+      {% if graph.before %}
+      <div>
+        <h3>Clean-up before the joins</h3>
+        <ul>{% for line in graph.before %}<li>{{ line }}</li>{% endfor %}</ul>
+      </div>
+      {% endif %}
+      {% if graph.after %}
+      <div>
+        <h3>Clean-up after the joins</h3>
+        <ul>{% for line in graph.after %}<li>{{ line }}</li>{% endfor %}</ul>
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if files %}
+  <section class="block" aria-labelledby="files">
+    <h2 id="files">Files written</h2>
+    <p class="lead">{% if files.rows %}All in the output folder, next to this report:{% else %}Nothing written yet in the output folder:{% endif %}</p>
+    <p class="folder"><code>{{ files.folder }}</code> <button type="button" class="copy" data-copy="{{ files.folder }}">Copy folder path</button></p>
+    {% if files.rows %}
+    <div class="wrap">
+      <table>
+        <tbody>
+          {% for f in files.rows %}
+          <tr><th scope="row">{{ f.what }}</th><td><code class="path">{{ f.name }}</code></td><td class="num">{{ f.size }}</td><td>{{ f.about }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    {% if files.note %}<p class="lead">{{ files.note }}</p>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if time %}
+  <section class="block" aria-labelledby="time">
+    <h2 id="time">Time</h2>
+    <p class="lead">{{ time.lead }}</p>
+    {% for r in time.rows %}
+    <div class="trow"><span>{{ r.name }}</span><span class="tbar" style="--w:{{ r.w }}%"></span><span class="num">{{ r.secs }}</span></div>
+    {% endfor %}
+    <p class="total">Total {{ time.total }}</p>
+  </section>
+  {% endif %}
+
+  {% if resources %}
+  <section class="block" aria-labelledby="resources">
+    <h2 id="resources">Resources</h2>
+    <p class="lead">{{ resources.lead }}</p>
+    <dl class="res-sum">
+      {% for k, v, s in resources.summary %}
+      <div><dt>{{ k }}</dt><dd><span class="v">{{ v }}</span><span class="s">{{ s }}</span></dd></div>
+      {% endfor %}
+    </dl>
+    <figure class="res-fig">
+      <div id="res-chart" class="res-chart" role="img" aria-label="Memory, processor, disk and graphics card use over the run, with the run's steps marked"></div>
+      <figcaption>Each band is a step of the run; move the pointer over the chart to read the values at that moment. {{ resources.note }}</figcaption>
+    </figure>
+    <details>
+      <summary>Per step <span>the numbers behind the chart</span></summary>
+      <div class="wrap"><table>
+        <thead><tr><th scope="col">Step</th><th scope="col" class="num">Time</th><th scope="col" class="num">Memory at most</th><th scope="col" class="num">Cores busy</th><th scope="col" class="num">Read</th><th scope="col" class="num">Written</th><th scope="col" class="num">Graphics memory</th></tr></thead>
+        <tbody>
+          {% for r in resources.rows %}
+          <tr><th scope="row">{{ r.name }}</th><td class="num">{{ r.secs }}</td><td class="num">{{ r.mem }}</td><td class="num">{{ r.cores }}</td><td class="num">{{ r.read }}</td><td class="num">{{ r.written }}</td><td class="num">{{ r.gpu }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+    </details>
+    <script type="application/json" id="res-data">{{ resources.data | tojson }}</script>
+  </section>
+  {% endif %}
+
+  <section class="block" aria-labelledby="details">
+    <h2 id="details">Details</h2>
+    <p class="lead">For reproducing the run and for debugging.</p>
+    {% if details.settings %}
+    <details>
+      <summary>Settings <span>every value this run used</span></summary>
+      <div class="wrap"><table><tbody>
+        {% for k, v in details.settings %}<tr><th scope="row">{{ k }}</th><td>{{ v }}</td></tr>
+        {% endfor %}
+      </tbody></table></div>
+    </details>
+    {% endif %}
+    {% if details.environment %}
+    <details>
+      <summary>Environment <span>versions, machine and the command</span></summary>
+      <div class="wrap"><table><tbody>
+        {% for k, v in details.environment %}<tr><th scope="row">{{ k }}</th><td>{{ v }}</td></tr>
+        {% endfor %}
+      </tbody></table></div>
+    </details>
+    {% endif %}
+    {% if details.image_lines %}
+    <details>
+      <summary>Rotation and shift from the images <span>the image step, cut by cut</span></summary>
+      <div><ul class="plain">{% for line in details.image_lines %}<li>{{ line }}</li>{% endfor %}</ul></div>
+    </details>
+    {% endif %}
+    {% if details.poses %}
+    <details>
+      <summary>Section poses <span>in-plane turn, shift (Å) and scale of each section</span></summary>
+      <div class="wrap"><table>
+        <thead><tr><th scope="col">Section</th><th scope="col" class="num">Turn</th><th scope="col" class="num">Shift x (Å)</th><th scope="col" class="num">Shift y (Å)</th><th scope="col" class="num">Scale</th></tr></thead>
+        <tbody>
+          {% for p in details.poses %}
+          <tr><th scope="row">{{ p.name }}</th><td class="num">{{ "%+.3f°" | format(p.angle) }}</td><td class="num">{{ "{:+,.1f}".format(p.tx) }}</td><td class="num">{{ "{:+,.1f}".format(p.ty) }}</td><td class="num">{{ "%.4f" | format(p.scale) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+    </details>
+    {% endif %}
+    <details>
+      <summary>Full log <span>the contents of stitch_log.txt</span></summary>
+      <div><pre>{{ details.log }}</pre></div>
+    </details>
+  </section>
+
+  <footer>pandorica {{ head.version }}. If it contributes to a publication, please cite it: {{ citation }}</footer>
+</main>
+<script>
+(() => {
+  const source = document.getElementById("seam-data");
+  if (!source) return;
+  const data = JSON.parse(source.textContent);
+  const schemes = {
+    rg: { a: [1, 0, 0], b: [0, 1, 0], agree: "yellow", mark: "#22d3ff" },
+    mg: { a: [1, 0, 1], b: [0, 1, 0], agree: "white", mark: "#ffd21f" },
+    ob: { a: [1, 0.55, 0], b: [0, 0.45, 1], agree: "white", mark: "#ffffff" },
+  };
+  const state = { scheme: "rg", face: "both", pairs: true, free: true, warp: false, flick: null };
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs = {}, parent) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (parent) parent.appendChild(n);
+    return n;
+  };
+  const rgb = (c) => `rgb(${c.map((v) => Math.round(v * 255)).join(",")})`;
+  const load = (src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.src = src; });
+
+  const list = document.getElementById("seam-list");
+  const panels = data.seams.map((s) => {
+    const art = document.createElement("article");
+    art.className = "seam";
+    // Names come from file names: set as text, never as HTML.
+    art.innerHTML = `
+      <h3></h3>
+      <p class="key"><span><span class="sw sw-a"></span><span class="who-a"></span></span>
+        <span><span class="sw sw-b"></span><span class="who-b"></span></span></p>
+      <div class="seam-body">
+        <div class="view"><canvas width="${data.w}" height="${data.h}"></canvas></div>
+        <div class="facts">
+          <dl>
+            <dt>Joined across the cut</dt><dd>${s.pairs.length} microtubules</dd>
+            ${s.dist_median_A == null ? "" : `<dt>Joined ends apart at the cut</dt><dd>median ${Math.round(s.dist_median_A)} Å, 90% within ${Math.round(s.dist_p90_A)} Å</dd>`}
+            <dt>Free ends near the cut</dt><dd>${s.ends_a.length} below, ${s.ends_b.length} above</dd>
+            ${s.warp_median_A == null ? "" : `<dt>Warp moved</dt><dd>median ${Math.round(s.warp_median_A)} Å, at most ${Math.round(s.warp_max_A)} Å</dd>`}
+          </dl>
+          ${s.pairs.length ? '<div class="hist"><h4>Distance between joined ends at the cut</h4></div>' : ""}
+        </div>
+      </div>`;
+    art.querySelector("h3").textContent = s.label;
+    art.querySelector(".who-a").textContent = `top of ${s.lower} (lower)`;
+    art.querySelector(".who-b").textContent = `bottom of ${s.upper} (upper)`;
+    list.appendChild(art);
+    const view = art.querySelector(".view");
+    const svg = el("svg", { viewBox: `0 0 ${data.w} ${data.h}`, "aria-hidden": "true" }, view);
+    const layers = { warp: el("g", {}, svg), pairs: el("g", {}, svg), free: el("g", {}, svg) };
+    for (const [x, y, dx, dy] of s.arrows) {
+      let g = s.arrow_gain;
+      const len = Math.hypot(dx, dy) * g;
+      if (len > s.arrow_max) g *= s.arrow_max / len;
+      const x2 = x + dx * g, y2 = y + dy * g;
+      const a = Math.atan2(y2 - y, x2 - x), h = 6;
+      const d = `M${x},${y}L${x2},${y2}M${x2},${y2}L${x2 - h * Math.cos(a - 0.5)},${y2 - h * Math.sin(a - 0.5)}M${x2},${y2}L${x2 - h * Math.cos(a + 0.5)},${y2 - h * Math.sin(a + 0.5)}`;
+      el("path", { d, stroke: "#000", "stroke-width": 4, fill: "none", "stroke-linecap": "round", opacity: 0.6 }, layers.warp);
+      el("path", { d, stroke: "#fff", "stroke-width": 1.8, fill: "none", "stroke-linecap": "round" }, layers.warp);
+    }
+    for (const [x1, y1, x2, y2, dist] of s.pairs) {
+      const t = el("g", { class: "pair" }, layers.pairs);
+      el("line", { x1, y1, x2, y2, "stroke-width": 2.2 }, t);
+      el("circle", { cx: x1, cy: y1, r: 3.2 }, t);
+      el("circle", { cx: x2, cy: y2, r: 3.2 }, t);
+      el("title", {}, t).textContent = `joined ends ${Math.round(dist)} Å apart`;
+    }
+    const free = (pts, side) => pts.forEach(([cx, cy]) => {
+      const c = el("circle", { cx, cy, r: 6, fill: "none", "stroke-width": 2, class: `free free-${side}` }, layers.free);
+      el("title", {}, c).textContent = side === "a" ? `free end of ${s.lower}` : `free end of ${s.upper}`;
+    });
+    free(s.ends_a, "a");
+    free(s.ends_b, "b");
+    // histogram of distances, 0–1000 Å in 100 Å bins
+    if (s.pairs.length) {
+    const hw = 260, hh = 120, pad = { l: 26, b: 20, t: 6, r: 6 };
+    const hs = el("svg", { viewBox: `0 0 ${hw} ${hh}`, role: "img", "aria-label": `Histogram of the distance between joined ends at ${s.label}` }, art.querySelector(".hist"));
+    const top = Math.max(5, Math.ceil(Math.max(...s.hist) / 5) * 5);
+    const bw = (hw - pad.l - pad.r) / s.hist.length;
+    [0, top / 2, top].forEach((v) => {
+      const y = hh - pad.b - (v / top) * (hh - pad.b - pad.t);
+      el("line", { x1: pad.l, x2: hw - pad.r, y1: y, y2: y, class: "grid" }, hs);
+      el("text", { x: pad.l - 4, y: y + 3, "text-anchor": "end" }, hs).textContent = v;
+    });
+    s.hist.forEach((n, i) => {
+      const h = (n / top) * (hh - pad.b - pad.t);
+      const x = pad.l + i * bw + 1, y = hh - pad.b - h;
+      const r = el("path", { class: "bar", d: n ? `M${x},${hh - pad.b}V${y + 3}q0,-3 3,-3H${x + bw - 5}q3,0 3,3V${hh - pad.b}Z` : "" }, hs);
+      el("title", {}, r).textContent = i === s.hist.length - 1 ? `over 1000 Å: ${n} joined ends` : `${i * 100}–${(i + 1) * 100} Å: ${n} joined ends`;
+    });
+    [[0, "0"], [500, "500 Å"], [1050, "> 1000"]].forEach(([v, t]) => {
+      el("text", { x: pad.l + (v / 1100) * (hw - pad.l - pad.r), y: hh - 5, "text-anchor": v === 0 ? "start" : "middle" }, hs).textContent = t;
+    });
+    }
+    const pixels = (img) => {
+      const c = document.createElement("canvas");
+      c.width = data.w; c.height = data.h;
+      const x = c.getContext("2d", { willReadFrequently: true });
+      x.drawImage(img, 0, 0, data.w, data.h);
+      return x.getImageData(0, 0, data.w, data.h).data;
+    };
+    return { s, art, canvas: view.querySelector("canvas"), layers,
+             imgs: s.a && s.b ? Promise.all([load(s.a), load(s.b)]).then(([ia, ib]) => [pixels(ia), pixels(ib)]) : Promise.resolve(null) };
+  });
+
+  function draw(p) {
+    p.imgs.then((faces) => {
+      const c = p.canvas, ctx = c.getContext("2d");
+      if (!faces) { ctx.fillStyle = "#23282d"; ctx.fillRect(0, 0, c.width, c.height); return; }
+      const [A, B] = faces;
+      const out = ctx.createImageData(c.width, c.height), o = out.data;
+      const sc = schemes[state.scheme];
+      const wa = state.face === "b" ? 0 : 1, wb = state.face === "a" ? 0 : 1;
+      const single = state.face !== "both";
+      for (let i = 0; i < o.length; i += 4) {
+        const a = A[i] * wa, b = B[i] * wb;
+        for (let ch = 0; ch < 3; ch++) {
+          o[i + ch] = single ? a + b : Math.min(255, a * sc.a[ch] + b * sc.b[ch]);
+        }
+        o[i + 3] = 255;
+      }
+      ctx.putImageData(out, 0, 0);
+    });
+  }
+  function style() {
+    const sc = schemes[state.scheme];
+    document.querySelectorAll("[data-agree]").forEach((n) => (n.textContent = sc.agree));
+    document.querySelectorAll(".sw-a").forEach((n) => (n.style.background = rgb(sc.a)));
+    document.querySelectorAll(".sw-b").forEach((n) => (n.style.background = rgb(sc.b)));
+    for (const p of panels) {
+      p.layers.pairs.querySelectorAll("line, circle").forEach((n) => { n.setAttribute("stroke", sc.mark); n.setAttribute("fill", sc.mark); });
+      p.layers.free.querySelectorAll(".free-a").forEach((n) => n.setAttribute("stroke", rgb(sc.a)));
+      p.layers.free.querySelectorAll(".free-b").forEach((n) => n.setAttribute("stroke", rgb(sc.b)));
+      p.layers.pairs.style.display = state.pairs ? "" : "none";
+      p.layers.free.style.display = state.free ? "" : "none";
+      p.layers.warp.style.display = state.warp ? "" : "none";
+    }
+  }
+  const redraw = () => { style(); panels.forEach(draw); };
+  document.getElementById("scheme")?.addEventListener("change", (e) => { state.scheme = e.target.value; redraw(); });
+  document.querySelectorAll('input[name="face"]').forEach((r) => r.addEventListener("change", (e) => { state.face = e.target.value; redraw(); }));
+  for (const k of ["pairs", "free", "warp"]) {
+    document.getElementById(`show-${k}`)?.addEventListener("change", (e) => { state[k] = e.target.checked; style(); });
+  }
+  const flick = document.getElementById("flick");
+  flick?.addEventListener("click", () => {
+    if (state.flick) {
+      clearInterval(state.flick); state.flick = null; state.face = "both";
+      document.querySelector('input[name="face"][value="both"]').checked = true;
+      flick.setAttribute("aria-pressed", "false");
+    } else {
+      flick.setAttribute("aria-pressed", "true");
+      state.face = "a";
+      state.flick = setInterval(() => { state.face = state.face === "a" ? "b" : "a"; panels.forEach(draw); }, 700);
+    }
+    redraw();
+  });
+  redraw();
+})();
+</script>
+<script>
+(() => {
+  const source = document.getElementById("res-data");
+  if (!source) return;
+  const R = JSON.parse(source.textContent);
+  const host = document.getElementById("res-chart");
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs = {}, parent) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (parent) parent.appendChild(n);
+    return n;
+  };
+  const S = R.series;
+  const panels = [
+    { title: "Memory, GB", series: [{ k: "mem", name: "Memory", c: "--s1" }], area: true, fmt: (v) => `${v.toFixed(1)} GB` },
+    { title: "Processor, cores busy", series: [{ k: "cores", name: "Cores busy", c: "--s1" }], top: R.summary.cores, fmt: (v) => v.toFixed(1) },
+    { title: "Disk, MB/s", series: [{ k: "read", name: "Read", c: "--s1" }, { k: "write", name: "Written", c: "--s2" }], fmt: (v) => `${Math.round(v)} MB/s` },
+    { title: "Graphics card memory, GB", series: [{ k: "gpu", name: "Graphics memory", c: "--s1" }], area: true, fmt: (v) => `${v.toFixed(2)} GB` },
+  ].filter((p) => p.series.some((s) => (S[s.k] || []).some((v) => v != null)));
+  const nice = (max) => {
+    if (!(max > 0)) return { top: 1, step: 0.5 };
+    const raw = max / 4, p = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((m) => m * p).find((s) => s >= raw);
+    return { top: Math.ceil(max / step) * step, step };
+  };
+  const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, "0")}`;
+  const stepAt = (t) => R.steps.find((s) => t >= s.t0 && t < s.t1) || R.steps[R.steps.length - 1];
+
+  function render() {
+    host.replaceChildren();
+    const W = Math.max(320, host.clientWidth), L = 46, Rm = 10, band = 24, ph = 74, gap = 30, axis = 22;
+    const H = band + panels.length * (ph + gap) + axis - gap + 6;
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H }, host);
+    const x = (t) => L + (t / R.duration) * (W - L - Rm);
+    const bottom = band + panels.length * (ph + gap) - gap;
+    // step bands
+    R.steps.forEach((s, i) => {
+      const x0 = x(s.t0), x1 = x(s.t1);
+      if (i % 2 === 0) { const r = el("rect", { x: x0, y: 0, width: Math.max(0, x1 - x0), height: bottom }, svg); r.style.fill = "var(--band)"; }
+      if (i > 0) el("line", { x1: x0, x2: x0, y1: 0, y2: bottom, class: "bound" }, svg);
+      if (x1 - x0 > s.short.length * 6.6 + 10) {
+        el("text", { x: (x0 + x1) / 2, y: 15, "text-anchor": "middle", class: "band-label" }, svg).textContent = s.short;
+      }
+    });
+    // panels
+    const ys = [];
+    panels.forEach((p, i) => {
+      const y0 = band + i * (ph + gap) + 18, y1 = y0 + ph - 18;
+      const vals = p.series.flatMap((s) => S[s.k].filter((v) => v != null));
+      const { top, step } = p.top ? { top: p.top, step: p.top / 2 } : nice(Math.max(...vals));
+      const y = (v) => y1 - (v / top) * (y1 - y0);
+      ys.push(y);
+      el("text", { x: L, y: y0 - 7, class: "ptitle" }, svg).textContent = p.title;
+      if (p.series.length > 1) {
+        let lx = L + p.title.length * 7 + 18;
+        p.series.forEach((s) => {
+          const r = el("rect", { x: lx, y: y0 - 16, width: 10, height: 10, rx: 2 }, svg); r.style.fill = `var(${s.c})`;
+          el("text", { x: lx + 14, y: y0 - 7 }, svg).textContent = s.name;
+          lx += 14 + s.name.length * 7 + 14;
+        });
+      }
+      for (let v = 0; v <= top + 1e-9; v += step) {
+        el("line", { x1: L, x2: W - Rm, y1: y(v), y2: y(v), class: "grid" }, svg);
+        el("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = +v.toFixed(2);
+      }
+      p.series.forEach((s) => {
+        let d = "", pen = false, first = null, last = null;
+        S[s.k].forEach((v, j) => {
+          if (v == null) { pen = false; return; }
+          d += `${pen ? "L" : "M"}${x(S.t[j]).toFixed(1)},${y(v).toFixed(1)}`;
+          pen = true; if (first == null) first = j; last = j;
+        });
+        if (p.area && first != null) {
+          const a = el("path", { d: `${d}L${x(S.t[last]).toFixed(1)},${y1}L${x(S.t[first]).toFixed(1)},${y1}Z` }, svg);
+          a.style.fill = `var(${s.c})`; a.style.fillOpacity = 0.16;
+        }
+        const ln = el("path", { d, fill: "none", "stroke-width": 1.6, "stroke-linejoin": "round" }, svg);
+        ln.style.stroke = `var(${s.c})`;
+      });
+      p.y0 = y0; p.y1 = y1;
+    });
+    // time axis
+    R.ticks.forEach((k) => {
+      el("text", { x: x(k.t), y: bottom + 16, "text-anchor": k.t === 0 ? "start" : "middle" }, svg).textContent = k.label;
+    });
+    // crosshair and tooltip
+    const hair = el("line", { y1: 0, y2: bottom, class: "xhair", visibility: "hidden" }, svg);
+    const dots = panels.flatMap((p, i) => p.series.map((s) => {
+      const c = el("circle", { r: 4, visibility: "hidden", "stroke-width": 2 }, svg);
+      c.style.fill = `var(${s.c})`; c.style.stroke = "var(--surface)";
+      return { c, s, i };
+    }));
+    const tip = document.createElement("div");
+    tip.className = "res-tip"; tip.hidden = true; host.appendChild(tip);
+    const hit = el("rect", { x: L, y: 0, width: W - L - Rm, height: bottom, fill: "transparent" }, svg);
+    const scale = () => host.querySelector("svg").getBoundingClientRect().width / W;
+    hit.addEventListener("pointermove", (e) => {
+      const k = scale(), px = (e.clientX - svg.getBoundingClientRect().left) / k;
+      const t = ((px - L) / (W - L - Rm)) * R.duration;
+      let lo = 0, hi = S.t.length - 1;
+      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (S.t[m] < t) lo = m; else hi = m; }
+      const j = Math.abs(S.t[lo] - t) < Math.abs(S.t[hi] - t) ? lo : hi;
+      const xx = x(S.t[j]);
+      hair.setAttribute("x1", xx); hair.setAttribute("x2", xx); hair.setAttribute("visibility", "visible");
+      let rows = "";
+      dots.forEach(({ c, s, i }) => {
+        const v = S[s.k][j];
+        if (v == null) { c.setAttribute("visibility", "hidden"); return; }
+        c.setAttribute("cx", xx); c.setAttribute("cy", ys[i](v)); c.setAttribute("visibility", "visible");
+        rows += `<div class="row"><span class="sw" style="background:var(${s.c})"></span>${s.name}<b>${panels[i].fmt(v)}</b></div>`;
+      });
+      tip.innerHTML = `<div class="when">${mmss(S.t[j])}, ${stepAt(S.t[j]).name}</div>${rows}`;
+      tip.hidden = false;
+      const left = xx * k + 14, w = tip.offsetWidth;
+      tip.style.left = `${left + w > host.clientWidth ? xx * k - w - 14 : left}px`;
+      tip.style.top = `${(band + 18) * k}px`;
+    });
+    hit.addEventListener("pointerleave", () => {
+      hair.setAttribute("visibility", "hidden"); tip.hidden = true;
+      dots.forEach(({ c }) => c.setAttribute("visibility", "hidden"));
+    });
+  }
+  render();
+  let last = host.clientWidth;
+  new ResizeObserver(() => { if (host.clientWidth !== last) { last = host.clientWidth; render(); } }).observe(host);
+})();
+</script>
+<script>
+(() => {
+  document.querySelectorAll("button.copy").forEach((b) => b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied"; }
+    catch { b.textContent = "Select the path and copy it"; }
+    setTimeout(() => (b.textContent = "Copy folder path"), 1600);
+  }));
+})();
+</script>
+</body>
+</html>

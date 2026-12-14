@@ -10,19 +10,22 @@ Headless, production entry point for the serial-section stitcher.
 ``run_stitch`` drives the full validated pipeline end-to-end with auto defaults —
 load → coarse (CPD) + MT match + guarded TPS warp + global solve → optional
 image-fill of MT-free regions → GPU/CPU volume warp + microtubule merge — and
-writes a stitched ``.am`` volume, merged ``*_spatialGraph.am``, and a detailed log
-(settings used, per-interface transforms + QC, global poses, device, and a compute
-time breakdown). No GUI; safe to call from a terminal CLI or a cluster job.
+writes a stitched ``.am`` volume, merged ``*_spatialGraph.am``, a detailed log written
+as the run goes (settings used, per-interface transforms + QC, global poses, device,
+environment, a compute time breakdown and the resources used) and a report page,
+``stitch_report.html``. No GUI; safe to call from a terminal CLI or a cluster job.
 
 GPU is auto-selected (CUDA → MPS → CPU) and memory-bounded (slice-chunked warp,
 lazy volume loading), so the same call runs on a workstation, a Mac, or a CUDA box.
 """
 
+import inspect
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
+from dataclasses import fields
 from datetime import datetime
-from os import makedirs
-from os.path import join
+from os import makedirs, sep
+from os.path import abspath, basename, join
 
 from pandorica._version import version as _VERSION
 from pandorica.stitch.dataset import load_dataset, stack_formats_line
@@ -33,6 +36,16 @@ from pandorica.stitch.pipeline.parallel import check_not_starting_worker, cut_po
 from pandorica.stitch.pipeline.stitcher import stitch_sections
 from pandorica.stitch.refine import settings as refine_settings
 from pandorica.stitch.refine.start import StartReport, refine_sections
+from pandorica.stitch.report import view
+from pandorica.stitch.report.journal import (
+    PAGE_NAME,
+    RunJournal,
+    quiet_sigterm,
+    terminate_raises,
+)
+from pandorica.stitch.report.render import write_page
+from pandorica.stitch.report.resources import ResourceMonitor
+from pandorica.stitch.report.seams import SeamKeeper
 
 _BANNER_WIDTH = 75  # total chars per header line (sized for the BibTeX block)
 _BANNER_BORDER = "#" * _BANNER_WIDTH
@@ -177,23 +190,313 @@ def _guard_lines(guard: list[dict | None], labels: list[str]) -> list[str]:
     return lines
 
 
-def _end_lines(export_log: str) -> list[str]:
-    """
-    The track clean-up lines of the export's own ``stitch_log.txt``, from its first
-    ``refine end:`` line on (the export writes them last), indented for the run's log.
+# What a block's numbers mean, one or two lines under its heading in the terminal (never in the
+# log): the words of docs/superpowers/specs/2026-12-14-terminal-readability-design.md.
+_HINTS = {
+    "loaded": ("MTs: microtubules traced in each section's graph.",),
+    "clean-up": (
+        "Fixes to the traced microtubules before they are joined; counts only, nothing to act on.",
+    ),
+    "image-poses": (
+        "A first guess of each cut's rotation and shift, from the images.",
+        "agree: the share of image patches that fit it; 20–90% is usual. The microtubules check "
+        "the guess next.",
+    ),
+    "mt-warp": ("Fits each cut to the microtubule ends; cuts finish in any order.",),
+    "mt-solve": (
+        "Finds each cut's rotation and shift from the microtubule ends, then fits the warp; cuts "
+        "finish in any order.",
+    ),
+    "joints": (
+        "matched: the share of microtubule ends joined across the cut; 60–90% is usual; under "
+        "30% the cut is not joined.",
+    ),
+    "rescue": (
+        "Where the image rotation was wrong, the microtubules' rotation was used. Nothing to do.",
+    ),
+    "scale-gate": ("Where the image stretch made the match worse, it was dropped. Nothing to do.",),
+    "image-only": (
+        "Rotation and shift from the images alone: no microtubules check them, so look at any "
+        "cut marked !.",
+        "agree: the share of image patches that fit it; 20–90% is usual.",
+    ),
+    "fill": (
+        "Aligns the areas without microtubules from the image. A refused cut keeps the "
+        "microtubule warp; that is normal.",
+    ),
+    "fill-image-only": (
+        "Aligns each cut from the image. A refused cut keeps the rotation and shift; that is "
+        "normal.",
+    ),
+}
 
-    ``run_stitch`` rewrites ``stitch_log.txt`` with its own report, so these lines are
-    carried over before that.
-    """
+
+def _pose_line(info: dict, use_mt: bool) -> tuple[str, bool]:
+    """One cut's line under the image poses, and whether it is marked: ``!`` only where the
+    image step was unsure or too few image patches agreed (the microtubules check every pose
+    next; agree alone says nothing of right or wrong)."""
+    lbl = info["label"].replace("->", " → ")
+    sh = info["shift"]
+    bits = [f"rotate {info['rot']:+.1f}°", f"shift {abs(sh[0]):.0f}×{abs(sh[1]):.0f} px"]
+    if info.get("aniso_committed"):
+        bits.append(f"stretch {info['sx']:.2f}×{info['sy']:.2f}")
+    unsure = bool(info.get("flagged"))
+    few = not info.get("trans_ok", True)
+    line = (
+        f"  {'!' if unsure or few else ' '} {lbl}   {', '.join(bits)}   ({info['agree']:.0%} agree)"
+    )
+    if unsure or few:
+        why = [w for w, on in (("unsure", unsure), ("too few image patches agreed", few)) if on]
+        then = "the microtubules check it next" if use_mt else "look at this seam"
+        line += f"   {'; '.join(why)}; {then}"
+    return line, unsure or few
+
+
+def _cut_line(
+    row: dict,
+    *,
+    rescue: tuple[float, float] | None = None,
+    stretch_dropped: bool = False,
+    refused: int = 0,
+    rotation_unsure: bool = False,
+) -> str:
+    """One cut's line in the default view (the dense coarse/rel/match/warp/QC table goes to the
+    log): a mark (✗ not joined; ! joined with a change worth knowing: the microtubules'
+    rotation used (``rescue``: the image's and the microtubules' angles), the warp left out,
+    joins refused by the crossing guard; ✓ joined), the matched % and what the run did."""
+    lbl = row["interface"].replace("->", " → ").strip()
+    notes = [row["reasons"]] if not row["chained"] and row["reasons"] else []
+    warn = False
+    if rescue is not None:
+        notes.append(
+            f"the image rotation ({rescue[0]:+.1f}°) was wrong; the microtubules set "
+            f"{rescue[1]:+.1f}°"
+        )
+        warn = True
+    elif rotation_unsure:
+        notes.append(
+            "rotation unsure; the microtubule match confirmed it"
+            if row["chained"]
+            else "the rotation was unsure too"
+        )
+    if stretch_dropped:
+        notes.append("image stretch dropped")
+    if row["chained"] and not row["warp_ok"]:
+        notes.append("warp left out (too twisty); the volume keeps the rotation and shift")
+        warn = True
+    if refused:
+        notes.append(f"crossing guard refused {refused} join{'' if refused == 1 else 's'}")
+        warn = True
+    if row["chained"]:
+        mark, state = ("!" if warn else "✓"), "joined"
+    else:
+        mark, state = "✗", "not joined"
+    return f"  {mark} {lbl}   {state} · {row['match_frac'] * 100:.0f}% matched" + "".join(
+        f" · {n}" for n in notes
+    )
+
+
+# The export's progress messages (by their start) and the part of the export each begins,
+# for the Time and Resources tables; ``None`` ends the last part.
+_EXPORT_PARTS = (
+    ("merging", "merge", "Merging the microtubules"),
+    ("warping", "warp-volume", "Warping the sections and writing the volume"),
+    ("writing volume", "finish-volume", "Finishing the volume"),
+    ("writing the graph", "graph", "Writing the graph and the clean-up after the joins"),
+    ("done", None, None),
+)
+_THREAD_VARIABLES = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
+
+
+def _stack_name(input_dir: str) -> str:
+    """The input folder's name (the stack's name on the report page)."""
+    return basename(abspath(input_dir).rstrip(sep)) or str(input_dir)
+
+
+def _settings_items(settings) -> list[tuple[str, object]]:
+    """The fields of a settings dataclass, in order."""
+    return [(f.name, getattr(settings, f.name)) for f in fields(settings)]
+
+
+def _settings_text(settings) -> str:
+    return ", ".join(f"{k}={v}" for k, v in _settings_items(settings))
+
+
+def _processor() -> str:
+    """The processor: its architecture, and the name the system gives it when it differs."""
+    import platform
+
+    machine, name = platform.machine(), platform.processor()
+    return machine if not name or name == machine else f"{machine} ({name})"
+
+
+def _linear_algebra() -> dict:
+    """numpy's linear-algebra library and its version, as ``numpy.show_config`` reports them
+    (it decides how fits round in their last digits)."""
     try:
-        with open(export_log) as f:
-            text = f.read().splitlines()
-    except OSError:
-        return []
-    start = next((i for i, line in enumerate(text) if line.startswith("refine end:")), None)
-    if start is None:
-        return []
-    return [f"  {line}" for line in text[start:] if line.strip()]
+        import numpy as np
+
+        blas = np.show_config(mode="dicts")["Build Dependencies"]["blas"]
+        return {
+            "name": str(blas.get("name") or "unknown"),
+            "version": str(blas.get("version") or "unknown"),
+        }
+    except Exception:  # noqa: BLE001 - an older numpy, or a build that does not say
+        return {"name": "unknown", "version": "unknown"}
+
+
+def _linear_algebra_text(lib: dict) -> str:
+    return lib["name"] if lib["version"] == "unknown" else f"{lib['name']} {lib['version']}"
+
+
+def _environment(device: str) -> list[tuple[str, str]]:
+    """What the run ran on: the command, versions, the machine, the device, thread settings.
+    Package versions come from their metadata, so nothing is imported for this."""
+    import os
+    import platform
+    import shlex
+    import sys
+    from importlib import metadata
+
+    import psutil
+
+    def ver(*names: str) -> str:
+        for name in names:
+            with suppress(metadata.PackageNotFoundError):
+                return metadata.version(name)
+        return "not installed"
+
+    gpu = device
+    if device == "cuda":
+        with suppress(Exception):
+            gpu = f"cuda, {sys.modules['torch'].cuda.get_device_name()}"
+    elif device == "mps":
+        gpu = f"mps, Apple graphics ({platform.machine()})"
+    env = [
+        ("command", shlex.join(sys.argv)),
+        ("pandorica", _VERSION),
+        ("Python", platform.python_version()),
+        ("numpy", ver("numpy")),
+        ("linear algebra", _linear_algebra_text(_linear_algebra())),
+        ("scipy", ver("scipy")),
+        ("torch", ver("torch")),
+        ("OpenCV", ver("opencv-python-headless", "opencv-python")),
+        ("psutil", ver("psutil")),
+        ("Jinja2", ver("jinja2")),
+        ("platform", platform.platform()),
+        ("processor", _processor()),
+        ("processor cores", str(os.cpu_count())),
+        ("memory", f"{psutil.virtual_memory().total / 2**30:.0f} GB"),
+        ("device", gpu),
+    ]
+    env += [(v, os.environ[v]) for v in _THREAD_VARIABLES if os.environ.get(v)]
+    return env
+
+
+def _machine(workers: int) -> dict:
+    """The machine as the case bundle's manifest records it: what decides how fits round
+    (platform, processor, numpy's linear-algebra library, thread variables, workers), and
+    nothing the log's Environment block does not list."""
+    import os
+    import platform
+
+    return {
+        "platform": platform.platform(),
+        "system": platform.system(),
+        "processor": _processor(),
+        "linear_algebra": _linear_algebra(),
+        "threads": {v: os.environ[v] for v in _THREAD_VARIABLES if os.environ.get(v)},
+        "workers": int(workers),
+    }
+
+
+def _share_settings(args: dict) -> dict:
+    """The run's settings for the case bundle: the annotated ``run_stitch`` parameters as
+    called, JSON-safe, the home folder in paths written as ``~``."""
+    import numbers
+
+    from pandorica.share.bundle import redact_home
+
+    out = {}
+    for name, p in inspect.signature(run_stitch).parameters.items():
+        if p.annotation is inspect.Parameter.empty:
+            continue
+        v = args[name]
+        if v is None or isinstance(v, bool):
+            pass
+        elif isinstance(v, numbers.Integral):
+            v = int(v)
+        elif isinstance(v, numbers.Real):
+            v = float(v)
+        else:
+            v = redact_home(str(v))
+        out[name] = v
+    return out
+
+
+def _share_consent(share: bool, consent):
+    """The consent a run with ``share`` goes on with; ``None`` runs without sharing.
+
+    A build without an upload form says so; without a consent the terms are asked on the
+    terminal (a Rich console on standard output), as the command does. A terminal that
+    cannot be read is no answer.
+    """
+    if not share:
+        return None
+    from rich.console import Console
+
+    from pandorica.share import terms
+
+    console = Console(highlight=False)
+    if not terms.available():
+        console.print(terms.NOT_AVAILABLE, style="yellow", markup=False)
+        return None
+    if consent is not None:
+        return consent
+    try:
+        return terms.ask(console)
+    except (OSError, ValueError):  # a broken terminal read: no answer
+        console.print(terms.NO_TERMINAL, style="yellow", markup=False)
+        return None
+
+
+def _resource_lines(journal, monitor, rep: dict) -> list[str]:
+    """The log's ``--- Resources ---`` block, from the stopped resource monitor; ``rep`` holds
+    the seam keeper and the time spent on the page."""
+    s = monitor.summary()
+    gb = float(1 << 30)
+    peak = next(
+        (
+            st.title
+            for st in journal.steps
+            if not st.sub and st.end is not None and st.start <= s["peak_t"] <= st.end
+        ),
+        None,
+    )
+    gpu = "not used" if s["gpu_peak"] is None else f"{s['gpu_peak'] / gb:.2f} GB at most"
+    lines = [
+        "",
+        "--- Resources ---",
+        f"  memory at most        : {s['peak_mem'] / gb:.2f} GB, all pandorica processes "
+        "together" + (f", during: {peak}" if peak else ""),
+        f"  processor             : {s['cpu_s']:.1f} s of processor time in {s['wall_s']:.1f} s"
+        f", {s['cores']:.1f} cores busy on average, of {s['cpu_count']}",
+        f"  graphics memory       : {gpu}",
+        f"  disk                  : read {s['read'] / gb:.2f} GB, wrote {s['written'] / gb:.2f} GB",
+    ]
+    if s["drive_free"] is not None:
+        lines.append(f"  free on output drive  : {s['drive_free'] / gb:.0f} GB")
+    keeper = 0.0 if rep["seams"] is None else rep["seams"].seconds
+    lines.append(
+        f"  the report's own cost : seam pictures {keeper:.1f} s, page {rep['page_s']:.1f} s "
+        f"({rep['pages']} builds), resource sampling {s['own_cpu_s']:.2f} s of processor time"
+    )
+    return lines
 
 
 def run_stitch(
@@ -218,6 +521,9 @@ def run_stitch(
     force_pixel_size: float | None = None,
     imod_objects: str | None = None,
     dev: bool = False,
+    share: bool = False,
+    share_consent=None,
+    replay=None,
     log=print,
 ) -> dict:
     """
@@ -288,92 +594,239 @@ def run_stitch(
         per-section pose matrices, and the per-stage timing to the terminal (for
         debugging). Default ``False`` prints a clean, legible summary instead; the
         full detail is **always** written to ``stitch_log.txt`` either way.
-    :param log: line logger (default ``print``); receives each report line.
-    :return: dict with output paths and a timing/settings report.
+    :param share: also save a case bundle (a ZIP file in the output folder) that you can
+        upload: your microtubule graphs and the file headers; a copy of every section at a
+        quarter of its resolution, and the image slices the stitch read; full-resolution boxes
+        around microtubule ends near each cut (on a dense stack, up to about half of your
+        volume); and the run's log, record and report. A bundle can be several gigabytes.
+        Nothing is sent. The data-sharing terms are shown first and need your agreement.
+    :param log: line logger (default ``print``); receives each terminal line.
+    :return: dict with output paths (``page`` is the report page, ``stitch_report.html``;
+        ``log`` is ``stitch_log.txt``), the log's text (``report``), the run's seconds, and
+        ``verdict``: the page's verdict (``headline``, ``sub``, ``to_check``, ``checked``), which
+        the command shows as its Result panel.
+
+    The output folder gets ``stitch_log.txt``, written line by line as the run goes (each
+    line starts with the time since the start), and ``stitch_report.html``, a page rebuilt
+    after each step: what to check, the cuts, the microtubules per section, the seams, the
+    time and the resources used. A run that fails or is stopped (Ctrl-C, SIGTERM) still
+    leaves both, saying where it stopped, and the error is raised again.
+
+    With ``share``, the case bundle is ``pandorica_case_<YYYY-MM-DD_HHMMSS>.zip`` in the output
+    folder, and the returned dict gains ``bundle`` (its path) and ``bundle_bytes``. A run that
+    fails or is stopped with Ctrl-C still finishes the bundle from what was captured (its
+    manifest says ``failed`` or ``stopped``) and puts ``{"path", "bytes", "status"}`` on the
+    raised error as ``share_bundle``; SIGTERM deletes the partial bundle. Sharing never fails
+    a run: an error in it turns it off with one warning.
+
+    Code that has asked for the agreement itself passes ``share_consent`` (a
+    ``pandorica.share.terms.Consent``) with ``share=True``; without one the terms are asked on
+    the terminal. ``replay`` is for the bundle's own tools (``pandorica replay``): a
+    ``pandorica.share.replay.ReplaySource``, with the sections' volumes served from the bundle;
+    the export then does all it does when it writes the volume but write it, and the run has no
+    seam pictures. Neither is a command-line option.
     """
+    args = {k: v for k, v in locals().items() if k != "log"}  # as called, for the settings
     import os as _os
 
     check_not_starting_worker()
-    t0 = time.perf_counter()
+    if share and replay is not None:
+        raise ValueError("a replay of a case bundle does not save a bundle of its own")
+    # The terms come before anything else; declined or not asked, the run goes on without.
+    args["share_consent"] = _share_consent(share, share_consent)
+    args["share"] = args["share_consent"] is not None
     out = output_dir or join(input_dir, "stitched_output")
     if workers is None:
         workers = max(1, (_os.cpu_count() or 4) - 2)
     device = "cpu" if use_gpu is False else accel.pick_device(True)
     gpu_on = device != "cpu"
 
-    report = [
-        *_report_header(_VERSION),
-        "--- Settings (full kwargs for reproduction) ---",
-        f"input_dir      : {input_dir}",
-        f"output_dir     : {out}",
-        f"downscale      : {downscale}",
-        f"image_fill     : {image_fill}",
-        f"method         : {method}",
-        f"warp_omega     : {warp_omega}",
-        f"warp_tan_weight: {warp_tangent_weight}",
-        f"cut_vert_jog_ρ : {cut_vertical_jog_rho}",
-        f"cpd_coarse     : {cpd_coarse}",
-        f"refine_tracks  : {refine_tracks}",
-        f"use_gpu        : {use_gpu}   (resolved device: {device})",
-        f"gpu_chunk      : {gpu_chunk}   "
-        f"({'auto (sized from free VRAM)' if gpu_chunk is None else 'manual'})",
-        f"warp_coarse_px : {warp_coarse_px}",
-        f"workers        : {workers}",
-        f"pixel_size     : {pixel_size}",
-        f"force_pixel_sz : {force_pixel_size}",
-        f"imod_objects   : {imod_objects}",
-        f"dev            : {dev}",
-        "",
-    ]
-    for line in report:
-        log(line)
+    # The run's own log, written line by line into the output folder (opened at once when the
+    # folder exists, else once the sections are loaded and the folder is made), the resource
+    # monitor, the seam keeper, and the page, rebuilt after each step.
+    journal = RunJournal(terminal=log, dev=dev)
+    if _os.path.isdir(out):
+        journal.open(out)
+    monitor = ResourceMonitor(
+        device=device, output_dir=out, origin=journal.origin, clock=journal.clock
+    )
+    journal.monitor = monitor
+    rep: dict = {
+        "seams": None,
+        "record": None,
+        "written": None,
+        "pool": None,
+        "page_s": 0.0,  # time spent building the page, and how often
+        "pages": 0,
+    }
 
-    def _say(msg):
-        report.append(msg)
-        log(msg)
+    def _page() -> None:
+        if journal.folder is None:
+            return
+        t = time.perf_counter()
+        page = view.build_view(
+            journal,
+            monitor=monitor,
+            seams=rep["seams"],
+            record=rep["record"],
+            written=rep["written"],
+            folder=journal.folder,
+        )
+        write_page(join(journal.folder, PAGE_NAME), page)
+        rep["page_s"] += time.perf_counter() - t
+        rep["pages"] += 1
 
-    def _dev(msg):
-        # Full detail: always recorded to stitch_log.txt; echoed to the terminal only
-        # under --dev, so the default view stays clean.
-        report.append(msg)
-        if dev:
-            log(msg)
+    journal.on_change = _page
 
-    def _clean(msg):
-        # A legible terminal-only line for the default view (the file keeps the fuller
-        # _dev line instead). Suppressed under --dev, where the full line shows.
-        if not dev:
-            log(msg)
+    def _pool_pids() -> list[int]:
+        pool = rep["pool"]
+        return [] if pool is None else pool.worker_pids()
+
+    sharing = None
+    if args["share"]:
+        from pandorica.share.session import ShareSession
+
+        sharing = ShareSession(
+            args["share_consent"],
+            journal,
+            lambda: {
+                "settings": _share_settings(args),
+                "device": device,
+                "machine": _machine(workers),
+            },
+        )
+    monitor.set_pids(_pool_pids)
+    monitor.start()
+    with terminate_raises(_pool_pids):
+        try:
+            written = _run_stitch(
+                journal, monitor, rep, args, out, workers, device, gpu_on, _page, sharing
+            )
+        except BaseException as exc:
+            # Written down while SIGTERM is still caught, and ignored: a second signal does
+            # not cut the record short.
+            with quiet_sigterm():
+                journal.fail(exc)
+                monitor.stop()
+                with suppress(Exception):  # the page never replaces the run's own error
+                    _page()
+                if sharing is not None:  # the bundle's block, the log closed, the bundle
+                    sharing.end_failed(exc)
+                journal.close()
+            raise
+        finally:
+            if sharing is not None:
+                sharing.close()  # the recorder removed; a bundle not finished deleted
+    return written
+
+
+def _share_setting(share: bool, consent) -> str:
+    """The Settings line of ``share``: no, or yes with the terms version and when agreed."""
+    if not share:
+        return "no"
+    if consent is None:
+        return "yes"
+    try:
+        when = f"{datetime.fromisoformat(consent.agreed_at):%Y-%m-%d %H:%M}"
+    except ValueError:
+        when = consent.agreed_at
+    return f"yes (terms version {consent.terms_version}, agreed {when})"
+
+
+def _run_stitch(
+    journal, monitor, rep, args, out, workers, device, gpu_on, _page, sharing=None
+) -> dict:
+    """The body of :func:`run_stitch`, with its journal, monitor and report state, and the
+    case bundle's session (``sharing``) when the run shares."""
+    input_dir = args["input_dir"]
+    image_fill = args["image_fill"]
+    method = args["method"]
+    warp_omega = args["warp_omega"]
+    warp_tangent_weight = args["warp_tangent_weight"]
+    cut_vertical_jog_rho = args["cut_vertical_jog_rho"]
+    cpd_coarse = args["cpd_coarse"]
+    refine_tracks = args["refine_tracks"]
+    downscale = args["downscale"]
+    gpu_chunk = args["gpu_chunk"]
+    warp_coarse_px = args["warp_coarse_px"]
+    allow_scale = args["allow_scale"]
+    lambda_scale = args["lambda_scale"]
+    pixel_size = args["pixel_size"]
+    force_pixel_size = args["force_pixel_size"]
+    imod_objects = args["imod_objects"]
+    dev = args["dev"]
+    t0 = time.perf_counter()
+    _say, _dev, _clean, _hint = journal.say, journal.detail, journal.clean, journal.hint
+    facts = journal.facts
+    facts["stack"] = _stack_name(input_dir)
+    facts["device"] = device
+
+    for line in _report_header(_VERSION):
+        _say(line)
+    _say("--- Settings (every value, for reproducing the run) ---")
+    # What a default or an automatic choice came to, beside the value as called.
+    resolved = {
+        "output_dir": out if args["output_dir"] is None else "",
+        "use_gpu": f"device {device}",
+        "gpu_chunk": (
+            "sized from the free graphics memory" if gpu_on and args["gpu_chunk"] is None else ""
+        ),
+        "workers": f"{workers}" if args["workers"] is None else "",
+    }
+    shown = {
+        k: v for k, v in args.items() if k != "share_consent" and not (k == "replay" and v is None)
+    }
+    width = max(len(k) for k in shown)
+    settings = []
+    for k, v in shown.items():
+        note = resolved.get(k, "")
+        text = f"{v}" + (f"   ({note})" if note else "")
+        if k == "share":
+            text = _share_setting(v, args["share_consent"])
+        elif k == "replay":
+            text = basename(str(v))
+        _say(f"{k:<{width}} : {text}")
+        settings.append((k, text))
+    facts["settings"] = settings
+    _say("")
+    if method == "mi":
+        _dev("  the rotation and shift step uses ncc; mi is used by the image fill")
+    _dev(
+        f"  worker processes: {workers}"
+        if workers > 1
+        else "  worker processes: none, the cuts run in this process"
+    )
+    try:
+        facts["environment"] = _environment(device)
+    except Exception as e:  # noqa: BLE001 - the report never stops a run
+        facts["environment"] = []
+        journal.warn(f"the environment could not be listed: {type(e).__name__}: {e}")
+    if facts["environment"]:
+        _dev("--- Environment ---")
+        for k, v in facts["environment"]:
+            _dev(f"  {k:<22}: {v}")
+        _dev("")
 
     def _coarse_clean(info):
-        # One readable line per interface in the default view; the full "[image-pose] …"
-        # line is recorded via _dev / the log file.
-        lbl = info["label"].replace("->", " → ")
-        sh = info["shift"]
-        bits = [f"rotate {info['rot']:+.1f}°", f"shift {abs(sh[0]):.0f}×{abs(sh[1]):.0f} px"]
-        if info.get("aniso_committed"):
-            bits.append(f"stretch {info['sx']:.2f}×{info['sy']:.2f}")
-        line = f"  {lbl}   {', '.join(bits)}   ({info['agree']:.0%} agree)"
-        if info.get("flagged") or not info.get("trans_ok", True):
-            line += "   — REVIEW (verify visually)"
+        # One readable line per interface in the default view (see _pose_line); the full
+        # "[image-pose] …" line is recorded via _dev / the log file.
+        line, flagged = _pose_line(info, use_mt)
         _clean(line)
+        image_cuts[info["label"]] = {"rot": float(info["rot"]), "flagged": flagged}
 
-    def _joint_status(row):
-        # One readable status line per joint in the default view (replaces the dense
-        # coarse/rel/match/warp/QC table, which goes to _dev / the log file).
-        lbl = row["interface"].replace("->", " → ").strip()
-        m = f"{row['match_frac'] * 100:.0f}% matched"
-        if not row["chained"]:
-            _clean(
-                f"  REVIEW  {lbl}   not connected · {m}"
-                + (f" · {row['reasons']}" if row["reasons"] else "")
-            )
-        elif not row["warp_ok"]:
-            _clean(f"  {lbl}   connected · {m} · warp too twisty — kept coarse alignment")
-        else:
-            _clean(f"  {lbl}   connected · {m} · warp applied")
+    def _explain(key):
+        for line in _HINTS[key]:
+            _hint(line)
+
+    def _image_log(line):
+        _dev(line)
+        if str(line).strip().startswith("[image-pose]"):
+            facts.setdefault("image_lines", []).append(str(line).strip())
+
+    image_cuts: dict[str, dict] = {}
 
     # --- load -------------------------------------------------------------- #
+    journal.begin("load", "Loading the sections", header=False)
     t = time.perf_counter()
     ds = load_dataset(
         input_dir,
@@ -384,6 +837,11 @@ def run_stitch(
     # Only now, once the input has sections: a mistyped path must not be created as
     # <input>/stitched_output and then reported as an empty folder.
     makedirs(out, exist_ok=True)
+    journal.open(out)
+    if sharing is not None:  # the bundle, and the recorder on every volume read from here
+        sharing.start(ds, out)
+    # A replay writes no volume, so it has no seam pictures.
+    rep["seams"] = SeamKeeper(ds.names) if args["replay"] is None else None
     has_vol = all(s.has_volume() for s in ds.sections)
     # Every section has a microtubule graph. Decided before the track clean-up, so a section
     # it empties does not switch the run to image-only.
@@ -391,10 +849,17 @@ def run_stitch(
     use_mt = n_graph == len(ds)
     t_load = time.perf_counter() - t
     _say(f"--- Loaded {len(ds)} sections ({', '.join(ds.names)}) ---")
+    _explain("loaded")
     for s in ds.sections:
         _say(f"  {s.name:>16}: {s.n_mts:5d} MTs   {s.describe()}")
+    facts["sections"] = [
+        {"name": s.name, "mts": int(s.n_mts), "describe": s.describe()} for s in ds.sections
+    ]
     for note in ds.notes:
         _say(f"  note: {note}")
+    for error in ds.load_errors:
+        name, _, why = error.partition(": ")
+        journal.warn(f"{name} could not be read: {why}" if why else error)
     # Fail before hours of matching: one volume format and one data type per stack.
     _say(f"  formats: {stack_formats_line(ds)}")
 
@@ -425,21 +890,34 @@ def run_stitch(
             ".tif: image-only stitching)."
         )
     mode = "MT-based" if use_mt else "image-only"
+    facts["mode"] = mode
     _say(f"  mode: {mode}\n")
+    no_volume = [s.name for s in ds.sections if not s.has_volume()]
+    if no_volume and len(no_volume) < len(ds):
+        journal.warn(
+            "no volume is written and the image fill is skipped: "
+            f"{', '.join(no_volume)} {'has' if len(no_volume) == 1 else 'have'} no volume"
+        )
 
     # --- track clean-up, start steps (on the section graphs, before the joins) --- #
     refine = None
     refine_start = None
     t_refine = None
     if refine_tracks and use_mt:
+        journal.begin("clean-start", "Clean-up before the joins", header=False)
         t = time.perf_counter()
         refine = refine_settings.RefineSettings()
         # Read at call time, so an experiment can switch where the smoothing runs.
         refine_start = refine_sections(ds, refine, smooth=refine_settings.SMOOTH_AT_START)
         t_refine = time.perf_counter() - t
         _say("--- Track clean-up before the joins (--refine-tracks) ---")
+        _explain("clean-up")
         for line in _start_lines(refine_start, ds.names):
             _say(line)
+        _dev(f"  settings: {_settings_text(refine)}")
+        facts["settings"] = settings + [
+            (f"clean-up: {k}", str(v)) for k, v in _settings_items(refine)
+        ]
         _say("")
     elif refine_tracks:
         _say("--- Track clean-up skipped: not every section has a microtubule graph ---\n")
@@ -448,6 +926,7 @@ def run_stitch(
     # One pool of worker processes for the interfaces, shared by the solve and the fill. Its
     # processes start when the first interfaces are mapped.
     with cut_pool(workers) as pool:
+        rep["pool"] = pool
         # --- poses: MT-based or image-only ------------------------------------- #
         t = time.perf_counter()
         t_solve = 0.0
@@ -473,10 +952,12 @@ def run_stitch(
                 # cannot hold). The MT pose solve is the no-volume path below.
                 from pandorica.stitch.image_pose import image_only_poses
 
+                journal.begin("image-poses", "Rotation and shift from the images", header=False)
                 _say(
                     "--- Coarse poses from image (rotation + shift + anisotropic scale; "
                     "applied to MTs) ---"
                 )
+                _explain("image-poses")
                 _dev(
                     "    NOTE: the inter-section ROTATION is image-derived; the MT match "
                     "fraction below validates it (a wrong rotation collapses the match)."
@@ -486,12 +967,14 @@ def run_stitch(
                     ds,
                     metric=method if method != "mi" else "ncc",
                     workers=workers,
-                    log=_dev,
+                    log=_image_log,
                     on_interface=_coarse_clean,
                 )
                 t_coarse = time.perf_counter() - _tc
                 _say("")
+                journal.begin("mt-warp", "Microtubule warp", header=False)
                 _say("--- MT fine residual warp (relative to the image coarse; live) ---")
+                _explain("mt-warp")
                 _ts = time.perf_counter()
                 result = stitch_sections(
                     coords,
@@ -505,7 +988,9 @@ def run_stitch(
                 )
                 t_solve = time.perf_counter() - _ts
             else:
+                journal.begin("mt-warp", "Microtubule warp", header=False)
                 _say("--- No volumes: MT pose solve (coarse rotation -> register; live) ---")
+                _explain("mt-solve")
                 _ts = time.perf_counter()
                 result = stitch_sections(
                     coords,
@@ -544,8 +1029,11 @@ def run_stitch(
                 for iface in result.base.interfaces
             ]
             _say("--- Joints ---")
+            _explain("joints")
             rows = stitch.interface_rows(result, ds)
-            for row in rows:
+            rescued = {r[0]: r for r in result.rescues}
+            gated = {g[0] for g in result.scale_gates}
+            for k, row in enumerate(rows):
                 _dev(
                     f"  {row['interface']:>16}: coarse={row['coarse_deg']:+7.1f}°  "
                     f"rel={row['relative_deg']:+7.2f}°  match={row['match_frac'] * 100:4.0f}%"
@@ -562,7 +1050,34 @@ def run_stitch(
                         else ""
                     )
                 )
-                _joint_status(row)
+                rescue = rescued.get(k)
+                _clean(
+                    _cut_line(
+                        row,
+                        rescue=None if rescue is None else (rescue[1], rescue[2]),
+                        stretch_dropped=k in gated,
+                        refused=len((interface_guard[k] or {}).get("refused", [])),
+                        rotation_unsure=bool(row["hybrid_flag"])
+                        or image_cuts.get(row["interface"].strip(), {}).get("flagged", False),
+                    )
+                )
+            for k, pairs in enumerate(chain_pairs):
+                label = ds.interface_label(k).replace("->", " → ")
+                _dev(f"  {label}: {len(pairs)} pairs joined by the decision")
+            facts["cuts"] = [
+                {
+                    "label": row["interface"].replace("->", " → ").strip(),
+                    "chained": bool(row["chained"]),
+                    "match": float(row["match_frac"]),
+                    "warp_ok": bool(row["warp_ok"]),
+                    "rotation_deg": float(row["coarse_deg"]),
+                    "image_flagged": bool(row["hybrid_flag"])
+                    or image_cuts.get(row["interface"].strip(), {}).get("flagged", False),
+                    "pairs": len(chain_pairs[k]),
+                    "reasons": row["reasons"],
+                }
+                for k, row in enumerate(rows)
+            ]
             for line in _guard_lines(
                 interface_guard, [ds.interface_label(k) for k in range(len(ds) - 1)]
             ):
@@ -593,6 +1108,7 @@ def run_stitch(
                     f"--- MT rotation rescue: {len(result.rescues)} interface(s) where "
                     "the image coarse rotation failed (the dense MTs re-estimated it) ---"
                 )
+                _explain("rescue")
                 for k, img_a, mt_a, img_m, mt_m, aniso in result.rescues:
                     aniso_s = (
                         f"  aniso=({aniso[0]:.3f},{aniso[1]:.3f})" if aniso is not None else ""
@@ -602,6 +1118,16 @@ def run_stitch(
                         f"(match {img_m * 100:.0f}%)  ->  MT {mt_a:+.1f}° "
                         f"(match {mt_m * 100:.0f}%){aniso_s}"
                     )
+            facts["rescues"] = [
+                {
+                    "label": ds.interface_label(k).replace("->", " → "),
+                    "image_deg": float(img_a),
+                    "image_match": float(img_m),
+                    "mt_deg": float(mt_a),
+                    "mt_match": float(mt_m),
+                }
+                for k, img_a, mt_a, img_m, mt_m, _ in result.rescues
+            ]
 
             if result.scale_gates:
                 _say("")
@@ -610,15 +1136,26 @@ def run_stitch(
                     "image-coarse scale was dropped (the dense MTs matched better "
                     "rotation-only — an overfit stretch that warps the volume corner) ---"
                 )
+                _explain("scale-gate")
                 for k, det, m_full, m_rot in result.scale_gates:
                     _say(
                         f"  {ds.interface_label(k):>16}: image scale det={det:.3f} "
                         f"(match {m_full * 100:.0f}%)  ->  rotation-only "
                         f"(match {m_rot * 100:.0f}%)"
                     )
+            facts["scale_gates"] = [
+                {
+                    "label": ds.interface_label(k).replace("->", " → "),
+                    "det": float(det),
+                    "match_full": float(m_full),
+                    "match_rot": float(m_rot),
+                }
+                for k, det, m_full, m_rot in result.scale_gates
+            ]
         else:
             from pandorica.stitch.image_pose import image_only_poses
 
+            journal.begin("image-only", "Rotation and shift from the images", header=False)
             _say("!" * 71)
             _say("! WARNING: image-only stitching (no microtubule graphs).")
             _say("! The inter-section ROTATION is recovered from image content alone.")
@@ -627,12 +1164,13 @@ def run_stitch(
             _say("! and prefer providing *_spatialGraph.am (MT-based) when possible.")
             _say("!" * 71)
             _say("--- Image-only coarse poses (weighted-RANSAC rigid: rotation + shift) ---")
+            _explain("image-only")
             _ts = time.perf_counter()
             poses = image_only_poses(
                 ds,
                 metric=method if method != "mi" else "ncc",
                 workers=workers,
-                log=_dev,
+                log=_image_log,
                 on_interface=_coarse_clean,
             )
             t_solve = time.perf_counter() - _ts
@@ -641,19 +1179,43 @@ def run_stitch(
             chain_accepted = None
             chain_fit = None
             interface_guard = None
+            facts["cuts"] = [
+                {
+                    "label": ds.interface_label(k).replace("->", " → "),
+                    "chained": None,
+                    "match": None,
+                    "warp_ok": None,
+                    "rotation_deg": image_cuts.get(ds.interface_label(k), {}).get("rot"),
+                    "image_flagged": image_cuts.get(ds.interface_label(k), {}).get(
+                        "flagged", False
+                    ),
+                    "pairs": None,
+                    "reasons": "",
+                }
+                for k in range(len(ds) - 1)
+            ]
         t_stitch = time.perf_counter() - t
         _dev("")
         _dev("--- Global per-section poses (section 0 = gauge) ---")
         for name, p in zip(ds.names, poses, strict=True):
             _dev(f"  {name:>16}: {_fmt_pose(p)}")
         _dev("")
+        facts["poses"] = [
+            {"name": name, "angle": p.angle, "tx": p.tx, "ty": p.ty, "scale": p.scale}
+            for name, p in zip(ds.names, poses, strict=True)
+        ]
 
         # --- image-fill (MT-free regions; also the fine warp for image-only) --- #
         image_warps = None
+        fill_outcomes = None
         t_fill = 0.0
+        if not image_fill:
+            facts["image_fill"] = {"reason": "off (--no-image-fill)"}
         if image_fill and not has_vol:
+            facts["image_fill"] = {"reason": "skipped, not every section has a volume"}
             _say("--- Image-fill skipped (no volumes) ---\n")
         if image_fill and has_vol:
+            journal.begin("image-fill", "Image fill", header=False)
             t = time.perf_counter()
             fill = imgwarp.image_residual_warps(
                 ds,
@@ -665,19 +1227,42 @@ def run_stitch(
                 pool=pool,
             )
             image_warps = fill.warps
+            fill_outcomes = [str(o) for o in fill.outcomes]
+            facts["image_fill"] = {"outcomes": fill_outcomes}
             t_fill = time.perf_counter() - t
             _say(f"--- Image-fill: {fill.summary()} (metric={method}) ---")
+            _explain("fill" if use_mt else "fill-image-only")
             _say(f"  settings: {fill.settings.describe()}")
             for note in fill.notes():
                 _say(f"  note: {note}")
             _say("")
+        rep["pool"] = None
 
     # --- export ------------------------------------------------------------ #
+    journal.begin("export", "Writing the volume and the graph")
+    journal.begin("export-start", "Reading the volume headers", sub=True)
     t = time.perf_counter()
     # rich Progress bar with a single live-updating line. Falls back to plain prints
     # when stdout isn't a TTY (piped logs, CI capture) so log files don't fill with
     # ANSI noise.
     import sys as _sys
+
+    export_lines: list[str] = []
+
+    def _export_log(line: str) -> None:
+        export_lines.append(line)
+        journal.export_line(line)
+
+    def _mark(message: str) -> None:
+        # The export's progress messages mark its parts, for the Time and Resources tables.
+        for prefix, key, title in _EXPORT_PARTS:
+            if message.startswith(prefix):
+                current = journal.current_step()
+                if key is None:
+                    journal.end(sub=True)
+                elif current is None or current.key != key:
+                    journal.begin(key, title, sub=True)
+                return
 
     def _export(progress):
         return stitch.export_stitched(
@@ -698,43 +1283,75 @@ def run_stitch(
             refine_start=refine_start,
             interface_guard=interface_guard,
             progress=progress,
+            log=_export_log,
+            warn=journal.warn,
+            seams=rep["seams"],
+            interface_fill=fill_outcomes,
+            share=None if sharing is None else sharing.export_hooks(),
+            replay=args["replay"],
         )
 
-    if _sys.stdout.isatty():
-        from rich.progress import (
-            BarColumn,
-            Progress,
-            TaskProgressColumn,
-            TextColumn,
-            TimeElapsedColumn,
-            TimeRemainingColumn,
-        )
-
-        with Progress(
-            TextColumn("  export: [progress.description]{task.description}"),
-            BarColumn(),
-            TaskProgressColumn(),
-            TextColumn("•"),
-            TimeElapsedColumn(),
-            TextColumn("/"),
-            TimeRemainingColumn(),
-            transient=False,
-        ) as bar:
-            task = bar.add_task("starting…", total=1000)
-            written = _export(
-                lambda m, fr: bar.update(task, completed=int(fr * 1000), description=m)
+    tty = _sys.stdout.isatty()
+    with journal.hold_terminal() if tty else nullcontext():
+        if tty:
+            from rich.progress import (
+                BarColumn,
+                Progress,
+                TaskProgressColumn,
+                TextColumn,
+                TimeElapsedColumn,
+                TimeRemainingColumn,
             )
-    else:
-        written = _export(lambda m, fr: log(f"  export: {m} ({fr * 100:.0f}%)"))
+
+            with Progress(
+                TextColumn("  export: [progress.description]{task.description}"),
+                BarColumn(),
+                TaskProgressColumn(),
+                TextColumn("•"),
+                TimeElapsedColumn(),
+                TextColumn("/"),
+                TimeRemainingColumn(),
+                transient=False,
+            ) as bar:
+                task = bar.add_task("starting…", total=1000)
+
+                def _bar(m, fr):
+                    _mark(m)
+                    bar.update(task, completed=int(fr * 1000), description=m)
+
+                written = _export(_bar)
+        else:
+
+            def _plain(m, fr):
+                _mark(m)
+                journal.echo(f"  export: {m} ({fr * 100:.0f}%)")
+
+            written = _export(_plain)
     t_export = time.perf_counter() - t
+    rep["record"] = view.load_record(written.get("record"))
+    if "volume" in written:
+        with suppress(Exception):  # the page's description of the volume only
+            from pandorica.io.volume import open_volume_file
 
-    if refine is not None:
-        # The export logged the end steps in its own stitch_log.txt, which is rewritten below.
-        _say("")
-        _say("--- Track clean-up after the joins (--refine-tracks) ---")
-        for line in _end_lines(written["log"]):
-            _say(line)
+            v = open_volume_file(written["volume"])
+            facts["volume"] = {"shape": tuple(int(n) for n in v.shape), "px": v.pixel_size}
 
+    if not dev and refine is not None:
+        # The terminal gets the track clean-up's end lines (the file has them already, in the
+        # export's lines): from the export's first "refine end:" line on.
+        start = next(
+            (i for i, line in enumerate(export_lines) if line.startswith("refine end:")), None
+        )
+        journal.echo("")
+        journal.echo("--- Track clean-up after the joins (--refine-tracks) ---")
+        for line in export_lines[start:] if start is not None else []:
+            if line.strip():
+                journal.echo(f"  {line}")
+    journal.end()
+
+    written["log"] = journal.path
+    written["page"] = join(out, PAGE_NAME)
+    rep["written"] = written
     total = time.perf_counter() - t0
     _say("")
     _say("--- Outputs ---")
@@ -759,10 +1376,24 @@ def run_stitch(
     _dev(f"  TOTAL         : {total:7.1f} s")
     _clean(f"  total time: {int(total // 60)}m {int(total % 60):02d}s")
 
-    log_path = join(out, "stitch_log.txt")
-    with open(log_path, "w") as f:
-        f.write("\n".join(report) + "\n")
-    written["log"] = log_path
-    written["report"] = "\n".join(report)
+    monitor.stop()
+    try:
+        for line in _resource_lines(journal, monitor, rep):
+            _dev(line)
+    except Exception as e:  # noqa: BLE001 - the report never stops a run
+        journal.warn(f"the resources could not be listed: {type(e).__name__}: {e}")
+    journal.finish()
+    journal.refresh()  # the last page; an error in it is a warning, not a failed run
+    if sharing is not None:  # the --- Case bundle --- block, the last lines of the log
+        sharing.log_block(written)
+    journal.close()
+    if sharing is not None:  # the run's own files copied, the bundle finished
+        sharing.finish(written)
+    with open(journal.path, encoding="utf-8") as f:
+        written["report"] = f.read()
     written["seconds"] = total
+    # The page's verdict, for the command's Result panel; not a file, so set after the
+    # Outputs block and the bundle.
+    with suppress(Exception):  # the report never stops a run
+        written["verdict"] = view.verdict(journal, rep["record"])
     return written
