@@ -33,18 +33,30 @@ the number of cells stays 16 per side.
 **Caveat:** the two faces are different physical cut surfaces, so image matches
 are reliable only for large continuing features; featureless / ambiguous patches
 are dropped by the confidence and variance filters rather than forced. A few false matches
-that pass those filters can still pull a smooth fit far from the rest, so a fit is not
-applied when one of its matches disagrees with its neighbours
-(:func:`.match.disagreeing_matches`).
+that pass those filters can still pull a smooth fit far from the rest, so a match that
+disagrees with its neighbours (:func:`.match.disagreeing_matches`) is dropped before the fit.
+
+**A fill is kept only when it helps where it was not fitted.** Block matching picks the shift
+that raises the faces' agreement at each match, so agreement there proves nothing. The kept
+matches are split like a chessboard by their grid cell; each half is fitted alone and scored on
+the pixels nearest to the other half's matches, and the fill is used only when both halves
+improve the agreement there (:func:`_held_out`).
+
+**The fill is zero at the joins.** The export moves the upper face's ends by half the fill and
+the lower face's by minus half, each at its own position, so a joined pair stays joined only if
+the fill is zero at both of its ends: both ends of every chained join are pinned (``joins`` of
+:func:`image_residual_warps`).
 """
 
 from collections.abc import Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 import numpy as np
-from scipy.ndimage import binary_dilation
+from scipy.ndimage import binary_dilation, binary_erosion, gaussian_filter, map_coordinates
+from scipy.spatial import cKDTree
+from scipy.stats import chi2
 
 from pandorica.io._raw import PLACEHOLDER_PX_A, is_placeholder
 from pandorica.stitch.transform.solver import (
@@ -70,6 +82,7 @@ from pandorica.stitch.match import block_match, disagreeing_matches
 from pandorica.stitch.pipeline.parallel import CutPool, cut_pool
 
 __all__ = [
+    "FillDetail",
     "FillOutcome",
     "FillResult",
     "FillSettings",
@@ -92,6 +105,42 @@ _REF_TOLERANCE = 2.0  # face pixels of displacement noise the test for disagreei
 _MIN_HALF = 8
 _MIN_SEARCH = 8
 _MIN_MASK = 1
+
+# The held-out check (see _held_out): the faces are compared after a band-pass filter (a
+# Gaussian of 1 face pixel minus one of 12), on a mask eroded by 4 pixels on every side that
+# must keep at least 500 pixels.
+_CHECK_SIGMAS = (1.0, 12.0)
+_CHECK_ERODE = 9
+_CHECK_MIN_PX = 500
+# For the check a warp is evaluated every 4 face pixels and interpolated linearly between:
+# evaluating it at every pixel of a 1024 x 1024 face took most of the check's time (4 s a
+# field). On a rough test field (600 pairs, 30 Å of noise each) 99% of pixels are within
+# 0.012 pixels of the exact field (at most 0.25); on a smooth one within 0.0002.
+_CHECK_FIELD_STEP = 4
+# A fill is kept only when its held-out gain clears its own noise and beats what fills that
+# carry no information reach at the same cut (FillDetail.passes). The noise is the gain's
+# standard error from resampling tiles of the scored pixels 500 times (a fixed seed, so a run
+# repeats exactly), the larger of the two tile sizes in _CHECK_TILES ("blocked"; 128 px only
+# where there are at least _CHECK_MIN_TILES of them). A fill and the image are smooth over more
+# than one 64 px tile, so neighbouring tiles move together and 64 px tiles alone underestimate
+# the noise. A score is gain / noise: how many times its noise a fill gains. The fills that carry
+# no information: _NULL_FILLS fills fitted to the same matches with every displacement turned by
+# its own random angle ("scrambled"); a scrambled fill the guard refuses, or that cannot be
+# scored, is not applied and counts as 0. Their mean is the cut's centre.
+# Measured on 75 filled cuts of 7 stacks, 19 scrambled fills each (scratch-workspace
+# fill_null_tiles.py, null_blocked.py, null_blocked_rule.py): inside a cut the scrambled fills'
+# scores spread 1.23 with 64 px tiles, 1.06 blocked to 128 px (0.93 to 256 px, which keeps 59
+# real fills of 75 against 66: too strict); the centre moves from cut to cut, -4.5 to +2.3, so no
+# one bar fits every cut. With this rule 2.3% of scrambled fills pass both tests (6.0% the second
+# alone) and 66 of the 75 real fills are kept. _CHECK_Z is the risk accepted for each test, 1 in
+# 20: a choice, not a measurement.
+_CHECK_TILES = (64, 128)
+_CHECK_RESAMPLES = 500
+_CHECK_Z = 1.645
+_CHECK_SEED = 0
+_NULL_FILLS = 4
+# Fewer tiles than this and the resampling cannot measure the spread: no standard error.
+_CHECK_MIN_TILES = 10
 
 
 @dataclass(frozen=True)
@@ -138,21 +187,212 @@ class FillOutcome(StrEnum):
     FILLED = "filled"
     TOO_FEW = "too few matches"
     REFUSED = "refused by the guard"
-    DISAGREE = "with disagreeing matches"
+    NOT_BETTER = "not shown to help"
     NO_FACES = "no faces"
     FACE_TOO_SMALL = "too small for the window"
+
+
+@dataclass(frozen=True)
+class NullSpread:
+    """How far the scores of the scrambled fills spread inside one cut, pooled over a run's
+    cuts: ``sd`` with ``df`` degrees of freedom. The keep rule takes it to be 1 (the blocked noise
+    is the noise of one score); a run whose spread is outside what chance gives around 1 is
+    flagged, as data unlike the 7 stacks it was measured on."""
+
+    variance: float
+    df: int
+
+    @classmethod
+    def pooled(cls, groups) -> "NullSpread | None":
+        """From the scores of each cut (a cut with fewer than 2 adds nothing); ``None`` without
+        a degree of freedom."""
+        ss, df = 0.0, 0
+        for z in groups:
+            z = np.asarray(z, dtype=float)
+            if len(z) >= 2:
+                ss += float(((z - z.mean()) ** 2).sum())
+                df += len(z) - 1
+        return cls(ss / df, df) if df else None
+
+    @property
+    def sd(self) -> float:
+        return float(np.sqrt(self.variance))
+
+    @property
+    def chance(self) -> tuple[float, float]:
+        """The 90% range of ``sd`` that chance gives around 1 with ``df`` degrees of freedom."""
+        lo, hi = chi2.ppf([0.05, 0.95], self.df)
+        return float(np.sqrt(lo / self.df)), float(np.sqrt(hi / self.df))
+
+    def as_dict(self) -> dict:
+        """``{"sd", "df", "chance"}``, for the record."""
+        return {"sd": self.sd, "df": self.df, "chance": list(self.chance)}
+
+    def describe(self) -> str:
+        """``"fills from scrambled matches spread 1.04 times their noise at a cut (36 degrees of
+        freedom; the rule takes 1, chance gives 0.80 to 1.19)"``, with a warning outside."""
+        lo, hi = self.chance
+        text = (
+            f"fills from scrambled matches spread {self.sd:.2f} times their noise at a cut "
+            f"({self.df} degrees of freedom; the rule takes 1, chance gives {lo:.2f} to {hi:.2f})"
+        )
+        if self.sd > hi:
+            text += ": more than chance, so the fill may keep fills that do not help"
+        elif self.sd < lo:
+            text += ": less than chance, so the fill may leave out fills that help"
+        return text
+
+
+@dataclass(frozen=True)
+class FillDetail:
+    """What the fill of one cut measured: the image matches it kept and those it dropped as
+    disagreeing with their neighbours, and for each held-out half the faces' agreement on the
+    pixels the half was not fitted on, ``(without, with)`` its fill (``None`` where the half
+    could not be scored: too few matches, refused by the guard, too few pixels). ``halves`` is
+    empty where the check did not run. ``noise`` is the standard error of the mean gain of the
+    two halves (:func:`_held_out`), ``None`` where a half was not scored. ``null_z`` holds the
+    scores (gain / noise) of the fills fitted to scrambled matches at this cut (0 for one that
+    could not be scored), empty where none were fitted."""
+
+    kept: int
+    dropped: int
+    halves: tuple[tuple[float, float] | None, ...] = ()
+    noise: float | None = None
+    null_z: tuple[float, ...] = ()
+
+    @property
+    def gain(self) -> float | None:
+        """The mean over the two halves of (agreement with the fill − without); ``None`` unless
+        both halves were scored."""
+        if len(self.halves) != 2 or any(h is None for h in self.halves):
+            return None
+        return float(np.mean([h[1] - h[0] for h in self.halves]))
+
+    @property
+    def z(self) -> float | None:
+        """The gain in noise units; ``None`` without a gain or a noise."""
+        if self.gain is None or not self.noise:
+            return None
+        return self.gain / self.noise
+
+    @property
+    def centre(self) -> float | None:
+        """The mean score of the scrambled fills; ``None`` without them."""
+        return float(np.mean(self.null_z)) if self.null_z else None
+
+    @property
+    def bar(self) -> float | None:
+        """The score the fill must beat: the larger of its own noise, :data:`_CHECK_Z`, and the
+        scrambled fills at this cut, ``centre + _CHECK_Z * sqrt(1 + 1/k)`` (``k`` scrambled
+        fills; the root widens the bar for a centre known from k fills only). ``None`` without
+        scrambled fills."""
+        if self.centre is None:
+            return None
+        k = len(self.null_z)
+        return max(_CHECK_Z, self.centre + _CHECK_Z * float(np.sqrt(1 + 1 / k)))
+
+    @property
+    def passes(self) -> bool:
+        """The fill's score is above its :attr:`bar`."""
+        return self.z is not None and self.bar is not None and self.z > self.bar
+
+    def as_dict(self) -> dict | None:
+        """``{"gain", "noise", "z", "null_z", "centre", "bar", "kept"}`` for the record;
+        ``None`` where the fill was not scored."""
+        if self.z is None:
+            return None
+        return {
+            "gain": self.gain,
+            "noise": self.noise,
+            "z": self.z,
+            "null_z": list(self.null_z),
+            "centre": self.centre,
+            "bar": self.bar,
+            "kept": self.passes,
+        }
+
+    def describe(self) -> str:
+        """``"33 matches (4 dropped as disagreeing), held-out agreement 0.124 -> 0.151 and
+        0.118 -> 0.139, gain 0.024 ± 0.006 (4.0 times its noise; fills from scrambled matches
+        +0.4 here, so the bar is 2.2)"``."""
+        text = f"{self.kept} match{'' if self.kept == 1 else 'es'}"
+        if self.dropped:
+            text += f" ({self.dropped} dropped as disagreeing)"
+        if self.halves:
+            scores = [
+                "not scored" if h is None else f"{h[0]:.3f} -> {h[1]:.3f}" for h in self.halves
+            ]
+            text += f", held-out agreement {' and '.join(scores)}"
+        if self.noise is not None and self.gain is not None:
+            text += f", gain {self.gain:.3f} ± {self.noise:.3f}"
+            if self.z is not None:
+                text += f" ({self.z:.1f} times its noise"
+                if self.bar is not None:
+                    text += (
+                        f"; fills from scrambled matches {self.centre:+.1f} here, so the bar is "
+                        f"{self.bar:.1f}"
+                    )
+                text += ")"
+        return text
+
+
+@dataclass(frozen=True)
+class WarpCheck:
+    """The image check of a cut's microtubule warp (:func:`check_mt_warps`): the faces'
+    agreement aligned by the pose alone and by the pose and the warp, on the same pixels, and
+    the standard error of their difference (:func:`_blocked_noise`)."""
+
+    pose: float
+    warp: float
+    noise: float
+
+    @property
+    def z(self) -> float:
+        """How much better the faces agree with the warp than without it, in times its noise."""
+        return (self.warp - self.pose) / self.noise
+
+    @property
+    def kept(self) -> bool:
+        """The warp is kept unless the faces agree better without it by more than
+        :data:`_CHECK_Z` times the noise. The joins already support the warp, so the image
+        overrules them only when its own verdict is larger than its noise."""
+        return self.pose - self.warp <= _CHECK_Z * self.noise
+
+    def as_dict(self) -> dict:
+        """``{"pose", "warp", "noise", "kept", "z"}``, for the record and the report."""
+        return {
+            "pose": self.pose,
+            "warp": self.warp,
+            "noise": self.noise,
+            "kept": self.kept,
+            "z": self.z,
+        }
+
+    def describe(self) -> str:
+        """``"faces agree 0.081 with the rotation and shift alone, 0.055 with the warp
+        (± 0.004: worse by 6.5 times the noise with the warp, refused beyond 1.6)"``."""
+        side = "better" if self.z >= 0 else "worse"
+        return (
+            f"faces agree {self.pose:.3f} with the rotation and shift alone, {self.warp:.3f} "
+            f"with the warp (± {self.noise:.3f}: {side} by {abs(self.z):.1f} times the noise "
+            f"with the warp, refused beyond {_CHECK_Z:.1f})"
+        )
 
 
 @dataclass
 class FillResult:
     """What :func:`image_residual_warps` did: one warp per interface, the settings used, and
     one :class:`FillOutcome` per interface. Only a filled interface has
-    an accepted warp. ``note`` is a message for the log (faces too small for the window)."""
+    an accepted warp. ``note`` is a message for the log (faces too small for the window);
+    ``details`` has one :class:`FillDetail` per interface (``None`` where nothing was
+    matched)."""
 
     warps: list[GuardedWarp]
     settings: FillSettings
     outcomes: list[FillOutcome]
     note: str | None = None
+    details: list[FillDetail | None] = field(default_factory=list)
+    spread: NullSpread | None = None
 
     def summary(self) -> str:
         """``"2/10 interfaces filled (6 too few matches, 2 refused by the guard)"``."""
@@ -166,8 +406,20 @@ class FillResult:
         return head + (f" ({', '.join(rest)})" if rest else "")
 
     def notes(self) -> list[str]:
-        """Messages for the log: the settings' note, then the fill's."""
-        return [n for n in (self.settings.note, self.note) if n]
+        """Messages for the log: the settings' note, the fill's, then the run's spread of
+        fills from scrambled matches."""
+        spread = self.spread.describe() if self.spread else None
+        return [n for n in (self.settings.note, self.note, spread) if n]
+
+    def cut_lines(self, labels: Sequence[str]) -> list[str]:
+        """One line per interface that has faces: ``"sec01->sec02: filled, 33 matches ..."``."""
+        lines = []
+        for k, outcome in enumerate(self.outcomes):
+            if outcome is FillOutcome.NO_FACES:
+                continue
+            detail = self.details[k] if k < len(self.details) else None
+            lines.append(f"{labels[k]}: {outcome}" + (f", {detail.describe()}" if detail else ""))
+        return lines
 
 
 def fill_settings(
@@ -314,10 +566,11 @@ def _interface_prep(fixed, moving, pxf, rel, mt_warp, top_xy, bottom_xy, mask_ra
         are the MT ends (Å, the lower section's frame) used both for the mask and as
         zero-displacement warp anchors.
     """
-    mtw = None
+    undone = None
     if mt_warp is not None and mt_warp.accepted:
-        mtw = FramedWarp(mt_warp, IDENTITY, coord_to_A=pxf)
-    inv = make_inverse_map(geo.pose_to_pixel(rel, pxf), warp=mtw)
+        nodes = _Nodes(fixed.shape)
+        undone = _Undone(nodes, nodes.field(mt_warp, pxf))
+    inv = make_inverse_map(geo.pose_to_pixel(rel, pxf), warp=undone)
     moving_al = warp_volume_slicewise(moving[None], inv, out_hw=fixed.shape, dtype=np.float32)[0]
     anchors = []
     if len(top_xy):
@@ -341,16 +594,438 @@ class _FillCut:
     threads: int  # block-matching threads
 
 
+def _distinct(src: np.ndarray, near: float) -> np.ndarray:
+    """Indices of the matches that are not copies: a match within ``near`` (face pixels) of an
+    earlier distinct one is its copy, as :func:`.match.disagreeing_matches` defines them."""
+    first: list[int] = []
+    for i, p in enumerate(src):
+        if not first or np.linalg.norm(src[first] - p, axis=1).min() > near:
+            first.append(i)
+    return np.array(first, dtype=np.intp)
+
+
+def _match_rho(src: np.ndarray, near: float, pxf: float) -> float | None:
+    """The fill's length scale (Å): the median nearest-neighbour spacing of the distinct image
+    matches; ``None`` (the fit's own) with fewer than two."""
+    first = _distinct(src, near)
+    return geo.median_nn_spacing(src[first]) * pxf if len(first) >= 2 else None
+
+
+def _fit_fill(src, dst, pxf, pins_A, rho, omega_max) -> GuardedWarp | None:
+    """The guarded fit of image matches ``src -> dst`` (face pixels) with ``pins_A`` (Å) held
+    at zero displacement; ``None`` with fewer than 4 points after near-duplicates are removed."""
+    fit_src, fit_dst = _dedupe(np.vstack([src * pxf, pins_A]), np.vstack([dst * pxf, pins_A]))
+    if len(fit_src) < 4:
+        return None
+    return fit_guarded_warp(fit_src, fit_dst, omega_max=omega_max, rho=rho)
+
+
+def _cell_parity(src: np.ndarray, shape_hw, st: FillSettings) -> np.ndarray:
+    """``0`` or ``1`` per match: the colour of its grid cell on a chessboard. The cells are those
+    of :func:`.match.block_match`, whose matches start at their cell's centre."""
+    h, w = shape_hw
+    reach = st.half + st.search
+    cys = np.linspace(reach, h - reach, st.grid).astype(int)
+    cxs = np.linspace(reach, w - reach, st.grid).astype(int)
+    iy = np.abs(src[:, 1][:, None] - cys[None]).argmin(axis=1)
+    ix = np.abs(src[:, 0][:, None] - cxs[None]).argmin(axis=1)
+    return (iy + ix) % 2
+
+
+def _data(img: np.ndarray) -> np.ndarray:
+    """Where a face has data: finite and not padding (exactly 0)."""
+    img = np.asarray(img)
+    return np.isfinite(img) & (img != 0)
+
+
+def _band_pass(img: np.ndarray, data: np.ndarray | None = None) -> np.ndarray:
+    """The face after a band-pass filter: a Gaussian of 1 face pixel minus one of 12.
+
+    With ``data`` (where the face has data), only those pixels count: each Gaussian of the face
+    is divided by the same Gaussian of the data mask (a normalised convolution), so the jump to
+    padding does not spread into the data (the wide Gaussian would carry it some 30 pixels in);
+    0 outside ``data``."""
+    lo, hi = _CHECK_SIGMAS
+    img = np.asarray(img, np.float32)
+    if data is None:
+        return gaussian_filter(img, lo) - gaussian_filter(img, hi)
+    x = np.where(data, img, 0.0).astype(np.float32)
+    m = data.astype(np.float32)
+    parts = []
+    for sigma in (lo, hi):
+        num, den = gaussian_filter(x, sigma), gaussian_filter(m, sigma)
+        parts.append(np.divide(num, den, out=np.zeros_like(num), where=den > 1e-6))
+    out = parts[0] - parts[1]
+    out[~data] = 0.0
+    return out
+
+
+class _Nodes:
+    """A face's nodes every ``step`` pixels (and on the last row and column): a warp is
+    evaluated there and interpolated linearly between (see :data:`_CHECK_FIELD_STEP`)."""
+
+    def __init__(self, shape_hw, step: int = _CHECK_FIELD_STEP):
+        h, w = shape_hw
+        self.ys = np.unique(np.r_[np.arange(0, h, step), h - 1])
+        self.xs = np.unique(np.r_[np.arange(0, w, step), w - 1])
+        gx, gy = np.meshgrid(self.xs, self.ys)
+        self.pts = np.column_stack([gx.ravel(), gy.ravel()]).astype(float)
+        yy, xx = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+        self.pixels = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
+
+    def field(self, warp, pxf: float) -> np.ndarray:
+        """The displacement (face pixels) of ``warp`` at the nodes, ``[n_y, n_x, 2]``; zero for
+        ``None`` or a warp that is not accepted."""
+        if warp is None or not warp.accepted:
+            return np.zeros((len(self.ys), len(self.xs), 2))
+        d = FramedWarp(warp, IDENTITY, coord_to_A=pxf).displacement(self.pts)
+        return d.reshape(len(self.ys), len(self.xs), 2)
+
+    def lookup(self, field: np.ndarray, pts: np.ndarray) -> np.ndarray:
+        """``field`` (at the nodes) at the points ``pts`` (face pixels, ``(x, y)``), linearly
+        interpolated, the nearest node beyond the face."""
+        fy = np.interp(pts[:, 1], self.ys, np.arange(len(self.ys)))
+        fx = np.interp(pts[:, 0], self.xs, np.arange(len(self.xs)))
+        return np.column_stack(
+            [map_coordinates(field[..., c], [fy, fx], order=1, mode="nearest") for c in range(2)]
+        )
+
+    def undo(self, field: np.ndarray) -> np.ndarray:
+        """:meth:`undo_nodes` at every pixel, row by row."""
+        if not field.any():
+            return np.zeros_like(self.pixels)
+        return self.lookup(self.undo_nodes(field), self.pixels)
+
+    def undo_nodes(self, field: np.ndarray, max_iter: int = 50, tol: float = 0.01) -> np.ndarray:
+        """At every node ``y``, ``E(y)`` such that ``y - E(y)`` is the point the displacement
+        ``x -> x + D(x)`` (``field``, at the nodes) moves onto ``y``: ``E = D(y - E)``, solved at
+        the nodes by fixed-point iteration from ``E = D(y)`` (to ``tol`` pixels), as the export
+        inverts its fields (``stitch._invert_field``). The first guess ``y - D(y)`` is off by
+        about the field's gradient times its size: more than 10 face pixels where a warp
+        compresses a face strongly. ``[n_y, n_x, 2]``."""
+        e = field.reshape(-1, 2)
+        for _ in range(max_iter):
+            new = self.lookup(field, self.pts - e)
+            done = float(np.abs(new - e).max()) < tol
+            e = new
+            if done:
+                break
+        return e.reshape(field.shape)
+
+
+def _field_on_pixels(warp, shape_hw, pxf: float, step: int = _CHECK_FIELD_STEP) -> np.ndarray:
+    """A warp's displacement (face pixels) at every pixel of a face, row by row: evaluated every
+    ``step`` pixels (and on the last row and column) and interpolated linearly between."""
+    nodes = _Nodes(shape_hw, step)
+    return nodes.lookup(nodes.field(warp, pxf), nodes.pixels)
+
+
+class _Undone:
+    """The exact inverse of a face's displacement as a warp for :func:`.applier.make_inverse_map`,
+    whose ``y - displacement(y)`` is then the point that lands on ``y``."""
+
+    accepted = True
+
+    def __init__(self, nodes: _Nodes, field: np.ndarray):
+        self._nodes = nodes
+        self._e = nodes.undo_nodes(field)
+
+    def displacement(self, xy: np.ndarray) -> np.ndarray:
+        return self._nodes.lookup(self._e, np.asarray(xy, dtype=float))
+
+
+def _ncc(a: np.ndarray, b: np.ndarray) -> float:
+    """Normalised cross-correlation of two equal-length pixel vectors (0 when either is flat)."""
+    a = a - a.mean()
+    b = b - b.mean()
+    den = float(np.sqrt((a * a).sum() * (b * b).sum()))
+    return float((a * b).sum() / den) if den > 0 else 0.0
+
+
+def _tile_sums(a: np.ndarray, b: np.ndarray, tile: np.ndarray) -> np.ndarray:
+    """Per tile (``tile`` holds each pixel's tile number), the sums the correlation of ``a`` and
+    ``b`` needs: ``[n, Σa, Σb, Σa², Σb², Σab]``, one row per tile present, in tile order."""
+    _, inv = np.unique(tile, return_inverse=True)
+    a, b = a.astype(np.float64), b.astype(np.float64)
+    return np.stack(
+        [np.bincount(inv, weights=c) for c in (np.ones_like(a), a, b, a * a, b * b, a * b)],
+        axis=-1,
+    )
+
+
+def _ncc_of_sums(sums: np.ndarray) -> np.ndarray:
+    """The correlation from summed :func:`_tile_sums` rows (any leading shape; 0 when flat)."""
+    n, sa, sb, saa, sbb, sab = np.moveaxis(sums, -1, 0)
+    cov = sab - sa * sb / n
+    var = (saa - sa * sa / n) * (sbb - sb * sb / n)
+    return np.where(var > 0, cov / np.sqrt(np.where(var > 0, var, 1.0)), 0.0)
+
+
+def _gain_noise(fixed_bp, still_bp, moved_bp, tile, seed: int) -> float | None:
+    """The standard error of a held-out gain (agreement with the fill − without) on the scored
+    pixels: :data:`_CHECK_RESAMPLES` resamples of their tiles, with replacement, a fixed seed.
+    ``None`` with fewer than :data:`_CHECK_MIN_TILES` tiles (too few to measure the spread)."""
+    without = _tile_sums(fixed_bp, still_bp, tile)
+    with_fill = _tile_sums(fixed_bp, moved_bp, tile)
+    n_tiles = len(without)
+    if n_tiles < _CHECK_MIN_TILES:
+        return None
+    pick = np.random.default_rng(seed).integers(0, n_tiles, size=(_CHECK_RESAMPLES, n_tiles))
+    gains = _ncc_of_sums(with_fill[pick].sum(axis=1)) - _ncc_of_sums(without[pick].sum(axis=1))
+    return float(gains.std(ddof=1))
+
+
+def _tiles(yy: np.ndarray, xx: np.ndarray, w: int) -> list[np.ndarray]:
+    """The tile of each pixel, one array per size of :data:`_CHECK_TILES`."""
+    return [(yy // s) * (w // s + 1) + xx // s for s in _CHECK_TILES]
+
+
+def _blocked_noise(fixed_bp, a_bp, b_bp, tile_sets, seed: int) -> float | None:
+    """The standard error of the gain (agreement with ``b`` − with ``a``), blocked: the largest
+    of :func:`_gain_noise` over the tile sizes of :data:`_CHECK_TILES` (each pixel's tile per size
+    in ``tile_sets``), a coarser size only where it has :data:`_CHECK_MIN_TILES` tiles. ``None``
+    when the finest size has too few."""
+    ses = [_gain_noise(fixed_bp, a_bp, b_bp, tiles, seed) for tiles in tile_sets]
+    if ses[0] is None:
+        return None
+    return max(se for se in ses if se is not None)
+
+
+def _held_out(
+    fixed, moving, pxf, rel, mt_warp, src, dst, pins_A, rho, cfg: "_FillCut"
+) -> tuple[tuple[tuple[float, float] | None, ...], float | None]:
+    """The held-out check of the fill of matches ``src -> dst`` (:func:`_held_out_scorer`)."""
+    return _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg)(dst)
+
+
+def _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_FillCut"):
+    """``score(dst)``: the held-out check of the fill of matches ``src -> dst``, prepared once
+    for a cut and its match positions, so fills fitted to other displacements at the same
+    positions (the scrambled fills) cost only their fit and their score.
+
+    The held-out check of one cut's fill: for each half of the kept matches (a chessboard of
+    their grid cells), the faces' agreement on the pixels nearest to the *other* half's
+    matches, ``(without, with)`` the fill fitted on this half alone; ``None`` for a half that
+    cannot be scored. And the noise of the mean gain of the two halves: its standard error,
+    ``sqrt(se0² + se1²) / 2``, each half's from resampling its tiles (:func:`_gain_noise`);
+    ``None`` unless both halves were scored.
+
+    The agreement is the correlation of the band-passed faces (:func:`_band_pass`), the moving
+    face aligned by the pose and the microtubule warp, without and with the half's fill. The
+    pixels scored are covered by the moving face in both alignments, are data on both faces
+    (:func:`_data`; each face is band-passed on its data only), survive an erosion by
+    :data:`_CHECK_ERODE` and number at least :data:`_CHECK_MIN_PX`.
+    """
+    st = cfg.settings
+    h, w = fixed.shape
+    yy, xx = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+    grid_px = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
+    # The microtubule warp's field at the nodes, and the face aligned by the pose and it: the
+    # same for every fill. With a fill, the two fields are added (as the export adds them) and
+    # the sum is undone exactly.
+    nodes = _Nodes((h, w))
+    mt_field = nodes.field(mt_warp, pxf)
+    base = grid_px - nodes.undo(mt_field)
+    align = _aligner(moving, rel, pxf, (h, w))
+    fixed_data = _data(fixed)
+    fixed_bp = _band_pass(fixed, fixed_data)
+    still_bp, still_cover = align(base)
+    usable = still_cover & fixed_data
+    parity = _cell_parity(src, fixed.shape, st)
+    # Each pixel belongs to the half of its nearest kept match.
+    nearest = cKDTree(src).query(grid_px)[1].reshape(h, w)
+    pixel_half = parity[nearest]
+    tiles = _tiles(yy, xx, w)
+    erode = np.ones((_CHECK_ERODE, _CHECK_ERODE), bool)
+
+    def score(dst) -> tuple[tuple[tuple[float, float] | None, ...], float | None]:
+        halves, noise = [], []
+        for half in (0, 1):
+            train = parity == half
+            fill = None
+            if 4 <= train.sum() < len(train):
+                fill = _fit_fill(src[train], dst[train], pxf, pins_A, rho, cfg.omega_max)
+            if fill is None or not fill.accepted:
+                halves.append(None)
+                continue
+            moved_bp, moved_cover = align(
+                grid_px - nodes.undo(mt_field + nodes.field(fill, pxf))
+            )
+            scored = binary_erosion(usable & moved_cover, erode) & (pixel_half != half)
+            if scored.sum() < _CHECK_MIN_PX:
+                halves.append(None)
+                continue
+            halves.append(_pair_ncc(fixed_bp[scored], still_bp[scored], moved_bp[scored]))
+            noise.append(
+                _blocked_noise(
+                    fixed_bp[scored], still_bp[scored], moved_bp[scored],
+                    [t[scored] for t in tiles], _CHECK_SEED + half,
+                )
+            )
+        both = len(noise) == 2 and all(x is not None for x in noise)
+        return tuple(halves), (float(np.hypot(*noise)) / 2 if both else None)
+
+    return score
+
+
+def _scrambled(src: np.ndarray, dst: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """``dst`` with every displacement ``dst - src`` turned by its own random angle: matches of
+    the same size at the same places that carry no information about the alignment."""
+    a = rng.uniform(0.0, 2.0 * np.pi, len(src))
+    d = dst - src
+    return src + np.column_stack(
+        [np.cos(a) * d[:, 0] - np.sin(a) * d[:, 1], np.sin(a) * d[:, 0] + np.cos(a) * d[:, 1]]
+    )
+
+
+def _pair_ncc(fixed_bp, a_bp, b_bp) -> tuple[float, float]:
+    """The correlation of ``fixed_bp`` with ``a_bp`` and with ``b_bp`` (pixel vectors), from the
+    same sums :func:`_gain_noise` resamples, so a gain and its noise are of one computation."""
+    one = np.zeros(len(fixed_bp), np.intp)
+    return (
+        float(_ncc_of_sums(_tile_sums(fixed_bp, a_bp, one)[0])),
+        float(_ncc_of_sums(_tile_sums(fixed_bp, b_bp, one)[0])),
+    )
+
+
+def _aligner(moving, rel, pxf: float, shape_hw):
+    """``align(y)``: the moving face sampled at the fixed face's pixels mapped back by
+    ``y`` (face pixels, ``[h*w, 2]``, the fixed frame) and then by the inverse pose, band-passed,
+    on its data only (:func:`_band_pass`), and where it covers the face with data: an image of
+    ones sampled alike above 0.5, the face itself finite and not padding (exactly 0), less one
+    pixel all round (a pixel interpolated next to padding is part padding)."""
+    h, w = shape_hw
+    inv_pose = invert_pose(geo.pose_to_pixel(rel, pxf))
+    stack = np.stack([np.asarray(moving, np.float32), np.ones_like(moving, np.float32)])
+
+    def align(y):
+        at = apply_pose(inv_pose, y)
+        coords = np.vstack([at[:, 1], at[:, 0]])
+        img, cover = (
+            map_coordinates(layer, coords, order=1, mode="constant", cval=0.0).reshape(h, w)
+            for layer in stack
+        )
+        data = binary_erosion((cover > 0.5) & _data(img), np.ones((3, 3), bool))
+        return _band_pass(img, data), data
+
+    return align
+
+
+def _check_mt_warp(fixed, moving, pxf, rel, mt_warp) -> WarpCheck | None:
+    """The image check of a cut's microtubule warp: the faces' agreement (as in
+    :func:`_held_out`) aligned by the pose alone and by the pose and the warp, over the whole
+    face, on the pixels both alignments cover with data, not padding on the fixed face, eroded
+    by :data:`_CHECK_ERODE`; and the standard error of the difference (:func:`_blocked_noise`).
+    ``None`` (no decision: the warp is kept) with fewer than :data:`_CHECK_MIN_PX` pixels or
+    :data:`_CHECK_MIN_TILES` tiles, or a score that is not a number.
+    """
+    h, w = fixed.shape
+    yy, xx = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+    grid_px = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
+    align = _aligner(moving, rel, pxf, (h, w))
+    fixed_data = _data(fixed)
+    fixed_bp = _band_pass(fixed, fixed_data)
+    pose_bp, pose_cover = align(grid_px)
+    nodes = _Nodes((h, w))
+    warp_bp, warp_cover = align(grid_px - nodes.undo(nodes.field(mt_warp, pxf)))
+    scored = binary_erosion(
+        pose_cover & warp_cover & fixed_data, np.ones((_CHECK_ERODE, _CHECK_ERODE), bool)
+    )
+    if scored.sum() < _CHECK_MIN_PX:
+        return None
+    f, a, b = fixed_bp[scored], pose_bp[scored], warp_bp[scored]
+    noise = _blocked_noise(f, a, b, [t[scored] for t in _tiles(yy, xx, w)], _CHECK_SEED)
+    if noise is None or noise <= 0:
+        return None
+    pose, warp = _pair_ncc(f, a, b)
+    if not np.isfinite([pose, warp, noise]).all():
+        return None
+    return WarpCheck(pose, warp, noise)
+
+
+def read_faces(
+    dataset: Dataset,
+    *,
+    n_slices: int | None = None,
+    proj_downscale: int | None = None,
+    invert_z: bool = False,
+) -> list:
+    """Every section's two faces as the fill reads them (:func:`fill_settings` of the stack's
+    pixel size, unless ``n_slices`` or ``proj_downscale`` is given): per section
+    ``(top, bottom, face pixel size)``, ``(None, None, 1.0)`` without a volume. Read once, they
+    serve :func:`check_mt_warps` and :func:`image_residual_warps` (its ``faces``)."""
+    px, _ = stack_pixel_size(dataset)
+    st = fill_settings(px, n_slices=n_slices, proj_downscale=proj_downscale)
+    return _faces(dataset, st.n_slices, st.proj_downscale, invert_z)
+
+
+def check_mt_warps(
+    dataset: Dataset,
+    poses: Sequence[Pose],
+    mt_warps: Sequence,
+    faces: Sequence,
+    *,
+    pool: CutPool | None = None,
+) -> list[WarpCheck | None]:
+    """The image check of every accepted microtubule warp, one entry per cut (``None`` where a
+    cut has no accepted warp or only the identity, a face is missing, or too little of the faces
+    can be scored).
+
+    The faces (:func:`read_faces`) are compared over their whole area aligned by the pose alone
+    and by the pose and the warp (:func:`_check_mt_warp`). A warp whose faces agree worse than
+    with the pose alone by more than :data:`_CHECK_Z` times the noise of the difference is not
+    kept
+    (:attr:`WarpCheck.kept`): the export and the fill must then use the pose alone there, as at
+    a cut whose warp the guard refuses.
+
+    :param poses: the absolute pose of each section (Å).
+    :param mt_warps: the microtubule warp of each cut.
+    :param faces: :func:`read_faces` of the stack.
+    :param pool: a pool already open to check the cuts side by side; one at a time without.
+    """
+    n = len(dataset.sections)
+    cuts, tasks = [], []
+    for k in range(n - 1):
+        fixed, _, pxf = faces[k]
+        _, moving, _ = faces[k + 1]
+        warp = mt_warps[k]
+        if fixed is None or moving is None or warp is None or not warp.accepted:
+            continue
+        if warp.is_identity:  # too few joins for a warp: nothing to check
+            continue
+        cuts.append(k)
+        rel = compose_poses(invert_pose(poses[k]), poses[k + 1])  # k+1 -> k (Å)
+        tasks.append((fixed, moving, pxf, rel, warp))
+    with nullcontext(pool) if pool is not None else cut_pool(1) as pool:
+        done = pool.map(
+            _check_mt_warp, tasks, labels=[f"check {dataset.interface_label(k)}" for k in cuts]
+        )
+    checks: list[WarpCheck | None] = [None] * (n - 1)
+    for k, check in zip(cuts, done, strict=True):
+        checks[k] = check
+    return checks
+
+
 def _fill_cut(
-    fixed, moving, pxf, rel, mt_warp, top_xy, bottom_xy, cfg: _FillCut
-) -> tuple[GuardedWarp | None, FillOutcome]:
-    """The fill of one cut: its warp (``None`` when there is none to keep) and its outcome."""
+    fixed, moving, pxf, rel, mt_warp, top_xy, bottom_xy, pins_A, seed: int, cfg: _FillCut
+) -> tuple[GuardedWarp | None, FillOutcome, FillDetail | None]:
+    """The fill of one cut: its warp (``None`` when there is none to keep), its outcome and what
+    it measured. A fill that gains on its held-out halves is compared with
+    :data:`_NULL_FILLS` fills fitted to scrambled matches (:func:`_scrambled`, seeded by ``seed``,
+    the cut's index, so a run repeats with any number of workers) and kept where its score passes
+    its bar (:attr:`FillDetail.passes`).
+
+    :param pins_A: the points (Å, the lower section's frame) where the fill must be zero: both
+        ends of the cut's chained joins; ``None`` pins every microtubule end of both faces.
+    """
     st = cfg.settings
     if min(fixed.shape) < 2 * (st.half + st.search):  # a window and its search on a side
-        return None, FillOutcome.FACE_TOO_SMALL
+        return None, FillOutcome.FACE_TOO_SMALL, None
     moving_al, mask, anchors_A = _interface_prep(
         fixed, moving, pxf, rel, mt_warp, top_xy, bottom_xy, st.mask_radius_px
     )
+    if pins_A is None:
+        pins_A = anchors_A
     src, dst, _ = block_match(
         fixed,
         moving_al,
@@ -363,26 +1038,58 @@ def _fill_cut(
         workers=cfg.threads,
     )
     if len(src) < 4:
-        return None, FillOutcome.TOO_FEW
-    fit_src, fit_dst = _dedupe(np.vstack([src * pxf, anchors_A]), np.vstack([dst * pxf, anchors_A]))
-    if len(fit_src) < 4:
-        return None, FillOutcome.TOO_FEW
-    warp = fit_guarded_warp(fit_src, fit_dst, omega_max=cfg.omega_max)
-    if not warp.accepted:
-        return warp, FillOutcome.REFUSED
-    if (
-        cfg.disagreement_threshold is not None
-        and disagreeing_matches(
+        return None, FillOutcome.TOO_FEW, FillDetail(len(src), 0)
+    drop = np.zeros(len(src), bool)
+    if cfg.disagreement_threshold is not None:
+        drop = disagreeing_matches(
             src,
             dst,
             search=st.search,
             tolerance=st.match_tolerance,
             near=st.half / 8,
             threshold=cfg.disagreement_threshold,
-        ).any()
-    ):
-        return None, FillOutcome.DISAGREE
-    return warp, FillOutcome.FILLED
+        )
+    src, dst = src[~drop], dst[~drop]
+    detail = FillDetail(len(src), int(drop.sum()))
+    if len(src) < 4:
+        return None, FillOutcome.TOO_FEW, detail
+    rho = _match_rho(src, st.half / 8, pxf)
+    warp = _fit_fill(src, dst, pxf, pins_A, rho, cfg.omega_max)
+    if warp is None:
+        return None, FillOutcome.TOO_FEW, detail
+    if not warp.accepted:
+        return warp, FillOutcome.REFUSED, detail
+    score = _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg)
+    halves, noise = score(dst)
+    detail = replace(detail, halves=halves, noise=noise)
+    if detail.z is None or detail.z <= 0:  # no gain: no bar can pass it
+        return None, FillOutcome.NOT_BETTER, detail
+    rng = np.random.default_rng([_CHECK_SEED, seed])
+    null_z = []
+    for _ in range(_NULL_FILLS):
+        got = FillDetail(0, 0, *score(_scrambled(src, dst, rng)))
+        null_z.append(got.z if got.z is not None else 0.0)  # not scored: not applied, no gain
+    detail = replace(detail, null_z=tuple(null_z))
+    if detail.passes:
+        return warp, FillOutcome.FILLED, detail
+    return None, FillOutcome.NOT_BETTER, detail
+
+
+def _join_pins(top, bottom, rel: Pose, joins) -> np.ndarray:
+    """Both ends of every join ``(reference id, moving id)`` (Å, the lower section's frame):
+    the top-face end as it is, the bottom-face end posed by ``rel``. A pair whose ends are not
+    both at the faces is skipped."""
+    rows_t = {int(i): r for r, i in enumerate(top.ids)}
+    rows_b = {int(i): r for r, i in enumerate(bottom.ids)}
+    found = [
+        (rows_t[int(a)], rows_b[int(b)])
+        for a, b, *_ in joins
+        if int(a) in rows_t and int(b) in rows_b
+    ]
+    if not found:
+        return np.empty((0, 2))
+    t, b = (np.array(x, dtype=np.intp) for x in zip(*found, strict=True))
+    return np.vstack([top.xy[t], apply_pose(rel, bottom.xy[b])])
 
 
 def image_residual_warps(
@@ -401,6 +1108,8 @@ def image_residual_warps(
     mask_radius_px: int | None = None,
     omega_max: float = 0.3,
     disagreement_threshold: float | None = 3.0,
+    joins: Sequence[Sequence[tuple[int, int]]] | None = None,
+    faces: Sequence | None = None,
     workers: int = 1,
     progress=None,
     pool: CutPool | None = None,
@@ -414,14 +1123,17 @@ def image_residual_warps(
     The moving bottom face of section ``k+1`` is resampled into section ``k``'s
     frame under the rigid pose + MT warp, then masked block-matched (``method`` —
     see :func:`.match.block_match`) to section ``k``'s top face over the MT-free
-    region. The residual shifts, plus the MT endpoints pinned to zero (so the fill
-    vanishes at the MTs), are fit to a guarded TPS. Too few matches (fewer than 4), or a
-    face smaller than one window plus its search on both sides (``2 * (half + search)``
-    face pixels: a small field of view at fine pixels) → an identity warp that is not
-    accepted. A warp the guard accepts is still not applied when one of its image matches is
-    a peak on the edge of the search region or disagrees with the matches around it
-    (:func:`.match.disagreeing_matches`): a few false matches can pull a smooth fit far from
-    the rest.
+    region. A match that is a peak on the edge of the search region or disagrees with the
+    matches around it (:func:`.match.disagreeing_matches`) is dropped: a few false matches can
+    pull a smooth fit far from the rest. The other shifts, with both ends of every chained join
+    pinned to zero (``joins``), are fit to a guarded TPS whose length scale is the spacing of
+    the matches. The fit is kept only when it improves the faces where it was not fitted by
+    more than its own noise and more than fills fitted to scrambled matches at the same cut
+    (:func:`_held_out`, :attr:`FillDetail.passes`); otherwise the outcome is "not shown to
+    help". Too few matches (fewer
+    than 4), or a face smaller than one window plus its search on both sides (``2 * (half +
+    search)`` face pixels: a small field of view at fine pixels) → an identity warp that is
+    not accepted.
 
     :param method: ``'ncc'`` (default, cv2 FFT, fast), ``'grad'`` (NCC on edge
         maps), ``'mi'`` (mutual information; ~2× slower, helps only for
@@ -444,8 +1156,16 @@ def image_residual_warps(
     :param omega_max: vorticity bound for the guarded fit (same softness knob).
     :param disagreement_threshold: score above which a match disagrees with its neighbours;
         ``None`` turns the test off.
+    :param joins: per interface, the ``(reference id, moving id)`` of its chained joins
+        (extra items, such as a cost, are ignored; empty at a cut that is not chained). The
+        fill is held at zero at both ends of each, so the export keeps the pair joined; a pair
+        whose ends the fill does not find at the faces is skipped. ``None`` holds the fill at
+        zero at every microtubule end of both faces.
+    :param faces: the faces already read by :func:`read_faces` with the same ``n_slices``,
+        ``proj_downscale`` and ``invert_z``; ``None`` reads them here.
     :return: a :class:`FillResult`: one ``GuardedWarp`` per interface (accepted only where
-        the interface was filled), the settings used, and what happened at each interface.
+        the interface was filled), the settings used, what happened at each interface and what
+        each measured.
     """
     n = len(dataset.sections)
     px, note = stack_pixel_size(dataset)
@@ -459,8 +1179,11 @@ def image_residual_warps(
         grid=grid,
         note=note,
     )
-    faces = _faces(dataset, st.n_slices, st.proj_downscale, invert_z)
-    # The faces are read once, here; each task gets its cut's two faces, its relative pose,
+    if joins is not None and len(joins) != n - 1:
+        raise ValueError(f"joins has {len(joins)} entries; the stack has {n - 1} cuts")
+    if faces is None:
+        faces = _faces(dataset, st.n_slices, st.proj_downscale, invert_z)
+    # The faces are read once; each task gets its cut's two faces, its relative pose,
     # its microtubule warp and the microtubule ends at the two faces.
     cuts, tasks = [], []
     for k in range(n - 1):
@@ -469,15 +1192,20 @@ def image_residual_warps(
         if fixed is None or moving is None:
             continue
         cuts.append(k)
+        rel = compose_poses(invert_pose(poses[k]), poses[k + 1])  # k+1 -> k (Å)
+        top = face_endpoints(dataset.sections[k].coords, "top")
+        bottom = face_endpoints(dataset.sections[k + 1].coords, "bottom")
         tasks.append(
             [
                 fixed,
                 moving,
                 pxf,
-                compose_poses(invert_pose(poses[k]), poses[k + 1]),  # k+1 -> k (Å)
+                rel,
                 mt_warps[k] if mt_warps is not None else None,
-                face_endpoints(dataset.sections[k].coords, "top").xy,
-                face_endpoints(dataset.sections[k + 1].coords, "bottom").xy,
+                top.xy,
+                bottom.xy,
+                None if joins is None else _join_pins(top, bottom, rel, joins[k]),
+                k,
             ]
         )
     with nullcontext(pool) if pool is not None else cut_pool(workers) as pool:
@@ -504,15 +1232,18 @@ def image_residual_warps(
             labels=[dataset.interface_label(k) for k in cuts],
             done=done,
         )
+    spread = NullSpread.pooled([d.null_z for _, _, d in filled if d is not None and d.null_z])
 
     # No fill: an identity warp that is not accepted, so nothing counts or applies it.
     no_fill = replace(fit_guarded_warp(np.empty((0, 2)), np.empty((0, 2))), accepted=False)
     warps: list[GuardedWarp] = [no_fill] * (n - 1)
     outcomes: list[FillOutcome] = [FillOutcome.NO_FACES] * (n - 1)
+    details: list[FillDetail | None] = [None] * (n - 1)
     small = []  # (face height, width, face pixel size) of interfaces too small for the window
-    for k, (warp, outcome) in zip(cuts, filled, strict=True):
+    for k, (warp, outcome, detail) in zip(cuts, filled, strict=True):
         warps[k] = warp if warp is not None else no_fill
         outcomes[k] = outcome
+        details[k] = detail
         if outcome is FillOutcome.FACE_TOO_SMALL:
             small.append((*faces[k][0].shape, faces[k][2]))
     need = 2 * (st.half + st.search)  # face pixels a window and its search need on a side
@@ -524,4 +1255,11 @@ def image_residual_warps(
             f"smaller than one window plus its search on both sides ({need} pixels, "
             f"{need * pxf / 1e4:.2f} µm): {len(small)} interface(s) not filled"
         )
-    return FillResult(warps=warps, settings=st, outcomes=outcomes, note=note)
+    return FillResult(
+        warps=warps,
+        settings=st,
+        outcomes=outcomes,
+        note=note,
+        details=details,
+        spread=spread,
+    )

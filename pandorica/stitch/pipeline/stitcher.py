@@ -22,7 +22,7 @@ rotations from a cold start, routing the coarse stage through the multi-seed CPD
 
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pandorica.stitch.coarse.coarse_hybrid import (
     hybrid_coarse,
@@ -57,8 +57,7 @@ class SerialStitchResult:
     base: StitchResult
     hybrid: HybridCoarseResult
     accepted: bool = field(default=False)
-    # MT rotation rescues (image-coarse path only): per entry
-    # ``(k, image_angle, mt_angle, image_match, mt_match)``.
+    # Pose rescues (image-coarse path only): one :class:`.core.Rescue` per rescued interface.
     rescues: list = field(default_factory=list)
     # MT scale-gates (image-coarse path only): interfaces where the image scale was
     # dropped because rotation-only matched the MTs better. Per entry
@@ -89,6 +88,9 @@ def stitch_sections(
     workers: int = 1,
     pool: CutPool | None = None,
     section_names: Sequence[str] | None = None,
+    warp_soften: bool = True,
+    warp_face_fit: bool = True,
+    rescue_vote: bool = True,
     **match_kwargs,
 ) -> SerialStitchResult:
     """
@@ -123,6 +125,13 @@ def stitch_sections(
         the log names it (``"a->b"``); by default it is named by its index.
     :param pool: a pool already open (it overrides ``workers``), so the image fill can share
         it.
+    :param warp_soften: let an exported warp that the smoothing ladder refuses pass by
+        following the few joins that break it less closely (see :class:`.core.CutSettings`).
+    :param warp_face_fit: fit an exported warp where the joined microtubules cross the faces,
+        with a smoothing chosen by cross-validation (see :class:`.core.CutSettings`).
+    :param rescue_vote: the pose rescue also tries cuts whose decided joins are below the gate,
+        and the image and microtubule poses with the shift the end-offset vote finds (see
+        :func:`.core.rescue_coarse_poses`); ``False`` runs the rotation-only rescue.
     :param face_zone_A / allow_scale / lambda_scale / match_kwargs: forwarded to the
         coarse + base pipeline.
     :return: a ``SerialStitchResult``. ``accepted`` requires the base pipeline to accept
@@ -158,12 +167,15 @@ def stitch_sections(
                 section_names=section_names,
                 qc_min_match_fraction=qc_min_match_fraction,
                 qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
+                warp_soften=warp_soften,
+                warp_face_fit=warp_face_fit,
                 **warp_kw,
                 **match_kwargs,
             )
-            # MT rotation rescue: on any interface where the image coarse rotation failed
-            # (the MT match collapsed below the gate), re-estimate the rotation from the
-            # dense MTs and adopt it only when it confidently beats the gate; then re-warp.
+            # Pose rescue: on any interface where the image coarse pose failed (the MT match
+            # or the decided joins collapsed below the gate), re-estimate the rotation from the
+            # dense MTs, find the shift by the end-offset vote, and adopt a candidate only when
+            # its decided joins clearly beat the image pose's; then re-warp.
             rescue_sk = (
                 {
                     "use_cpd": True,
@@ -185,6 +197,8 @@ def stitch_sections(
                     it.confidence.get("match_fraction_single", it.qc.match_fraction)
                     for it in base.interfaces
                 ],
+                joined_fractions=[it.qc.match_fraction for it in base.interfaces],
+                vote=rescue_vote,
                 match_gate=qc_min_match_fraction,
                 search_kwargs=rescue_sk,
                 pool=pool,
@@ -214,6 +228,7 @@ def stitch_sections(
                 list(coarse_poses),
                 match_gate=qc_min_match_fraction,
                 full_match_fractions=reused_full_mf,
+                skip={r.k for r in rescues if r.shift is not None},
                 pool=pool,
                 section_names=section_names,
                 **warp_kw,
@@ -235,6 +250,8 @@ def stitch_sections(
                     qc_min_match_fraction=qc_min_match_fraction,
                     qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
                     cut_vertical_jog_rho=cut_vertical_jog_rho,
+                    soften=warp_soften,
+                    face_fit=warp_face_fit,
                 )
                 redone = warp_cuts(
                     coords_list,
@@ -291,6 +308,8 @@ def stitch_sections(
                 progress=((lambda k, ntot: progress("register", k, ntot)) if progress else None),
                 pool=pool,
                 section_names=section_names,
+                warp_soften=warp_soften,
+                warp_face_fit=warp_face_fit,
                 **match_kwargs,
             )
 
@@ -306,3 +325,36 @@ def stitch_sections(
             rescues=rescues,
             scale_gates=scale_gates,
         )
+
+
+def refuse_warps(result: SerialStitchResult, checks: Sequence) -> SerialStitchResult:
+    """The result with the image check of each cut's microtubule warp applied (one entry per
+    cut, ``None`` where no check ran; see :func:`.image_warp.check_mt_warps`).
+
+    Every checked cut keeps its check in ``confidence["warp_image_check"]``. At a cut whose
+    warp the check refused, the warp is left out as one the guard refuses is: not accepted (and
+    no joins followed less closely), the interface check flagged with the reason, and the
+    run's accept flag lowered with it. The poses, the joins and whether the cut is chained do
+    not change.
+    """
+    ifaces = []
+    for iface, check in zip(result.base.interfaces, checks, strict=True):
+        if check is None:
+            ifaces.append(iface)
+            continue
+        conf = {**iface.confidence, "warp_image_check": check.as_dict()}
+        if check.kept:
+            ifaces.append(replace(iface, confidence=conf))
+            continue
+        qc = replace(
+            iface.qc,
+            accepted=False,
+            reasons=[*iface.qc.reasons, f"warp refused by the image check ({check.describe()})"],
+        )
+        warp = replace(iface.warp, accepted=False, softened=0)
+        conf.pop("warp_softened", None)
+        ifaces.append(replace(iface, warp=warp, qc=qc, confidence=conf))
+    base = replace(
+        result.base, interfaces=ifaces, accepted=all(i.qc.accepted for i in ifaces)
+    )
+    return replace(result, base=base, accepted=result.accepted and base.accepted)

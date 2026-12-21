@@ -420,16 +420,11 @@ def check_model_on_volume(
         from pandorica.io.volume import points_outside
 
         nz, ny, nx = vol.dims
-        n_out, n_beyond, over = points_outside(index_from_model(np.vstack(pts)), vol.dims)
+        n_out, _, _ = points_outside(index_from_model(np.vstack(pts)), vol.dims)
         n_all = sum(len(p) for p in pts)
         if n_out:
             raise ImodFormatError(
                 f"{mod}: {n_out} of {n_all} points lie outside {img} ({nx} x {ny} x {nz}); "
                 f"was the model drawn on another image? {fix}"
-            )
-        if n_beyond:
-            notes.append(
-                f"{mod}: {n_beyond} of {n_all} points lie beyond the Z faces of {img} "
-                f"(up to {over:.1f} slices); kept"
             )
     return notes

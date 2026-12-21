@@ -118,7 +118,9 @@ def interface_rows(result, dataset: Dataset) -> list[dict]:
     fitted values (``nan`` for an interface without a decision). ``join_rounds`` is the
     number of decisions made on the interface and ``join_stop`` what ended them: ``repeat``
     (the joins of an earlier decision came back), ``few joins``, ``warp refused`` or
-    ``limit``. An interface that carries no decided joins has ``0`` and ``""``.
+    ``limit``. An interface that carries no decided joins has ``0`` and ``""``. ``warp_check``
+    is the image check of the cut's microtubule warp (``{"pose", "warp", "noise", "kept"}``,
+    see :func:`.pipeline.stitcher.refuse_warps`), ``None`` where none ran.
     """
     base = result.base
     rows: list[dict] = []
@@ -135,9 +137,11 @@ def interface_rows(result, dataset: Dataset) -> list[dict]:
             "incoherence_rho": iface.qc.shift_incoherence_rho,
             "tangent_deg": iface.qc.tangent_discontinuity_deg,
             "warp_ok": bool(iface.warp.accepted),
+            "warp_softened": int(iface.warp.softened),
             "qc_ok": bool(iface.qc.accepted),
             "chained": bool(iface.qc.chainable),
             "reasons": "; ".join(iface.qc.reasons),
+            "warp_check": iface.confidence.get("warp_image_check"),
         }
         rec = result.hybrid.records[k] if k < len(result.hybrid.records) else None
         ang = result.hybrid.angles
@@ -513,6 +517,9 @@ def export_stitched(
     warn: Callable[[str], None] | None = None,
     seams: "SeamKeeper | None" = None,
     interface_fill: Sequence[str | None] | None = None,
+    interface_softened: Sequence[int] | None = None,
+    interface_warp: Sequence[dict | None] | None = None,
+    interface_fill_check: Sequence[dict | None] | None = None,
     share: "ShareHooks | None" = None,
     replay: "ReplaySource | None" = None,
 ) -> dict[str, str]:
@@ -593,6 +600,13 @@ def export_stitched(
         is guarded: an error switches it off with one warning and changes nothing else.
     :param interface_fill: optional ``[n-1]`` outcomes of the image fill, one per interface
         (``FillOutcome`` text, or ``None``), written to the record as ``"image_fill"``.
+    :param interface_softened: optional ``[n-1]`` numbers of joins the microtubule warp
+        follows less closely (``GuardedWarp.softened``), written to the record as
+        ``"warp_softened"`` where above 0.
+    :param interface_warp: optional ``[n-1]`` facts of the microtubule warps (a dict or
+        ``None``), written to the record as ``"warp"`` (see :func:`write_stitch_record`).
+    :param interface_fill_check: optional ``[n-1]`` scores of the image fill's keep rule (a
+        dict or ``None``), written to the record as ``"image_fill_check"``.
     :param share: the case bundle's :class:`~pandorica.share.capture.ShareHooks`
         (``pandorica stitch --share``), with its recorder installed around the call. Before the
         volume is written it gets the export's geometry and the stitched graph (``plan``), the
@@ -624,12 +638,12 @@ def export_stitched(
     makedirs(output_dir, exist_ok=True)
     n = len(dataset.sections)
     assert n == len(poses), f"poses ({len(poses)}) must match sections ({n})"
-    assert (
-        interface_join_fit is None or len(interface_join_fit) == n - 1
-    ), f"interface_join_fit ({len(interface_join_fit)}) must match interfaces ({n - 1})"
-    assert (
-        interface_guard is None or len(interface_guard) == n - 1
-    ), f"interface_guard ({len(interface_guard)}) must match interfaces ({n - 1})"
+    assert interface_join_fit is None or len(interface_join_fit) == n - 1, (
+        f"interface_join_fit ({len(interface_join_fit)}) must match interfaces ({n - 1})"
+    )
+    assert interface_guard is None or len(interface_guard) == n - 1, (
+        f"interface_guard ({len(interface_guard)}) must match interfaces ({n - 1})"
+    )
     # The export's own lines: to ``log`` as they happen, or kept for its own stitch_log.txt.
     own_lines: list[str] = []
 
@@ -1293,7 +1307,7 @@ def export_stitched(
         written["graph"] = graph_path
         n_units = n_filaments if use_chain else int(merged_arr[:, 0].max()) + 1
         label = "filaments" if use_chain else "MTs"
-        _log(f"merged graph: {merged_arr.shape[0]} pts / " f"{n_units} {label} -> {graph_path}")
+        _log(f"merged graph: {merged_arr.shape[0]} pts / {n_units} {label} -> {graph_path}")
 
     record_pairs = interface_id_pairs if use_chain else None
     refine_record = None
@@ -1345,6 +1359,9 @@ def export_stitched(
         refine=refine_record,
         interface_guard=interface_guard,
         interface_fill=interface_fill,
+        interface_softened=interface_softened,
+        interface_warp=interface_warp,
+        interface_fill_check=interface_fill_check,
     )
     if log is None:
         log_path = join(output_dir, "stitch_log.txt")
@@ -1574,6 +1591,9 @@ def write_stitch_record(
     refine: dict | None = None,
     interface_guard: Sequence[dict | None] | None = None,
     interface_fill: Sequence[str | None] | None = None,
+    interface_softened: Sequence[int] | None = None,
+    interface_warp: Sequence[dict | None] | None = None,
+    interface_fill_check: Sequence[dict | None] | None = None,
 ) -> str:
     """
     Write ``stitch_record.json``: what the export did, in input terms, for scoring.
@@ -1611,6 +1631,24 @@ def write_stitch_record(
     ``interface_fill`` (one outcome of the image fill per interface, or ``None``) gives an
     interface ``"image_fill"``, for example ``"filled"`` or ``"refused by the guard"``.
 
+    ``interface_softened`` (per interface, the number of joins its microtubule warp follows less
+    closely so that it passes the guard) gives an interface where it is above 0
+    ``"warp_softened"``.
+
+    ``interface_warp`` (per interface, a dict or ``None``) gives an interface ``"warp"`` with
+    the keys it holds: ``face_share`` (the share of each joined tip's slant the final warp
+    removed to place it at its face; ``face_share_fit`` and ``face_share_se``, the share fitted
+    before it was clipped and its standard error), ``smoothing`` (the smoothing
+    cross-validation chose) and
+    ``image_check`` (the faces' agreement with the pose alone, ``pose``, and with the warp,
+    ``warp``, the standard error of their difference, ``noise``, the difference in times that
+    noise, ``z``, and whether the warp was ``kept``).
+
+    ``interface_fill_check`` (per interface, a dict or ``None``) gives an interface
+    ``"image_fill_check"``: the fill's held-out ``gain``, its ``noise``, the gain in times its
+    noise ``z``, the scores of the fills fitted to scrambled matches ``null_z``, their mean
+    ``centre``, the ``bar`` the fill had to pass and whether it was ``kept``.
+
     :return: ``path``.
     """
     n = len(dataset.sections)
@@ -1627,6 +1665,14 @@ def write_stitch_record(
             entry["guard"] = _record_guard(dataset, k, guard)
         if interface_fill is not None and interface_fill[k] is not None:
             entry["image_fill"] = str(interface_fill[k])
+        if interface_softened is not None and interface_softened[k]:
+            entry["warp_softened"] = int(interface_softened[k])
+        warp = interface_warp[k] if interface_warp is not None else None
+        if warp:
+            entry["warp"] = _plain(warp)
+        check = interface_fill_check[k] if interface_fill_check is not None else None
+        if check:
+            entry["image_fill_check"] = _plain(check)
         interfaces.append(entry)
     record = {
         "pandorica_version": version,
@@ -1635,6 +1681,11 @@ def write_stitch_record(
         "load_options": dict(dataset.load_options),
         "interfaces": interfaces,
     }
+    outside = {
+        s.name: s.outside_volume.as_dict() for s in dataset.sections if s.outside_volume
+    }
+    if outside:  # graph points outside their volume, cut on loading
+        record["outside_volume"] = outside
     if refine is not None:
         record["refine"] = _plain(refine)
     with open(path, "w") as f:

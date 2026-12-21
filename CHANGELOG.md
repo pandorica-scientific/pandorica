@@ -10,6 +10,46 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.16.0 (2026-12-21)</b></summary>
+
+Fixes from four external cases shared with `--share` (79 cuts), each checked on them and on the
+four test stacks.
+
+📊 The two sections' faces agree better than in 1.15.0 at 73 of the cases' 79 seams (worse at
+2) and at 12 of the test stacks' 22 (worse at 3). Curated stack: F1 0.940 → 0.943 (recall
+0.985 → 0.980, precision 0.900 → 0.908). Median gap between joined tips at the seam: curated
+153 → 112 Å, FemalePN 113 → 71 Å, Monopoles 210 → 197 Å, MaleMeiosis 100 → 151 Å (see known
+issues). Run times within 3% of 1.15.0.
+
+* **🧵 Stitcher:**
+  * *🔧 Changed*: **microtubule points outside their own volume are removed on loading**: the
+    tomogram has no data there, so they are tracing artifacts. Each microtubule ends where it
+    crosses the volume's face (half a voxel past the outermost voxel centres). One that leaves
+    and comes back is joined back along the face if the returning part is at least as long as
+    95% of the stack's overshoots; otherwise only its longest part is kept. Counts per section
+    in the log, the record (`outside_volume`) and the report.
+  * *✨ New*: **pose rescue with a shift vote**: a cut whose decided joins are too few also gets
+    candidates shifted by a vote of all end-to-end offsets; a candidate is adopted only with a
+    clear margin of decided joins.
+  * *✨ New*: **a refused microtubule warp is softened where it folds or twists**: the joins
+    there are followed less, step by step, instead of the whole warp being dropped.
+  * *🔧 Changed*: **the final warp is fitted at the faces**: each joined tip is moved to its
+    face along its own slant (a share fitted per cut), and the smoothing is chosen by
+    cross-validation. A warp that makes the faces agree worse than the pose alone, by more than
+    the cut's own noise, is refused.
+  * *🔧 Changed*: **image fill**: disagreeing block matches are dropped before the fit; both ends
+    of every chained join are pinned; a fill is kept only when it improves the half of the face
+    it was not fitted on by more than its fills with scrambled directions, measured per cut.
+  * *🐛 Bugfixes*: the image checks undo a warp exactly, as the export does (they used a first
+    approximation, off by up to 36 px on strongly warped faces); the band-pass filter no longer
+    carries the jump to padding into the data; a check with no finite score keeps the warp.
+* *⚠️ Known issues*: removing the points outside the volume raises the tip gap on MaleMeiosis
+  (132 → 151 Å before and after that change alone) and on the curated stack (98 → 112 Å), and
+  loses 6 of the curated stack's true joins while dropping 19 predictions. Not yet explained.
+
+</details>
+
+<details>
     <summary><b>1.15.0 (2026-12-14)</b></summary>
 
 1.14.0 and 1.14.1 were not released: their changes are part of 1.15.0.

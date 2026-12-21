@@ -137,7 +137,7 @@ def test_fill_outcomes_read_as_before():
         "filled",
         "too few matches",
         "refused by the guard",
-        "with disagreeing matches",
+        "not shown to help",
         "no faces",
         "too small for the window",
     ]

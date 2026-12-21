@@ -62,6 +62,87 @@ def test_unguarded_vortex_field_folds():
 
 
 # --------------------------------------------------------------------------- #
+# Local softening: a few conflicting joins no longer refuse the whole warp
+# --------------------------------------------------------------------------- #
+def _local_swirl(n_out=8, jump=4.0):
+    """A jittered 24 x 24 grid shifted as one, except ``n_out`` neighbouring points around
+    (2, 1) pushed ``jump`` outward in a ring: a twist the smoothing ladder cannot pass."""
+    rng = np.random.default_rng(0)
+    src = _grid_xy(n=24, lo=-12.0, hi=12.0) + rng.normal(scale=0.05, size=(576, 2))
+    dst = src + np.array([0.1, 0.05])
+    near = np.argsort(np.linalg.norm(src - [2.0, 1.0], axis=1))[:n_out]
+    for j, i in enumerate(near):
+        a = 2 * np.pi * j / n_out
+        dst[i] += jump * np.array([np.cos(a), np.sin(a)])
+    return src, dst, near
+
+
+def test_softening_passes_a_few_conflicting_joins():
+    src, dst, near = _local_swirl()
+    plain = warp.fit_guarded_warp(src, dst, omega_max=0.2)
+    assert not plain.accepted and plain.softened == 0, "test setup: the ladder refuses it"
+    soft = warp.fit_guarded_warp(src, dst, omega_max=0.2, soften=True)
+    assert soft.accepted and soft.certificate.passed
+    assert 0 < soft.softened <= len(near)
+    assert soft.smoothing == 100.0
+    # Away from the twist the warp still follows the joins.
+    far = np.linalg.norm(src - [2.0, 1.0], axis=1) > 6.0
+    assert np.abs(soft.displacement(src[far]) - [0.1, 0.05]).max() < 0.05
+
+
+def test_softening_refuses_a_broad_twist():
+    # A vortex over many joins is not a few joins to soften: still refused.
+    src = _grid_xy()
+    dst = syn.vortex(center=(0.0, 0.0), strength=5.0, radius=3.0).apply_xy(src)
+    w = warp.fit_guarded_warp(src, dst, soften=True)
+    assert not w.accepted and w.softened == 0
+
+
+def test_softening_leaves_an_accepted_warp_alone():
+    src = _grid_xy(n=16)
+    dst = src + 0.05 * np.column_stack([np.sin(src[:, 1] / 5), np.cos(src[:, 0] / 5)])
+    plain = warp.fit_guarded_warp(src, dst)
+    soft = warp.fit_guarded_warp(src, dst, soften=True)
+    assert soft.softened == 0 and soft.smoothing == plain.smoothing
+    np.testing.assert_array_equal(soft.displacement(src), plain.displacement(src))
+
+
+def test_softening_follows_only_the_pair_that_breaks_the_field():
+    rng = np.random.default_rng(3)
+    src = _grid_xy(n=30, lo=-15.0, hi=15.0) + rng.normal(scale=0.05, size=(900, 2))
+    dst = src + np.array([0.1, 0.05])
+    dst[465] += [2.0, 1.0]  # one pair asks for a jump its neighbours do not make
+    plain = warp.fit_guarded_warp(src, dst, smoothings=(5.0,), omega_max=0.3)
+    assert not plain.accepted, "test setup: the ladder refuses it"
+    soft = warp.fit_guarded_warp(src, dst, smoothings=(5.0,), omega_max=0.3, soften=True)
+    assert soft.accepted and soft.softened == 1
+    assert np.flatnonzero(soft._rbf.smoothing > 5.0).tolist() == [465]
+
+
+def test_softening_gives_up_at_its_limit_and_returns_the_ladder_s_fit(monkeypatch):
+    src, dst, _ = _local_swirl()
+    plain = warp.fit_guarded_warp(src, dst, omega_max=0.2)
+    monkeypatch.setattr(warp, "_SOFTEN_MAX_PAIRS", 1)
+    soft = warp.fit_guarded_warp(src, dst, omega_max=0.2, soften=True)
+    assert not soft.accepted and soft.softened == 0 and soft.smoothing == plain.smoothing
+    np.testing.assert_array_equal(soft.displacement(src), plain.displacement(src))
+
+
+def test_softening_needs_a_smoothing_to_raise():
+    # A ladder that ends at 0 has nothing to multiply: the ladder's refusal stands.
+    src, dst, _ = _local_swirl()
+    w = warp.fit_guarded_warp(src, dst, smoothings=(0.0,), omega_max=0.2, soften=True)
+    assert not w.accepted and w.softened == 0
+
+
+def test_warp_settings_pass_softening_on():
+    src, dst, _ = _local_swirl()
+    settings = warp.WarpSettings(omega_max=0.2)
+    assert not settings.fit(src, dst, None).accepted
+    assert settings.fit(src, dst, None, soften=True).accepted
+
+
+# --------------------------------------------------------------------------- #
 # Degenerate input
 # --------------------------------------------------------------------------- #
 def test_too_few_points_is_identity():
@@ -168,3 +249,4 @@ def test_refuses_a_fold_between_close_conflicting_correspondences():
     assert w.accepted, "a single outlier can be smoothed over"
     assert w.smoothing > 0.0, "the exact interpolant folds and must not be accepted"
     assert _fine_min_det_j(w, *box) > 0.0
+

@@ -174,7 +174,7 @@ def test_model_pixel_size_placeholder():
     assert model_pixel_size_A(_model("on_tif.mod")) is None  # 1.0 Å from an uncalibrated image
 
 
-def test_z_overshoot_noted_not_refused(tmp_path):
+def test_z_overshoot_not_refused(tmp_path):  # cut on loading (item 9), not noted here
     # Graphs traced past a trimmed volume's faces (curated data: 2-11 slices of ~80).
     c = np.array([[0, 100.0, 100.0, 50.0], [0, 110.0, 100.0, 140.0]])  # z index 14 of 12 slices
     p = str(tmp_path / "out.mod")
@@ -182,7 +182,7 @@ def test_z_overshoot_noted_not_refused(tmp_path):
     notes = check_model_on_volume(
         read_imod_model(p), LazyMrcVolume(_fx("full.mrc")), p, _fx("full.mrc")
     )
-    assert any("beyond" in n and "Z" in n for n in notes)
+    assert not any("beyond" in n for n in notes)
 
 
 def test_z_far_outside_refused(tmp_path):

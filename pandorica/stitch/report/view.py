@@ -299,16 +299,8 @@ def _verdict(journal, record: dict | None) -> dict | None:
                 }
             )
 
-    # Rotation rescues, scale gates, warps kept off.
-    checked += [
-        {
-            "bold": f"{r['label']} turned by {r['mt_deg']:+.1f}°",
-            "rest": f": the image step's {r['image_deg']:+.1f}° matched "
-            f"{_pct(r['image_match'])}% of ends; the microtubules' rotation matched "
-            f"{_pct(r['mt_match'])}%, so it was used.",
-        }
-        for r in f.get("rescues", [])
-    ]
+    # Pose rescues, scale gates, warps kept off.
+    checked += [_rescue_item(r) for r in f.get("rescues", [])]
     checked += [
         {
             "bold": f"{g['label']}: stretch dropped",
@@ -319,12 +311,33 @@ def _verdict(journal, record: dict | None) -> dict | None:
     ]
     checked += [
         {
+            "bold": f"{c['label']}: warp softened",
+            "rest": f": it passed the twist check after following {c['warp_softened']} "
+            f"join{'' if c['warp_softened'] == 1 else 's'} less closely; those joins stay "
+            "joined.",
+        }
+        for c in cuts
+        if c.get("warp_softened")
+    ]
+    checked += [
+        {
             "bold": f"{c['label']}: warp left out",
             "rest": ": it was too twisty to apply to the volume; the volume keeps the "
             "rotation and shift there.",
         }
         for c in cuts
-        if c.get("chained") and c.get("warp_ok") is False
+        if c.get("chained") and c.get("warp_ok") is False and not c.get("warp_check")
+    ]
+    checked += [
+        {
+            "bold": f"{c['label']}: warp left out",
+            "rest": f": the faces agreed better with the rotation and shift alone "
+            f"({c['warp_check']['pose']:.3f} against {c['warp_check']['warp']:.3f} with the "
+            "warp), so the volume and the graph keep the rotation and shift there"
+            + ("; its joins stay joined." if c.get("chained") else "."),
+        }
+        for c in cuts
+        if c.get("warp_check") and not c["warp_check"].get("kept", True)
     ]
 
     # The image fill.
@@ -340,6 +353,14 @@ def _verdict(journal, record: dict | None) -> dict | None:
         if others:
             parts = ", ".join(f"{v} {k}" for k, v in others.items())
             follow = "the rotation and shift" if image_only else "the microtubule warp"
+            # cuts not filled without an applied microtubule warp keep the rotation and shift
+            bare = sum(
+                1
+                for o, c in zip(outcomes, cuts, strict=False)
+                if o != "filled" and c.get("warp_ok") is False
+            )
+            if bare and not image_only:
+                follow += f", or the rotation and shift alone at {bare} of them"
             rest += f"; at the other {len(outcomes) - used} the volume follows {follow} ({parts})"
         checked.append({"bold": "Image fill", "rest": rest + "."})
 
@@ -358,6 +379,30 @@ def _verdict(journal, record: dict | None) -> dict | None:
             f" {plural(nk, 'thing')} the run checked itself." if nk else ""
         )
     return {"headline": headline, "sub": sub, "to_check": to_check, "checked": checked}
+
+
+def _rescue_item(r: dict) -> dict:
+    """One pose rescue in the run's own checks (records before the shift vote have no
+    ``source``)."""
+    source, shift = r.get("source", "MT"), r.get("shift_um")
+    if shift is None:
+        return {
+            "bold": f"{r['label']} turned by {r['mt_deg']:+.1f}°",
+            "rest": f": the image step's {r['image_deg']:+.1f}° matched "
+            f"{_pct(r['image_match'])}% of ends; the microtubules' rotation matched "
+            f"{_pct(r['mt_match'])}%, so it was used.",
+        }
+    if source == "image + shift":
+        bold = f"{r['label']} shifted by {shift:.1f} µm"
+        what = "the shift where most microtubule ends meet"
+    else:
+        bold = f"{r['label']} turned by {r['mt_deg']:+.1f}° and shifted by {shift:.1f} µm"
+        what = "the microtubules' rotation, with the shift where most ends meet,"
+    return {
+        "bold": bold,
+        "rest": f": the image step's pose joined {_pct(r['image_match'])}% of ends; {what} "
+        f"joined {_pct(r['mt_match'])}%, so it was used.",
+    }
 
 
 def _stack(journal, seams, record: dict | None) -> dict | None:
@@ -406,7 +451,22 @@ def _stack(journal, seams, record: dict | None) -> dict | None:
                 text += f", {plural(refused, 'join')} refused by the crossing guard"
             rows.append({"kind": "cut", "good": good, "text": text})
     ends = [sections[0]["name"], sections[-1]["name"]] if len(sections) > 1 else []
+    cut = [(s["name"], s["outside_volume"]) for s in sections if s.get("outside_volume")]
+    outside = (
+        "Points traced outside their own volume, where the tomogram has no data, were removed "
+        "before stitching: "
+        + "; ".join(
+            f"{name}: {plural(o['points'], 'point')}, {plural(o['cut'], 'microtubule')} cut"
+            + (f", {o['rejoined']} joined back along the face" if o.get("rejoined") else "")
+            + (f", {o['removed']} wholly outside removed" if o.get("removed") else "")
+            for name, o in cut
+        )
+        + "."
+        if cut
+        else None
+    )
     return {
+        "outside": outside,
         "rows": rows,
         "removed": any(c["removed"] for c in counts),
         "table": [
@@ -436,6 +496,8 @@ def _cut_rows(journal, record: dict | None) -> list[dict]:
             warp = "none (no microtubules)" if image_only else "–"
         else:
             warp = "applied" if c["warp_ok"] else "too twisty, left out"
+            if c.get("warp_check") and not c["warp_check"].get("kept", True):
+                warp = "left out: faces agree better without it"
         fill_text = outcomes[i] if i < len(outcomes) and outcomes[i] else fill.get("reason") or "–"
         rows.append(
             {

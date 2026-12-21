@@ -486,3 +486,56 @@ def test_the_record_is_unchanged_without_refine_origin(tmp_path):
         interface_accepted=[True],
     )
     assert sc.load_record(path)["interfaces"][0]["joins"] == [[0, 1, 0, 1]]
+
+
+def test_the_record_carries_what_the_warp_fitted_and_its_image_check(tmp_path):
+    ds = _dataset(
+        _section(0, _piece(0, (0, 0, 0), (0, 0, 1000))),
+        _section(1, _piece(0, (0, 0, 1000), (0, 0, 0))),
+        _section(2, _piece(0, (0, 0, 1000), (0, 0, 0))),
+    )
+    path = write_stitch_record(
+        str(tmp_path / "r.json"),
+        ds,
+        [_IDENTITY] * 3,
+        interface_id_pairs=[[(0, 0, 1.0)], []],
+        interface_accepted=[True, False],
+        interface_warp=[
+            {
+                "face_share": np.float64(0.93),
+                "smoothing": 20.0,
+                "image_check": {"pose": 0.081, "warp": 0.055, "noise": 0.004, "kept": False},
+            },
+            None,
+        ],
+    )
+    rec = sc.load_record(path)["interfaces"]
+    assert rec[0]["warp"] == {
+        "face_share": 0.93,
+        "smoothing": 20.0,
+        "image_check": {"pose": 0.081, "warp": 0.055, "noise": 0.004, "kept": False},
+    }
+    assert "warp" not in rec[1]
+
+
+def test_record_keeps_the_fill_s_keep_rule(tmp_path):
+    from pandorica.stitch import image_warp as iw
+
+    ds = _dataset(
+        _section(0, _piece(0, (0, 0, 0), (0, 0, 1000))),
+        _section(1, _piece(0, (0, 0, 1000), (0, 0, 0))),
+        _section(2, _piece(0, (0, 0, 1000), (0, 0, 0))),
+    )
+    detail = iw.FillDetail(30, 2, ((0.10, 0.11), (0.10, 0.112)), 0.003, null_z=(0.5, -0.2, 0.1, 0.0))
+    path = write_stitch_record(
+        str(tmp_path / "r.json"),
+        ds,
+        [_IDENTITY] * 3,
+        interface_id_pairs=[[(0, 0, 1.0)], []],
+        interface_accepted=[True, False],
+        interface_fill_check=[detail.as_dict(), None],
+    )
+    rec = sc.load_record(path)["interfaces"]
+    got = rec[0]["image_fill_check"]
+    assert got["z"] == detail.z and got["null_z"] == [0.5, -0.2, 0.1, 0.0] and got["kept"] is True
+    assert got["bar"] == detail.bar and "image_fill_check" not in rec[1]

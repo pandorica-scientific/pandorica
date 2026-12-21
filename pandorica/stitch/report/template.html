@@ -363,7 +363,7 @@
       <div class="cut"><span class="cut-line"></span><span class="cut-text">{% if row.good %}<span class="st st-good"><span aria-hidden="true">✓</span> joined</span>{% else %}<span class="st st-check"><span aria-hidden="true">!</span> check</span>{% endif %} {{ row.text }}</span></div>
       {% endif %}
       {% endfor %}
-      <figcaption>In stack order, the bottom section first. Each bar is a section's traced microtubules; between two bars, the cut and how many microtubules were joined across it.{% if stack.ends %} {{ stack.ends[0] }} and {{ stack.ends[1] }} are the ends of the stack: microtubules leaving through their outer faces cannot be joined there.{% endif %}</figcaption>
+      <figcaption>In stack order, the bottom section first. Each bar is a section's traced microtubules; between two bars, the cut and how many microtubules were joined across it.{% if stack.ends %} {{ stack.ends[0] }} and {{ stack.ends[1] }} are the ends of the stack: microtubules leaving through their outer faces cannot be joined there.{% endif %}{% if stack.outside %} {{ stack.outside }}{% endif %}</figcaption>
       <details class="why"><summary>Show the numbers</summary>
         <table class="mini">
           <thead><tr><th scope="col">Section</th><th scope="col" class="num">In all</th><th scope="col" class="num">To a neighbour</th><th scope="col" class="num">Across a skipped one</th><th scope="col" class="num">Not joined</th><th scope="col" class="num">Removed</th></tr></thead>

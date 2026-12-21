@@ -296,14 +296,15 @@ def test_cli_exposes_new_options():
     assert "--pixel-size" in out and "--imod-objects" in out and "--force-pixel-size" in out
 
 
-def test_amira_graph_z_overshoot_noted(tmp_path):
+def test_amira_graph_z_overshoot_cut(tmp_path):  # item 9: cut, not kept
     _mrc(tmp_path / "sec01.mrc")
     over = MT.copy()
     over[0, 3] = 65.0  # 6.5 slices: one beyond the last slice (5), within a quarter
     _graph(tmp_path / "sec01_spatialGraph.am", over)
     ds = load_dataset(str(tmp_path))
     assert ds.sections[0].n_mts == 2
-    assert any("beyond" in n for n in ds.notes)
+    assert any("outside the volume" in n for n in ds.notes)
+    assert ds.sections[0].coords[:, 3].max() <= 5.5 * ds.sections[0].pixel_size_full + 1e-9
 
 
 # --------------------------------------------------------------------------- #
@@ -372,12 +373,15 @@ def test_amira_graph_offset_by_mrc_origin_refused(tmp_path):  # review Important
         load_dataset(str(tmp_path))
 
 
-def test_amira_graph_overshoot_with_mrc_origin_kept(tmp_path):  # review Important 5
+def test_amira_graph_overshoot_with_mrc_origin_cut_to_the_volume(tmp_path):  # item 9
     _deep_mrc(tmp_path / "sec01.mrc", 50.0)
     g = np.array([[0, 100.0, 100.0, -30.0], [0, 110.0, 100.0, 420.0]])  # index -3..42: both faces
     _graph(tmp_path / "sec01_spatialGraph.am", g)
     ds = load_dataset(str(tmp_path))
-    assert any("beyond the Z faces" in n for n in ds.notes)
+    z = ds.sections[0].coords[:, 3]
+    assert z.min() == pytest.approx(-5.0) and z.max() == pytest.approx(395.0)  # 40 slices of 10 Å
+    assert ds.sections[0].outside_volume.cut == 1
+    assert any("outside the volume" in n for n in ds.notes)
 
 
 def test_section_describes_formats_and_pixel_source(tmp_path):  # review Important 6

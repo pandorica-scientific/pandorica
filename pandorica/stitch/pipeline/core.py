@@ -38,8 +38,9 @@ n+1 is ``top(n) ↔ bottom(n+1)``. (Empirically validated on sec09-13: this pair
 gives the best cross-gap MT-tangent continuity.)
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import NamedTuple
 
 import numpy as np
@@ -54,7 +55,12 @@ from pandorica.stitch.matching.matcher import (
     dedupe_endpoints,
 )
 from pandorica.stitch.matching.mt_endpoints import FACE_ZONE_A, FaceEnds, face_endpoints
-from pandorica.stitch.transform.warp import GuardedWarp, WarpSettings
+from pandorica.stitch.transform.warp import (
+    GuardedWarp,
+    WarpSettings,
+    cross_validated_smoothing,
+    ladder_from,
+)
 from pandorica.stitch.pipeline.qc import (
     assess_interface,
     InterfaceQC,
@@ -108,7 +114,17 @@ class StitchResult:
 class CutSettings:
     """The settings of one cut's microtubule stage: how far from the face an end may lie, the
     matcher, the warp, the interface check and the jog cut. The defaults are those of
-    :func:`register_warps_to_coarse`."""
+    :func:`register_warps_to_coarse`, except ``soften``.
+
+    ``soften`` lets the cut's final warp pass by following the few joins that break it less
+    closely when the smoothing ladder refuses it (see :func:`.warp.fit_guarded_warp`). It is
+    on for the warps that are exported, and off where a cut is only scored (the rotation
+    rescue and the scale check read the joins, not the warp).
+
+    ``face_fit`` fits the cut's final warp where each joined microtubule crosses the faces, with
+    a smoothing chosen by cross-validation of the joins (see :func:`_final_warp`). Like
+    ``soften`` it is on for the warps that are exported only.
+    """
 
     face_zone_A: float = FACE_ZONE_A
     match: MatchSettings = field(default_factory=MatchSettings)
@@ -116,6 +132,8 @@ class CutSettings:
     qc_min_match_fraction: float = 0.3
     qc_max_shift_incoherence_rho: float = 2.5
     cut_vertical_jog_rho: float = 2.0
+    soften: bool = False
+    face_fit: bool = False
 
 
 class SeedFit(NamedTuple):
@@ -143,12 +161,39 @@ class JoinSearch(NamedTuple):
 
 
 class RescueFit(NamedTuple):
-    """A relative pose re-estimated from the microtubules (see :func:`_rescue_relative`)."""
+    """A relative pose re-estimated from the microtubules (see :func:`_rescue_relative`).
+
+    ``match_fraction`` is the match the rescue was judged by before the shift vote (the single
+    pass, or the search fraction when the stretch was recovered); ``joined`` and ``joins`` are
+    the decided-join fraction and count of the cut under ``rel``; ``seeded`` is True when the
+    rigid fit found too few matches and ``rel`` is the rotation search's seed itself."""
 
     rel: Pose
     match_fraction: float
     mt_angle: float
     aniso: tuple[float, float] | None  # recovered (sx, sy), or None
+    joined: float = 0.0
+    joins: int = 0
+    seeded: bool = False
+
+
+class Rescue(NamedTuple):
+    """One cut whose pose the rescue replaced (see :func:`rescue_coarse_poses`).
+
+    ``source`` is ``"MT"`` (the microtubules' rotation), ``"image + shift"`` (the image pose
+    with the shift the end-offset vote found) or ``"MT + shift"``; ``shift`` is the vote's move
+    ``(dx, dy)`` in Å, or ``None``. ``image_match`` and ``new_match`` are the decided-join
+    fractions under the image pose and the new pose (with ``vote=False``, the rescue's old
+    signals: single-pass match, or search fraction with a recovered stretch)."""
+
+    k: int
+    image_angle: float
+    new_angle: float
+    image_match: float
+    new_match: float
+    aniso: tuple[float, float] | None
+    source: str = "MT"
+    shift: tuple[float, float] | None = None
 
 
 def _dirs_for(xy: np.ndarray, ends: FaceEnds) -> np.ndarray:
@@ -297,6 +342,8 @@ def register_section_stack(
     progress: Callable[[int, int], None] | None = None,
     pool: CutPool = SERIAL,
     section_names: Sequence[str] | None = None,
+    warp_soften: bool = True,
+    warp_face_fit: bool = True,
     **match_kwargs,
 ) -> StitchResult:
     """
@@ -316,6 +363,10 @@ def register_section_stack(
         the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that register the cuts (see :func:`.parallel.cut_pool`); by
         default every cut is registered in this process.
+    :param warp_soften: let a warp the smoothing ladder refuses pass by following the few joins
+        that break it less closely (see :attr:`CutSettings.soften`).
+    :param warp_face_fit: fit the exported warp where the joined microtubules cross the faces,
+        with a smoothing chosen by cross-validation (see :attr:`CutSettings.face_fit`).
     :param match_kwargs: settings of :class:`.MatchSettings` (the thresholds of
         :func:`matcher.match_sections`).
     :return: a ``StitchResult`` with absolute poses, per-interface records, and an
@@ -333,6 +384,8 @@ def register_section_stack(
         qc_min_match_fraction=qc_min_match_fraction,
         qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
         cut_vertical_jog_rho=cut_vertical_jog_rho,
+        soften=warp_soften,
+        face_fit=warp_face_fit,
     )
     # Convention: top face of section k ↔ bottom face of section k+1. The ends carry their
     # traces for the crossing guard in the join decision.
@@ -471,7 +524,17 @@ def _register_cut(
     # ends, as on the image-coarse path: the warp above knows only the pairs of the one
     # search pass that the rigid fit used. An interface without joins keeps that warp.
     if len(id_pairs) >= 2:
-        warp = cut.warp.fit(j_mov, j_ref, rho_k, src_tan=j_mov_dirs, dst_tan=j_ref_dirs)
+        warp, fit_info = _final_warp(
+            cut,
+            j_ref,
+            j_mov,
+            ref_eps.take(ref_rows),
+            mov_rel.take(mov_rows),
+            rho_k,
+            j_ref_dirs,
+            j_mov_dirs,
+        )
+        j_conf = {**j_conf, **fit_info}
     # Shift spread on the real residual (before the warp), as on the image-coarse path.
     shifts = j_ref - j_mov
     j_conf = {
@@ -480,6 +543,8 @@ def _register_cut(
             float(np.linalg.norm(np.std(shifts, axis=0)) / rho_k) if len(shifts) > 1 else np.inf
         ),
     }
+    if warp.softened:
+        j_conf["warp_softened"] = int(warp.softened)
 
     qc = assess_interface(
         warp.certificate,
@@ -642,6 +707,8 @@ def register_warps_to_coarse(
     progress: Callable[[int, int], None] | None = None,
     pool: CutPool = SERIAL,
     section_names: Sequence[str] | None = None,
+    warp_soften: bool = True,
+    warp_face_fit: bool = True,
     **match_kwargs,
 ) -> StitchResult:
     """
@@ -675,6 +742,10 @@ def register_warps_to_coarse(
         the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that warp the cuts (see :func:`.parallel.cut_pool`); by default
         every cut is warped in this process.
+    :param warp_soften: let a warp the smoothing ladder refuses pass by following the few joins
+        that break it less closely (see :attr:`CutSettings.soften`).
+    :param warp_face_fit: fit the exported warp where the joined microtubules cross the faces,
+        with a smoothing chosen by cross-validation (see :attr:`CutSettings.face_fit`).
     :param match_kwargs: settings of :class:`.MatchSettings` (the thresholds of
         :func:`matcher.match_sections`).
     :return: a ``StitchResult`` whose ``poses`` are ``coarse_poses`` unchanged and
@@ -694,6 +765,8 @@ def register_warps_to_coarse(
         qc_min_match_fraction=qc_min_match_fraction,
         qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
         cut_vertical_jog_rho=cut_vertical_jog_rho,
+        soften=warp_soften,
+        face_fit=warp_face_fit,
     )
     results = warp_cuts(coords_list, coarse_poses, range(n - 1), cut, pool, progress, section_names)
     accepted = all(r.qc.accepted for r in results)
@@ -736,6 +809,117 @@ def warp_cuts(
     )
 
 
+# The final warp of a cut is fitted where each joined microtubule crosses the faces, not at its
+# tips (see :func:`_joins_at_faces`). A tip lies 120–280 Å from its face and most microtubules
+# cross a cut at a slant, so the two raw tips of a well placed pair are apart in x, y by the
+# slant times the gap; a warp fitted on them stretches the face to close that. A pair's slope is
+# taken with the z part of its direction at least _FACE_MIN_Z (at most 4:1 from the z-axis),
+# and the share of the slant that is applied is fitted per cut, within 0 .. _FACE_SHARE_MAX.
+_FACE_MIN_Z = 0.25
+_FACE_SHARE_MAX = 1.5
+
+
+def _joins_at_faces(
+    ref_xy: np.ndarray,
+    mov_xy: np.ndarray,
+    ref_dir: np.ndarray,
+    mov_dir: np.ndarray,
+    ref_zgap: np.ndarray,
+    mov_zgap: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, float, tuple[float, float] | None]:
+    """The joined tips moved to their faces along their microtubule: ``(src, dst, share,
+    fitted)``.
+
+    Row ``i`` is one join: the reference tip (the lower section's top face) and the moving tip
+    (the upper section's bottom face, posed), their 3D directions and their distances from
+    their faces (Å). Both directions are turned to point up in z; the pair's slope is the
+    in-plane part of their mean over its z part. The moving tip moves by ``-share × slope ×
+    its depth`` and the reference tip by ``+share × slope × its depth``.
+
+    ``share`` is fitted by least squares together with an affine map between the pairs:
+    ``ref - mov = A (mov - mean) + t - share × slope × (depth_ref + depth_mov)``, then clipped
+    to ``0 .. _FACE_SHARE_MAX``; ``fitted`` is the share before the clip and its standard error,
+    for the record. With fewer than 4 joins (no warp is fitted then) it is 1, and ``fitted`` is
+    ``None``.
+
+    On the seven stacks of December 2026 (75 cuts) the fitted share has a median of 0.99, and
+    37 cuts fit above 1 with small errors (case 2 cuts 13-15: 1.5-1.8 ± 0.03). Clipping at 1
+    instead predicted held-out joins worse at 14 cuts (better at 6) and the faces agreed worse
+    at 21 (better at none); clipping at 3 changed nothing measurable.
+    """
+    ref_xy = np.asarray(ref_xy, float).reshape(-1, 2)
+    mov_xy = np.asarray(mov_xy, float).reshape(-1, 2)
+    up_r = np.where(ref_dir[:, 2:3] < 0, -1.0, 1.0) * ref_dir
+    up_m = np.where(mov_dir[:, 2:3] < 0, -1.0, 1.0) * mov_dir
+    mean = up_r + up_m
+    norm = np.linalg.norm(mean, axis=1, keepdims=True)
+    mean = np.divide(mean, norm, out=np.zeros_like(mean), where=norm > 1e-12)
+    slope = mean[:, :2] / np.maximum(mean[:, 2], _FACE_MIN_Z)[:, None]
+    n = len(ref_xy)
+    share, fitted = 1.0, None
+    if n >= 4:
+        centred = mov_xy - mov_xy.mean(0)
+        depth = ref_zgap + mov_zgap
+        a = np.zeros((2 * n, 7))
+        a[:n, 0:2], a[:n, 2] = centred, 1.0
+        a[n:, 3:5], a[n:, 5] = centred, 1.0
+        a[:n, 6], a[n:, 6] = -slope[:, 0] * depth, -slope[:, 1] * depth
+        d = ref_xy - mov_xy
+        y = np.concatenate([d[:, 0], d[:, 1]])
+        x, *_ = np.linalg.lstsq(a, y, rcond=None)
+        resid = y - a @ x
+        var = float(resid @ resid) / max(2 * n - 7, 1)
+        se = float(np.sqrt(max(np.linalg.pinv(a.T @ a)[6, 6] * var, 0.0)))
+        fitted = (float(x[6]), se)
+        share = float(np.clip(x[6], 0.0, _FACE_SHARE_MAX))
+    src = mov_xy - share * slope * np.asarray(mov_zgap, float)[:, None]
+    dst = ref_xy + share * slope * np.asarray(ref_zgap, float)[:, None]
+    return src, dst, share, fitted
+
+
+def _final_warp(
+    cut: CutSettings,
+    ref_xy: np.ndarray,
+    mov_xy: np.ndarray,
+    ref_end: FaceEnds,
+    mov_end: FaceEnds,
+    rho: float,
+    ref_dirs: np.ndarray,
+    mov_dirs: np.ndarray,
+) -> tuple[GuardedWarp, dict]:
+    """The warp a cut exports, fitted on its joins, and what the fit chose for the record.
+
+    ``ref_end`` and ``mov_end`` are the joined ends in the order of ``ref_xy`` and ``mov_xy``
+    (the moving ends posed as ``mov_xy`` is). Without ``cut.face_fit``, or with fewer than 4
+    joins (the fit is the identity then), it is the fit of 1.15.0, on the raw tips with the
+    default smoothing ladder, and nothing is recorded. With it, the
+    tips are first moved to their faces (:func:`_joins_at_faces`) and the ladder starts at the
+    smoothing that predicts held-out joins best (:func:`.warp.cross_validated_smoothing`).
+    """
+    if not cut.face_fit or len(ref_xy) < 4:  # fewer than 4 joins: no warp to fit at the faces
+        warp = cut.warp.fit(
+            mov_xy, ref_xy, rho, src_tan=mov_dirs, dst_tan=ref_dirs, soften=cut.soften
+        )
+        return warp, {}
+    src, dst, share, fitted = _joins_at_faces(
+        ref_xy, mov_xy, ref_end.dir, mov_end.dir, ref_end.zgap, mov_end.zgap
+    )
+    smoothing = cross_validated_smoothing(src, dst, rho)
+    warp = cut.warp.fit(
+        src,
+        dst,
+        rho,
+        src_tan=mov_dirs,
+        dst_tan=ref_dirs,
+        soften=cut.soften,
+        smoothings=ladder_from(smoothing),
+    )
+    info = {"warp_face_share": share, "warp_smoothing_cv": smoothing}
+    if fitted is not None:
+        info["warp_face_share_fit"], info["warp_face_share_se"] = fitted
+    return warp, info
+
+
 def _warp_cut(ref_eps: FaceEnds, mov_eps: FaceEnds, rel: Pose, cut: CutSettings) -> InterfaceResult:
     """The microtubule stage of one cut under its coarse relative pose ``rel`` (see
     :func:`register_warps_to_coarse`): the joins, and one guarded warp fitted on them."""
@@ -775,7 +959,19 @@ def _warp_cut(ref_eps: FaceEnds, mov_eps: FaceEnds, rel: Pose, cut: CutSettings)
     # The tangent-continuity term (gentle, guarded) nudges matched shallow-MT stubs toward
     # continuity across the seam; near-vertical stubs (unreliable in-plane tangent) are
     # skipped inside fit_guarded_warp, and the vorticity/detJ guard stays authoritative.
-    warp = cut.warp.fit(mov_xy_c, ref_xy, rho, src_tan=mov_dirs, dst_tan=ref_dirs)
+    warp, fit_info = _final_warp(
+        cut,
+        ref_xy,
+        mov_xy_c,
+        ref_eps.take(ref_eps.index_of([ip[0] for ip in id_pairs])),
+        mov_c0.take(mov_c0.index_of([ip[1] for ip in id_pairs])),
+        rho,
+        ref_dirs,
+        mov_dirs,
+    )
+    conf.update(fit_info)
+    if warp.softened:
+        conf["warp_softened"] = int(warp.softened)
 
     qc = assess_interface(
         warp.certificate,
@@ -806,7 +1002,11 @@ _RESCUE_ANISO_MIN_PAIRS = 12
 
 
 def _rescue_relative(
-    ref_eps: FaceEnds, mov_eps: FaceEnds, search_kwargs, cut: CutSettings
+    ref_eps: FaceEnds,
+    mov_eps: FaceEnds,
+    search_kwargs,
+    cut: CutSettings,
+    seed_fallback: bool = False,
 ) -> RescueFit | None:
     """Re-estimate one interface's relative pose from the MTs (rotation search +
     rigid fit, then optional anisotropy recovery), to rescue an interface where the
@@ -823,6 +1023,10 @@ def _rescue_relative(
     the search yields no usable fit. (The decoy-robust multi-seed CPD is the default
     search; the full gated sweep is left out — it is prohibitively slow on a
     thousand-endpoint bundle and the match gate already rejects a bad estimate.)
+
+    With ``seed_fallback`` a seed that matches too few ends for the rigid fit is returned
+    itself (``seeded``), with its decided joins: its rotation can still be right when only its
+    shift is far off, which the shift vote of :func:`_rescue_cut` can find.
     """
     if len(ref_eps) < 3 or len(mov_eps) < 3:
         return None
@@ -831,7 +1035,18 @@ def _rescue_relative(
     seed = _centroid_rotation_seed(est.angle, mov_eps)
     best = _evaluate_seed(seed, ref_eps, mov_eps, rho, False, cut.match, fit=True)
     if best is None:
-        return None
+        if not seed_fallback:
+            return None
+        it = _warp_cut(ref_eps, mov_eps, seed, cut)
+        return RescueFit(
+            seed,
+            0.0,
+            float(est.angle),
+            None,
+            float(it.qc.match_fraction),
+            len(it.id_pairs),
+            seeded=True,
+        )
     rel, mf, aniso = best.rel, float(best.match_fraction), None
     # Recover this interface's anisotropy from the MTs (the image coarse failed, so it never
     # could). The stretch lives in the PERIPHERAL MTs, which only match once the warp bootstrap
@@ -841,6 +1056,7 @@ def _rescue_relative(
     # genuine (> gate) AND it does not hurt the (bootstrapped) match — a spurious affine
     # overfitting the spatially-varying field would not hold its match when re-applied.
     dense = _warp_cut(ref_eps, mov_eps, rel, cut)
+    joined, joins = float(dense.qc.match_fraction), len(dense.id_pairs)
     pairs = dense.id_pairs
     if len(pairs) >= _RESCUE_ANISO_MIN_PAIRS:
         ref_row = {int(i): k for k, i in enumerate(ref_eps.ids)}
@@ -858,10 +1074,151 @@ def _rescue_relative(
             m_cur = float(dense.confidence.get("match_fraction_search", mf))
             if sv[1] > 1e-9 and sv[0] / sv[1] - 1.0 > _RESCUE_ANISO_GATE:
                 rel_aff = pose_from_matrix(lin, t)
-                m_aff = _seed_match_fraction(ref_eps, mov_eps, rel_aff, cut)
+                it_aff = _warp_cut(ref_eps, mov_eps, rel_aff, cut)
+                m_aff = float(it_aff.confidence.get("match_fraction_search", 0.0))
                 if m_aff >= m_cur:
                     rel, mf, aniso = rel_aff, m_aff, (float(sv[0]), float(sv[1]))
-    return RescueFit(rel, mf, float(est.angle), aniso)
+                    joined, joins = float(it_aff.qc.match_fraction), len(it_aff.id_pairs)
+    return RescueFit(rel, mf, float(est.angle), aniso, joined, joins)
+
+
+# The shift vote of the pose rescue (see _shift_vote): offsets out to this distance, in bins of
+# this size; at least this many offsets; a peak at least this many times the background.
+_VOTE_RADIUS_A = 15000.0
+_VOTE_BIN_A = 100.0
+_VOTE_MIN_OFFSETS = 10
+_VOTE_MIN_PEAK = 3.0
+# Adopting a rescue candidate (see _rescue_cut): its decided joins must beat the image pose's by
+# _RESCUE_MARGIN and number at least _RESCUE_MIN_JOINS; a candidate moved by the vote must also
+# beat the pose it was moved from by _VOTE_MARGIN.
+_RESCUE_MARGIN = 0.10
+_RESCUE_MIN_JOINS = 4
+_VOTE_MARGIN = 0.05
+# A gain of exactly a margin (one join of ten) must pass whatever the rounding of the sums.
+_MARGIN_SLACK = 1e-9
+
+
+def _shift_vote(
+    ref_xy: np.ndarray,
+    mov_xy: np.ndarray,
+    radius: float = _VOTE_RADIUS_A,
+    bin_a: float = _VOTE_BIN_A,
+) -> tuple[np.ndarray | None, float]:
+    """The shift that puts the most moving ends onto reference ends, by a vote over offsets.
+
+    Every offset from a moving end to a reference end within ``radius`` (Å) votes in a 2-D
+    histogram of ``bin_a`` bins over ``±radius``; each bin is summed with its 8 neighbours (zeros
+    outside the histogram). The peak is the centre of the highest summed bin (the first in row
+    order on ties), the background the median of the summed histogram, at least 1. A pose that
+    is right but placed µm off puts many ends at one common offset from their partners; an
+    unrelated pair of faces spreads its offsets. The offsets are counted in chunks of reference
+    ends, so memory stays bounded on faces with thousands of ends.
+
+    :return: ``(shift, peak / background)``; the shift (Å, add it to the moving ends) is
+        ``None`` with fewer than :data:`_VOTE_MIN_OFFSETS` offsets.
+    """
+    ref_xy = np.asarray(ref_xy, float).reshape(-1, 2)
+    mov_xy = np.asarray(mov_xy, float).reshape(-1, 2)
+    n_bins = round(2 * radius / bin_a)
+    hist = np.zeros((n_bins, n_bins))
+    n_off = 0
+    if len(ref_xy) and len(mov_xy):
+        tree = cKDTree(mov_xy)
+        span = [[-radius, radius], [-radius, radius]]
+        for start in range(0, len(ref_xy), 256):
+            part = ref_xy[start : start + 256]
+            near = tree.query_ball_point(part, radius)
+            rows = np.repeat(np.arange(len(part)), [len(j) for j in near])
+            cols = np.fromiter(chain.from_iterable(near), dtype=np.intp, count=len(rows))
+            if not len(rows):
+                continue
+            off = part[rows] - mov_xy[cols]
+            hist += np.histogram2d(off[:, 0], off[:, 1], bins=n_bins, range=span)[0]
+            n_off += len(rows)
+    if n_off < _VOTE_MIN_OFFSETS:
+        return None, 0.0
+    padded = np.pad(hist, 1)
+    summed = sum(
+        padded[1 + dx : 1 + dx + n_bins, 1 + dy : 1 + dy + n_bins]
+        for dx in (-1, 0, 1)
+        for dy in (-1, 0, 1)
+    )
+    i, j = np.unravel_index(int(np.argmax(summed)), summed.shape)
+    background = max(float(np.median(summed)), 1.0)
+    shift = np.array([(i + 0.5) * bin_a - radius, (j + 0.5) * bin_a - radius])
+    return shift, float(summed[i, j] / background)
+
+
+class RescueTrial(NamedTuple):
+    """What :func:`_rescue_cut` tried at one cut: the image pose's decided joins, every
+    candidate's ``(source, decided joins)`` in order, and the one to adopt as ``(source, rel,
+    joined, shift, aniso)``, or ``None``."""
+
+    image_joined: float
+    tried: list[tuple[str, float]]
+    adopt: tuple[str, Pose, float, tuple[float, float] | None, tuple | None] | None
+
+
+def _rescue_cut(
+    ref_eps: FaceEnds,
+    mov_eps: FaceEnds,
+    image_rel: Pose,
+    image_joined: float | None,
+    search_kwargs,
+    cut: CutSettings,
+) -> RescueTrial:
+    """The pose rescue of one cut (see :func:`rescue_coarse_poses`): try the microtubules'
+    rotation and both poses with their shift moved by the vote, and pick the one to adopt.
+
+    Candidates, in order: the microtubule pose (:func:`_rescue_relative`, with its seed when the
+    rigid fit finds too few matches), the image pose moved by the vote, the microtubule pose
+    moved by the vote. A vote candidate is tried only when the vote's peak is
+    :data:`_VOTE_MIN_PEAK` times its background and lies more than one bin from zero. Each is
+    scored by its decided joins (:func:`_warp_cut`, as the main pass decides them). The best
+    (the earlier on ties) among those that beat the image pose by :data:`_RESCUE_MARGIN`, have
+    :data:`_RESCUE_MIN_JOINS` joins and, for a vote candidate, beat the pose it was moved from by
+    :data:`_VOTE_MARGIN`, is adopted.
+
+    :param image_joined: the decided-join fraction under ``image_rel``; ``None`` scores it here.
+    """
+    if image_joined is None:
+        image_joined = float(_warp_cut(ref_eps, mov_eps, image_rel, cut).qc.match_fraction)
+    # (source, rel, joined, joins, base joined, shift, aniso)
+    cands = []
+    bases = [("image", image_rel, image_joined, None)]
+    fit = _rescue_relative(ref_eps, mov_eps, search_kwargs, cut, seed_fallback=True)
+    if fit is not None:
+        cands.append(("MT", fit.rel, fit.joined, fit.joins, None, None, fit.aniso))
+        bases.append(("MT", fit.rel, fit.joined, fit.aniso))
+    for name, rel, joined, aniso in bases:
+        shift, ratio = _shift_vote(ref_eps.xy, mov_eps.moved(rel).xy)
+        if shift is None or ratio < _VOTE_MIN_PEAK or np.hypot(*shift) <= _VOTE_BIN_A:
+            continue
+        moved = pose_from_matrix(linear_part(rel), np.array([rel.tx, rel.ty]) + shift)
+        it = _warp_cut(ref_eps, mov_eps, moved, cut)
+        cands.append(
+            (
+                f"{name} + shift",
+                moved,
+                float(it.qc.match_fraction),
+                len(it.id_pairs),
+                joined,
+                (float(shift[0]), float(shift[1])),
+                aniso,
+            )
+        )
+    tried = [(c[0], c[2]) for c in cands]
+    ok = [
+        c
+        for c in cands
+        if c[2] + _MARGIN_SLACK >= image_joined + _RESCUE_MARGIN
+        and c[3] >= _RESCUE_MIN_JOINS
+        and (c[4] is None or c[2] + _MARGIN_SLACK >= c[4] + _VOTE_MARGIN)
+    ]
+    if not ok:
+        return RescueTrial(image_joined, tried, None)
+    best = max(ok, key=lambda c: c[2])  # the first of equals
+    return RescueTrial(image_joined, tried, (best[0], best[1], best[2], best[5], best[6]))
 
 
 def rescue_coarse_poses(
@@ -869,6 +1226,8 @@ def rescue_coarse_poses(
     coarse_poses,
     match_fractions,
     *,
+    joined_fractions=None,
+    vote: bool = True,
     face_zone_A: float = FACE_ZONE_A,
     match_gate: float = 0.3,
     search_kwargs=None,
@@ -882,20 +1241,31 @@ def rescue_coarse_poses(
     section_names: Sequence[str] | None = None,
     **match_kwargs,
 ):
-    """Rescue interfaces where the image coarse rotation failed, using the MTs.
+    """Rescue interfaces where the image coarse pose failed, using the MTs.
 
     The image-driven coarse is reliable almost everywhere, but on an occasional
-    hard interface (large drift, low overlap, and — on MT-bundle samples — no
-    nuclear contour to cross-check) it can commit a grossly wrong rotation. The MT
-    match fraction is the detector: *a wrong rotation collapses the match*. Where
-    that match is below ``match_gate``, this re-estimates the rotation from the
-    (dense) MTs and **adopts it only when the MT estimate is confident AND it
-    clears the gate AND it beats the image's match** — so a rescue can never make
-    an interface worse. A genuinely sparse interface, or a correct large rotation
-    that already matched well, is left untouched.
+    hard interface (large drift, low overlap, a change of grid, and — on MT-bundle samples —
+    no nuclear contour to cross-check) it can commit a grossly wrong rotation or shift. The MT
+    match is the detector: *a wrong pose collapses the match*.
+
+    With ``vote`` (the default) a cut is tried where its single-pass match (``match_fractions``)
+    or its decided joins (``joined_fractions``) are below ``match_gate``. The candidates are the
+    microtubules' rotation (rotation search + rigid fit) and the image and microtubule poses with
+    their shift moved to where most ends agree (:func:`_shift_vote`): the rotation search turns
+    the moving ends about their own centre, so at a change of grid its shift can be µm off,
+    beyond what the matcher looks for. A candidate is adopted when its decided joins beat the
+    image pose's by :data:`_RESCUE_MARGIN` (see :func:`_rescue_cut`). There is no floor at
+    ``match_gate``: on faces where nothing continues the whole search reaches at most 0.03, so
+    the margin is far above chance; whether the cut is *joined* is still decided by the gate.
+
+    With ``vote=False`` the rescue is the one before: tried where the single-pass match is below
+    the gate, the microtubules' rotation only, adopted when its match clears the gate and beats
+    the image's.
 
     :param match_fractions: per-interface MT match fraction from a first
         :func:`register_warps_to_coarse` pass (length ``n-1``).
+    :param joined_fractions: per-interface decided-join fraction (``qc.match_fraction``) of the
+        same pass; with ``vote``, ``None`` scores the image pose of each tried cut afresh.
     :param search_kwargs: forwarded to :func:`global_rotation_search` (e.g.
         ``{"use_cpd": True, ...}`` for the decoy-robust multi-seed search).
     :param warp_eps / warp_omega_max / warp_tangent_weight / cut_vertical_jog_rho / warp_grid_n /
@@ -906,9 +1276,7 @@ def rescue_coarse_poses(
     :param pool: the processes that re-estimate the interfaces (see
         :func:`.parallel.cut_pool`); by default all run in this process.
     :return: ``(poses, rescues)`` — the corrected absolute pose chain (unchanged
-        where nothing was rescued) and a list of
-        ``(k, image_angle, mt_angle, image_match, mt_match, aniso)`` for logging,
-        where ``aniso`` is the recovered ``(sx, sy)`` or ``None``.
+        where nothing was rescued) and a list of :class:`Rescue`.
     """
     n = len(coords_list)
     check_section_names(section_names, n)
@@ -921,30 +1289,77 @@ def rescue_coarse_poses(
         warp=WarpSettings(warp_eps, warp_omega_max, warp_grid_n, warp_pad, warp_tangent_weight),
         cut_vertical_jog_rho=cut_vertical_jog_rho,
     )
+    m = min(n - 1, len(match_fractions))
+    if vote and joined_fractions is not None and len(joined_fractions) != len(match_fractions):
+        raise ValueError(
+            f"joined_fractions has {len(joined_fractions)} entries, match_fractions "
+            f"{len(match_fractions)}"
+        )
     low = [
-        k for k in range(min(n - 1, len(match_fractions))) if not match_fractions[k] >= match_gate
+        k
+        for k in range(m)
+        if not match_fractions[k] >= match_gate
+        or (vote and joined_fractions is not None and not joined_fractions[k] >= match_gate)
     ]
     # The ends carry their traces: the stretch recovery fits on the guarded joins.
-    tasks = [
+    faces = [
         (
             face_endpoints(coords_list[k], "top", face_zone_A, with_trace=True),
             face_endpoints(coords_list[k + 1], "bottom", face_zone_A, with_trace=True),
-            search_kwargs,
-            cut,
         )
         for k in low
     ]
-    fits = pool.map(_rescue_relative, tasks, labels=[_cut_label(k, section_names) for k in low])
+    labels = [_cut_label(k, section_names) for k in low]
     rescues = []
-    for k, fit in zip(low, fits, strict=True):
-        if fit is None:
-            continue
-        if fit.match_fraction >= match_gate and fit.match_fraction > match_fractions[k]:
-            img_ang = float(rels[k].angle)
-            rels[k] = fit.rel
-            rescues.append(
-                (k, img_ang, fit.mt_angle, float(match_fractions[k]), fit.match_fraction, fit.aniso)
+    if vote:
+        tasks = [
+            (
+                ref,
+                mov,
+                rels[k],
+                None if joined_fractions is None else float(joined_fractions[k]),
+                search_kwargs,
+                cut,
             )
+            for k, (ref, mov) in zip(low, faces, strict=True)
+        ]
+        trials = pool.map(_rescue_cut, tasks, labels=labels)
+        for k, trial in zip(low, trials, strict=True):
+            if trial.adopt is None:
+                continue
+            source, rel, joined, shift, aniso = trial.adopt
+            rescues.append(
+                Rescue(
+                    k,
+                    float(rels[k].angle),
+                    float(rel.angle),
+                    trial.image_joined,
+                    float(joined),
+                    aniso,
+                    source,
+                    shift,
+                )
+            )
+            rels[k] = rel
+    else:
+        tasks = [(ref, mov, search_kwargs, cut) for ref, mov in faces]
+        fits = pool.map(_rescue_relative, tasks, labels=labels)
+        for k, fit in zip(low, fits, strict=True):
+            if fit is None:
+                continue
+            if fit.match_fraction >= match_gate and fit.match_fraction > match_fractions[k]:
+                img_ang = float(rels[k].angle)
+                rels[k] = fit.rel
+                rescues.append(
+                    Rescue(
+                        k,
+                        img_ang,
+                        fit.mt_angle,
+                        float(match_fractions[k]),
+                        fit.match_fraction,
+                        fit.aniso,
+                    )
+                )
     if not rescues:
         return list(coarse_poses), []
     new_poses = [coarse_poses[0]]
@@ -1005,6 +1420,7 @@ def gate_coarse_scale(
     scale_margin: float = _SCALE_GATE_MARGIN,
     min_sv_dev: float = _SCALE_GATE_MIN_SV_DEV,
     full_match_fractions=None,
+    skip: Collection[int] = (),
     warp_eps: float = 0.05,
     warp_omega_max: float = 1.0,
     warp_tangent_weight: float = 0.0,
@@ -1038,6 +1454,9 @@ def gate_coarse_scale(
         entry forces a fresh score — pass ``None`` for any rescued interface whose rel
         changed). Saves one bootstrap registration per scored interface, exactly: the main
         pass warped with the same settings.
+    :param skip: interfaces not to check: those whose shift the rescue's vote moved. The
+        rotation-only pose turns the moving ends in place and would lose that shift, so it could
+        only keep the stretch there.
     :param warp_eps / warp_omega_max / warp_tangent_weight / cut_vertical_jog_rho / warp_grid_n /
         warp_pad: the warp of the main pass (see :func:`register_warps_to_coarse`): a pose is
         judged by warping with it as the main pass does.
@@ -1062,6 +1481,8 @@ def gate_coarse_scale(
     )
     scored, tasks = [], []
     for k in range(n - 1):
+        if k in skip:
+            continue
         rel = rels[k]
         sv = np.linalg.svd(linear_part(rel), compute_uv=False)
         if max(abs(sv[0] - 1.0), abs(sv[1] - 1.0)) <= min_sv_dev:

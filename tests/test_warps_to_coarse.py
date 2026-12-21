@@ -187,7 +187,7 @@ def test_mt_free_interface_is_pose_accepted_not_failed():
 # fit=False keeps the supplied seed verbatim (no rigid re-fit)
 # --------------------------------------------------------------------------- #
 # --------------------------------------------------------------------------- #
-# MT rotation rescue: when the image coarse rotation fails, the dense MTs fix it
+# Pose rescue: when the image coarse rotation fails, the dense MTs fix it
 # --------------------------------------------------------------------------- #
 def test_rescue_corrects_a_wrong_coarse_rotation():
     # The MTs correspond at the TRUE rotation, but the coarse pose of section 1 is
@@ -203,10 +203,11 @@ def test_rescue_corrects_a_wrong_coarse_rotation():
         coords,
         bad,
         [0.0],
+        joined_fractions=[0.0],
         match_gate=0.3,
         search_kwargs={"use_cpd": True},
     )
-    assert len(rescues) == 1 and rescues[0][0] == 0
+    assert len(rescues) == 1 and rescues[0].k == 0 and rescues[0].source == "MT"
     # the MTs re-estimate the true relative rotation, not the 90°-off image guess
     assert abs(fixed[1].angle - gt[1].angle) < 5.0
     # and the corrected pose actually matches the MTs
@@ -427,7 +428,13 @@ def test_every_warp_uses_the_run_s_settings(monkeypatch, stage):
     elif stage == "rescue":
         coords, bad = _spun_with_a_stretch()
         _, rescues = core.rescue_coarse_poses(
-            coords, bad, [0.0], match_gate=0.3, search_kwargs={"use_cpd": True}, **_RUN_WARP
+            coords,
+            bad,
+            [0.0],
+            joined_fractions=[0.0],
+            match_gate=0.3,
+            search_kwargs={"use_cpd": True},
+            **_RUN_WARP,
         )
         assert rescues
     else:
@@ -449,11 +456,12 @@ def test_rescue_recovers_anisotropy_when_image_failed():
         coords,
         bad,
         [0.0],
+        joined_fractions=[0.0],
         match_gate=0.3,
         search_kwargs={"use_cpd": True},
     )
     assert len(rescues) == 1
-    aniso = rescues[0][5]
+    aniso = rescues[0].aniso
     assert aniso is not None  # anisotropy was recovered
     assert aniso[0] / aniso[1] > 1.08  # ~the planted 1.12/0.96 = 1.17
     sv = np.linalg.svd(
@@ -472,11 +480,163 @@ def test_rescue_recovers_no_anisotropy_when_isotropic():
         coords,
         bad,
         [0.0],
+        joined_fractions=[0.0],
         match_gate=0.3,
         search_kwargs={"use_cpd": True},
     )
     assert len(rescues) == 1
-    assert rescues[0][5] is None  # no spurious anisotropy
+    assert rescues[0].aniso is None  # no spurious anisotropy
+
+
+# --------------------------------------------------------------------------- #
+# Pose rescue: the shift vote and its rules
+# --------------------------------------------------------------------------- #
+def _shifted_in_angstrom(seed=3):
+    """Two sections in Å whose image pose has the right rotation but a shift µm off."""
+    gt = [IDENTITY, make_pose(0.5, 600.0, -300.0)]
+    coords = _stack(gt, m=60, seed=seed, spread=(20000.0, 12000.0))
+    return coords, gt, [gt[0], compose_poses(gt[1], make_pose(0.0, 9000.0, -6000.0))]
+
+
+def test_shift_vote_finds_a_planted_shift():
+    rng = np.random.default_rng(0)
+    ref = rng.uniform(-10000.0, 10000.0, size=(80, 2))
+    shift = np.array([3000.0, -2000.0])
+    got, ratio = core._shift_vote(ref, ref - shift)
+    assert np.all(np.abs(got - shift) <= core._VOTE_BIN_A)
+    assert ratio >= core._VOTE_MIN_PEAK
+
+
+def test_shift_vote_needs_enough_offsets():
+    ref = np.array([[0.0, 0.0], [500.0, 0.0], [0.0, 500.0]])
+    assert core._shift_vote(ref, ref + 50.0) == (None, 0.0)
+
+
+def test_shift_vote_flat_offsets_have_no_peak():
+    # One offset in every bin of the disc: nothing stands out (ratio 1, under the 3x needed).
+    g = np.arange(-14000.0, 14000.0, core._VOTE_BIN_A) + core._VOTE_BIN_A / 2
+    mov = np.array([(x, y) for x in g for y in g])
+    _, ratio = core._shift_vote(np.zeros((1, 2)), mov)
+    assert ratio < core._VOTE_MIN_PEAK
+
+
+def test_shift_vote_background_is_at_least_one():
+    # Ten offsets in one bin and nothing else: the median is 0, the background 1. (The 3 x 3
+    # sums tie around a lone bin; the first in row order is taken, within one bin.)
+    shift, ratio = core._shift_vote(np.zeros((1, 2)), np.full((10, 2), -2050.0))
+    assert ratio == 10.0 and np.all(np.abs(shift - 2050.0) <= core._VOTE_BIN_A)
+
+
+def test_shift_vote_does_not_wrap_around_the_edge():
+    # 6 offsets in the last bin and 5 in the first: wrapped, both would sum to 11 and the first
+    # bin would win; unwrapped, the last bin's 6 win.
+    mov = np.array([[-14960.0, 0.0]] * 6 + [[14960.0, 0.0]] * 5)
+    shift, ratio = core._shift_vote(np.zeros((1, 2)), mov)
+    assert shift[0] > 14000.0 and ratio == 6.0
+
+
+def test_rescue_moves_the_image_shift_by_the_vote(monkeypatch):
+    # The rotation search finds nothing (as on a face where it locks onto a decoy); the image
+    # rotation is right and only its shift is far off: the vote puts the ends back.
+    coords, gt, bad = _shifted_in_angstrom()
+    monkeypatch.setattr(core, "_rescue_relative", lambda *a, **k: None)
+    fixed, rescues = core.rescue_coarse_poses(
+        coords, bad, [0.0], joined_fractions=[0.0], search_kwargs={"use_cpd": True}
+    )
+    assert len(rescues) == 1
+    r = rescues[0]
+    assert r.source == "image + shift" and r.shift is not None
+    assert r.new_match >= 0.9 and r.image_match == 0.0
+    rel = compose_poses(invert_pose(fixed[0]), fixed[1])
+    assert np.hypot(rel.tx - gt[1].tx, rel.ty - gt[1].ty) < 2 * core._VOTE_BIN_A
+    assert rel.angle == pytest.approx(bad[1].angle)
+
+
+def test_rescue_needs_a_clear_margin_over_the_image_pose():
+    # The microtubules' pose joins every end, but the image pose already joins 95%: a gain of
+    # 0.05 is under the 0.10 margin, so the image pose stays.
+    coords, gt, _ = _shifted_in_angstrom()
+    fixed, rescues = core.rescue_coarse_poses(
+        coords,
+        gt,
+        [0.0],
+        joined_fractions=[0.95],
+        search_kwargs={"use_cpd": True},
+    )
+    assert rescues == []
+    _poses_match(fixed, gt)
+
+
+def test_rescue_tries_a_cut_whose_joins_failed():
+    # The single pass matched well but the decided joins collapsed: with the vote the cut is
+    # tried; without it (the rescue before) it is not.
+    coords, gt, bad = _shifted_in_angstrom()
+    _, rescues = core.rescue_coarse_poses(
+        coords, bad, [0.9], joined_fractions=[0.0], search_kwargs={"use_cpd": True}
+    )
+    assert [r.k for r in rescues] == [0]
+    _, rescues = core.rescue_coarse_poses(
+        coords, bad, [0.9], joined_fractions=[0.0], vote=False, search_kwargs={"use_cpd": True}
+    )
+    assert rescues == []
+
+
+def _trial(monkeypatch, image_joined, mt_joined, mt_joins, vote_joined, vote_joins):
+    """``_rescue_cut`` with the microtubule fit and the vote's warp replaced by these scores:
+    the vote always moves the image pose by 2 µm."""
+    coords, _, bad = _shifted_in_angstrom()
+    rel = compose_poses(invert_pose(bad[0]), bad[1])
+    fit = core.RescueFit(rel, 0.5, float(rel.angle), None, mt_joined, mt_joins)
+    monkeypatch.setattr(core, "_rescue_relative", lambda *a, **k: fit)
+    calls = iter([(np.array([20000.0, 0.0]), 9.0), (None, 0.0)])
+    monkeypatch.setattr(core, "_shift_vote", lambda *a: next(calls))
+
+    class _It:
+        qc = type("Q", (), {"match_fraction": vote_joined})()
+        id_pairs = [(0, 0, 0.0)] * vote_joins
+
+    monkeypatch.setattr(core, "_warp_cut", lambda *a: _It())
+    ref = face_endpoints(coords[0], "top", with_trace=True)
+    mov = face_endpoints(coords[1], "bottom", with_trace=True)
+    return core._rescue_cut(ref, mov, rel, image_joined, None, core.CutSettings())
+
+
+@pytest.mark.parametrize(
+    "scores, adopted",
+    [
+        ((0.0, 0.30, 12, 0.0, 0), "MT"),
+        ((0.0, 0.09, 12, 0.0, 0), None),  # under the 0.10 margin over the image pose
+        ((0.0, 0.40, 3, 0.0, 0), None),  # 3 joins: under the 4 needed
+        ((0.0, 0.0, 0, 0.40, 12), "image + shift"),
+        ((0.30, 0.0, 0, 0.33, 12), None),  # the vote beats its base by 0.03, not 0.05
+        ((0.0, 0.40, 12, 0.40, 12), "MT"),  # a tie: the earlier candidate
+        ((0.2, 0.3, 4, 0.0, 0), "MT"),  # exactly the margin (0.2 + 0.1 rounds above 0.3)
+    ],
+)
+def test_rescue_adoption_rules(monkeypatch, scores, adopted):
+    trial = _trial(monkeypatch, *scores)
+    assert (trial.adopt[0] if trial.adopt else None) == adopted
+
+
+def test_rescue_falls_back_to_the_seed(monkeypatch):
+    # The rigid fit finds too few matches: with the fallback the search's seed itself is the
+    # candidate, scored by its decided joins; without it there is no candidate.
+    coords, _, _ = _shifted_in_angstrom()
+    monkeypatch.setattr(core, "_evaluate_seed", lambda *a, **k: None)
+    ref = face_endpoints(coords[0], "top", with_trace=True)
+    mov = face_endpoints(coords[1], "bottom", with_trace=True)
+    cut = core.CutSettings()
+    assert core._rescue_relative(ref, mov, {"use_cpd": True}, cut) is None
+    fit = core._rescue_relative(ref, mov, {"use_cpd": True}, cut, seed_fallback=True)
+    assert fit.seeded and fit.match_fraction == 0.0 and fit.joined >= 0.0
+
+
+def test_scale_check_skips_a_cut_the_vote_moved():
+    coords, bad = _overfit_stretch()
+    assert core.gate_coarse_scale(coords, bad, **_RUN_WARP)[1]
+    poses, gates = core.gate_coarse_scale(coords, bad, skip={0}, **_RUN_WARP)
+    assert gates == []
+    _poses_match(poses, bad)
 
 
 def test_cut_vertical_jog_drops_only_vertical_local_outlier():

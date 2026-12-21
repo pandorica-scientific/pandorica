@@ -182,6 +182,15 @@ def test_a_joined_cut_is_marked_ok():
             {"rescue": (-131.5, -0.7)},
             "the image rotation (-131.5°) was wrong; the microtubules set -0.7°",
         ),
+        (
+            {"rescue": (0.4, 0.4), "rescue_shift_um": 2.3},
+            "the image shift was wrong; the microtubules moved it 2.3 µm",
+        ),
+        (
+            {"rescue": (-131.5, -0.7), "rescue_shift_um": 1.1},
+            "the image pose (-131.5°) was wrong; the microtubules set -0.7° and moved the shift "
+            "1.1 µm",
+        ),
         ({"refused": 1}, "crossing guard refused 1 join"),
         ({"refused": 2}, "crossing guard refused 2 joins"),
     ],
@@ -190,6 +199,16 @@ def test_a_cut_the_run_changed_is_marked_warn(kw, note):
     from pandorica.stitch.cli import _cut_line
 
     assert _cut_line(_row(), **kw) == f"  ! sec01 → sec02   joined · 76% matched · {note}"
+
+
+@pytest.mark.parametrize("n, joins", [(1, "1 join"), (4, "4 joins")])
+def test_a_softened_warp_is_marked_warn(n, joins):
+    from pandorica.stitch.cli import _cut_line
+
+    assert _cut_line({**_row(), "warp_softened": n}) == (
+        f"  ! sec01 → sec02   joined · 76% matched · warp follows {joins} less closely "
+        "(too twisty there)"
+    )
 
 
 def test_a_warp_left_out_is_marked_warn():
@@ -207,6 +226,19 @@ def test_an_unsure_rotation_the_microtubules_confirmed_stays_ok():
         "  ✓ sec01 → sec02   joined · 76% matched · rotation unsure; the microtubule match "
         "confirmed it · image stretch dropped"
     )
+
+
+def test_a_warp_the_image_check_refused_is_named():
+    from pandorica.stitch.cli import _cut_line
+
+    check = {"pose": 0.081, "warp": 0.055, "noise": 0.004, "kept": False}
+    line = _cut_line({**_row(warp_ok=False), "warp_check": check})
+    assert line == (
+        "  ! sec01 → sec02   joined · 76% matched · warp left out (the faces agree better "
+        "without it); the volume keeps the rotation and shift"
+    )
+    kept = {**check, "kept": True}
+    assert _cut_line({**_row(), "warp_check": kept}) == "  ✓ sec01 → sec02   joined · 76% matched"
 
 
 def test_a_cut_not_joined_never_says_confirmed():

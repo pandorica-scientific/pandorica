@@ -163,6 +163,9 @@ class Section:
     # The removed pieces: (original id, points [n, 3] in the section frame, reason), the
     # reason 1 an exact copy, 2 very short, 3 lying on a longer piece of the section.
     refine_removed: list[tuple[int, np.ndarray, int]] | None = field(default=None, repr=False)
+    # What loading cut from the graph because it lay outside the volume (see
+    # :func:`clip_to_volume`); None when nothing did, or with no volume.
+    outside_volume: OutsideCut | None = field(default=None, repr=False)
 
     def describe(self) -> str:
         """One line for the log: formats, pixel size and where it came from."""
@@ -229,7 +232,7 @@ class Section:
             self.pixel_size = float(px) * downscale
         elif vol.format != "amira":
             raise ValueError(
-                f"{basename(self.image_path)}: no pixel size in the file; " "pass --pixel-size (Å)"
+                f"{basename(self.image_path)}: no pixel size in the file; pass --pixel-size (Å)"
             )
         return vol
 
@@ -333,14 +336,14 @@ def _check_inside(
 ) -> None:
     """Stop when an Å graph does not lie in its volume's index frame (see
     :func:`pandorica.io.volume.points_outside`), naming the header origin when the graph
-    fits once moved by it; note points past the Z faces."""
+    fits once moved by it. Points just past the faces are cut by :func:`clip_to_volume`."""
     from pandorica.io.volume import points_outside
 
     if not len(coords):
         return
     nz, ny, nx = vol.dims
     idx = coords[:, 1:4] / px
-    n_out, n_beyond, over = points_outside(idx, vol.dims)
+    n_out, n_beyond, _ = points_outside(idx, vol.dims)
     shift = _origin_shift(idx, vol, px) if (n_out or n_beyond) else None
     if shift is not None:
         raise ValueError(
@@ -356,11 +359,276 @@ def _check_inside(
             f"{basename(img)} ({nx} x {ny} x {nz} voxels of {px:g} Å, placed from 0); the graph "
             "must be drawn in the volume's index frame"
         )
-    if n_beyond:
-        notes.append(
-            f"{basename(coord)}: {n_beyond} of {len(coords)} points lie beyond the Z faces of "
-            f"{basename(img)} (up to {over:.1f} slices); kept"
+
+
+# A part of a microtubule that comes back into the volume after a stretch outside is joined
+# back when it is longer than this share of the stack's overshoot strokes (the traced line past
+# the face at cut ends, drawn where the tomogram has no data): one-sided, as the image rules'
+# 1.645 (95%).
+_REJOIN_QUANTILE = 0.95
+# Fewer overshoot strokes than this: the longest one stands in for the quantile.
+_REJOIN_MIN_STROKES = 20
+
+
+@dataclass(frozen=True)
+class OutsideCut:
+    """What :func:`clip_to_volume` cut from one section's graph."""
+
+    cut: int  # microtubules cut where their line crosses a face of the volume
+    removed: int  # microtubules wholly outside, removed
+    rejoined: int  # microtubules whose parts inside were joined back over a stretch outside
+    dropped: int  # parts inside left out: too short after a stretch outside (only the longest kept)
+    points: int  # points dropped, or moved onto a face (a stretch outside joined back)
+    slices: float  # the farthest point outside, in slices past the nearest face
+    rejoin_min: float  # Å: the shortest part joined back (see rejoin_length)
+
+    def note(self, graph: str) -> str:
+        parts = []
+        if self.cut:
+            parts.append(f"{self.cut} microtubule{'s' if self.cut != 1 else ''} cut where they "
+                         "cross its faces")
+        if self.rejoined:
+            parts.append(f"{self.rejoined} that left it and came back for at least "
+                         f"{self.rejoin_min:.0f} Å joined back along its face")
+        if self.dropped:
+            parts.append(f"{self.dropped} part{'s' if self.dropped != 1 else ''} shorter than "
+                         f"{self.rejoin_min:.0f} Å after a stretch outside left out")
+        if self.removed:
+            parts.append(f"{self.removed} wholly outside removed")
+        return (
+            f"{graph}: {self.points} points lay outside the volume (up to {self.slices:.1f} "
+            "slices past its faces), drawn where the tomogram has no data: " + "; ".join(parts)
         )
+
+    def as_dict(self) -> dict:
+        return {
+            "cut": self.cut,
+            "removed": self.removed,
+            "rejoined": self.rejoined,
+            "dropped_parts": self.dropped,
+            "points": self.points,
+            "slices_beyond": round(self.slices, 2),
+            "rejoin_min_A": round(self.rejoin_min, 1),
+        }
+
+
+def volume_box(vol, px: float) -> tuple[np.ndarray, np.ndarray]:
+    """The volume's outer faces ``(lo, hi)`` in Å, x y z, in its graph's frame: half a voxel
+    past the outermost voxel centres, the first of which sits at the volume's origin (Amira:
+    the BoundingBox corner; MRC and TIFF: 0)."""
+    dims = getattr(vol, "dims", None) or getattr(vol, "full_shape", None) or vol.shape
+    nz, ny, nx = (int(n) for n in dims)
+    origin = np.asarray(getattr(vol, "origin", (0.0, 0.0, 0.0)), dtype=float)
+    lo = origin - px / 2
+    hi = origin + (np.array([nx, ny, nz], dtype=float) - 1) * px + px / 2
+    return lo, hi
+
+
+def _length(p: np.ndarray) -> float:
+    return float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum()) if len(p) > 1 else 0.0
+
+
+def _lines(coords: np.ndarray, inside: np.ndarray):
+    """Each microtubule in file order: ``(rows, inside[rows])``."""
+    ids = coords[:, 0]
+    order = np.argsort(ids, kind="stable")
+    sid = ids[order]
+    starts = np.flatnonzero(np.r_[True, sid[1:] != sid[:-1]])
+    ends = np.r_[starts[1:], len(sid)]
+    for k in np.argsort(order[starts], kind="stable"):
+        rows = order[starts[k] : ends[k]]
+        yield rows, inside[rows]
+
+
+def _segment_inside(a: np.ndarray, b: np.ndarray, lo, hi) -> tuple[float, float] | None:
+    """The part ``[t0, t1]`` of the segment ``a + t (b - a)``, ``0 <= t <= 1``, inside the box
+    (Liang and Barsky), or ``None``."""
+    t0, t1 = 0.0, 1.0
+    d = b - a
+    for k in range(3):
+        if d[k] == 0.0:
+            if a[k] < lo[k] or a[k] > hi[k]:
+                return None
+            continue
+        ta, tb = (lo[k] - a[k]) / d[k], (hi[k] - a[k]) / d[k]
+        t0, t1 = max(t0, min(ta, tb)), min(t1, max(ta, tb))
+        if t0 > t1:
+            return None
+    return t0, t1
+
+
+def _pieces(p: np.ndarray, lo, hi) -> list[list[float]]:
+    """The stretches of a line (points ``p``) inside the box, as ``[start, stop]`` positions
+    along it (point index plus the fraction of the next segment)."""
+    if len(p) == 1:
+        return [[0.0, 0.0]] if np.all((p[0] >= lo) & (p[0] <= hi)) else []
+    out, cur = [], None
+    for i in range(len(p) - 1):
+        r = _segment_inside(p[i], p[i + 1], lo, hi)
+        if r is None:
+            if cur is not None:
+                out.append(cur)
+                cur = None
+            continue
+        s, e = i + r[0], i + r[1]
+        if cur is not None and abs(cur[1] - s) < 1e-9:
+            cur[1] = e
+        else:
+            if cur is not None:
+                out.append(cur)
+            cur = [s, e]
+    if cur is not None:
+        out.append(cur)
+    return out
+
+
+def _at(p: np.ndarray, s: float, lo, hi) -> np.ndarray:
+    i = min(int(np.floor(s)), len(p) - 1)
+    pt = p[i] if i == len(p) - 1 else p[i] + (s - i) * (p[i + 1] - p[i])
+    return np.clip(pt, lo, hi)
+
+
+def _span(p: np.ndarray, s: float, e: float, lo, hi) -> np.ndarray:
+    """The line from position ``s`` to ``e``: its two ends and the points between, each put
+    inside the box (a stretch outside between two pieces is laid on the face)."""
+    mid = np.arange(int(np.floor(s)) + 1, int(np.ceil(e)))
+    line = np.concatenate([_at(p, s, lo, hi)[None, :], np.clip(p[mid], lo, hi), _at(p, e, lo, hi)[None, :]])
+    keep = np.r_[True, np.linalg.norm(np.diff(line, axis=0), axis=1) > 1e-6]
+    return line[keep]
+
+
+def overshoot_strokes(coords: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> list[float]:
+    """The length (Å, along the line) of each microtubule's line past the face at a cut end:
+    from where it crosses the face to its last point."""
+    if not len(coords):
+        return []
+    xyz = coords[:, 1:4]
+    inside = np.all((xyz >= lo) & (xyz <= hi), axis=1)
+    if inside.all():
+        return []
+    out = []
+    for rows, ins in _lines(coords, inside):
+        if ins.all():
+            continue
+        p = xyz[rows]
+        pieces = _pieces(p, lo, hi)
+        if not pieces:
+            continue
+        s, e = pieces[0][0], pieces[-1][1]
+        if s > 0:
+            i = int(np.floor(s))
+            out.append(_length(np.r_[p[: i + 1], _at(p, s, -np.inf, np.inf)[None, :]]))
+        if e < len(p) - 1:
+            i = int(np.ceil(e))
+            out.append(_length(np.r_[_at(p, e, -np.inf, np.inf)[None, :], p[i:]]))
+    return out
+
+
+def rejoin_length(strokes: Sequence[float]) -> float:
+    """The shortest part of a microtubule joined back after a stretch outside its volume (Å):
+    longer than the stack's overshoot strokes (:func:`overshoot_strokes`, pooled over its
+    sections) at ``_REJOIN_QUANTILE``; the longest stroke when there are fewer than
+    ``_REJOIN_MIN_STROKES``; 0 (every part joined back) with none."""
+    if not len(strokes):
+        return 0.0
+    if len(strokes) < _REJOIN_MIN_STROKES:
+        return float(max(strokes))
+    return float(np.quantile(np.asarray(strokes, dtype=float), _REJOIN_QUANTILE))
+
+
+def clip_to_volume(
+    coords: np.ndarray, lo: np.ndarray, hi: np.ndarray, px: float, rejoin_min: float = 0.0
+) -> tuple[np.ndarray, OutsideCut | None]:
+    """
+    Cut a graph to its volume: the tomogram has no data outside it, so anything drawn there
+    is an artifact of the tracing.
+
+    Each microtubule keeps the part of its line inside the box ``[lo, hi]`` (Å, x y z; see
+    :func:`volume_box`), ending where the line crosses a face; one whose line never enters
+    the box is removed. One that leaves the volume and comes back keeps its longest part
+    inside, and a neighbouring part joins it, its stretch outside laid on the face, when that
+    part is at least ``rejoin_min`` Å long (:func:`rejoin_length`); the first shorter one ends
+    the microtubule, at the face, on its side. Ids are kept and the rows keep their order. A
+    graph with every point inside is returned unchanged.
+
+    :return: ``(coords, cut)``; ``cut`` is ``None`` when nothing lay outside.
+    """
+    if not len(coords):
+        return coords, None
+    xyz = coords[:, 1:4]
+    inside = np.all((xyz >= lo) & (xyz <= hi), axis=1)
+    if inside.all():
+        return coords, None
+    beyond = np.max(np.maximum(lo - xyz, xyz - hi), axis=1)
+    slices = float(beyond[~inside].max()) / px + 0.5  # past the outer voxel centre's face
+    n_cut = n_removed = n_rejoined = n_dropped = n_points = 0
+    blocks = []
+    for rows, ins in _lines(coords, inside):
+        if ins.all():
+            blocks.append(coords[rows])
+            continue
+        p = xyz[rows]
+        pieces = _pieces(p, lo, hi)
+        lengths = [_length(_span(p, s, e, lo, hi)) for s, e in pieces]
+        if not pieces or max(lengths) == 0.0:
+            n_removed += 1
+            n_points += len(rows)
+            continue
+        best = int(np.argmax(lengths))
+        first = last = best
+        while first > 0 and lengths[first - 1] >= rejoin_min:
+            first -= 1
+        while last < len(pieces) - 1 and lengths[last + 1] >= rejoin_min:
+            last += 1
+        n_dropped += (first > 0) + (last < len(pieces) - 1)
+        n_rejoined += last > first
+        s, e = pieces[first][0], pieces[last][1]
+        line = _span(p, s, e, lo, hi)
+        idx = np.arange(len(p))
+        n_points += int(np.count_nonzero((idx < s) | (idx > e)))  # dropped
+        n_points += int(np.count_nonzero(~ins & (idx > s) & (idx < e)))  # laid on the face
+        n_cut += s > 0 or e < len(p) - 1
+        block = np.empty((len(line), coords.shape[1]), dtype=coords.dtype)
+        block[:, 0] = coords[rows[0], 0]
+        block[:, 1:4] = line
+        blocks.append(block)
+    new = np.concatenate(blocks) if blocks else np.empty((0, coords.shape[1]), coords.dtype)
+    return new, OutsideCut(
+        int(n_cut), int(n_removed), int(n_rejoined), int(n_dropped), int(n_points),
+        float(slices), float(rejoin_min),
+    )
+
+
+def _section_box(img, vol, px_full, force_pixel_size):
+    """The volume's faces (:func:`volume_box`) and pixel size, or ``None`` (no volume, or none
+    known); an Amira volume is opened for its header."""
+    if img is None:
+        return None
+    if vol is None:
+        from pandorica.io.volume import open_volume_file
+
+        vol = open_volume_file(img)  # the header only
+    px = force_pixel_size or px_full or getattr(vol, "pixel_size", None)
+    if not px:
+        return None
+    lo, hi = volume_box(vol, float(px))
+    return lo, hi, float(px)
+
+
+def _clip_sections(sections: list, boxes: list, notes: list[str]) -> None:
+    """Cut every section's graph to its volume (:func:`clip_to_volume`), with one joining-back
+    length for the stack, from all its overshoot strokes."""
+    strokes = []
+    for s, box in zip(sections, boxes):
+        if box is not None:
+            strokes += overshoot_strokes(s.coords, box[0], box[1])
+    rejoin_min = rejoin_length(strokes)
+    for s, box in zip(sections, boxes):
+        if box is None:
+            continue
+        s.coords, s.outside_volume = clip_to_volume(s.coords, *box, rejoin_min=rejoin_min)
+        if s.outside_volume is not None:
+            notes.append(s.outside_volume.note(basename(s.coord_path or s.name)))
 
 
 def _imod_points(
@@ -398,8 +666,7 @@ def _imod_points(
         elif pixel_size is not None:
             if own is not None and abs(own - pixel_size) > 0.01 * own:
                 raise ValueError(
-                    f"{name}: --pixel-size {pixel_size:g} Å differs from the model's own "
-                    f"{own:g} Å"
+                    f"{name}: --pixel-size {pixel_size:g} Å differs from the model's own {own:g} Å"
                 )
             px, source = float(pixel_size), "--pixel-size"
         elif own is not None:
@@ -503,6 +770,7 @@ def load_dataset(
 
     names = _derive_names([_stem(coord or img, i) for i, (img, coord) in enumerate(pairs)])
     sections: list[Section] = []
+    boxes: list = []  # each section's volume faces and pixel size, or None
     load_errors: list[str] = []
     for i, (img, coord) in enumerate(pairs):
         vfmt = volume_format(img) if img is not None else None
@@ -544,6 +812,7 @@ def load_dataset(
                 coord, img, vol, px_full, pixel_size, imod_objects, notes, force_pixel_size
             )
             px_source = src or px_source
+        boxes.append(_section_box(img, vol, px_full, force_pixel_size) if len(coords) else None)
         if force_pixel_size is not None:
             px_full, px_source = float(force_pixel_size), "--force-pixel-size"
         sections.append(
@@ -559,6 +828,8 @@ def load_dataset(
                 pixel_size_source=px_source,
             )
         )
+
+    _clip_sections(sections, boxes, notes)
 
     # Files were found but none yielded usable content (no image volume and no
     # parseable microtubule graph) — explain and suggest the expected layout.

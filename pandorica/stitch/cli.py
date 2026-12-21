@@ -24,6 +24,7 @@ import time
 from contextlib import nullcontext, suppress
 from dataclasses import fields
 from datetime import datetime
+from math import hypot
 from os import makedirs, sep
 from os.path import abspath, basename, join
 
@@ -33,7 +34,7 @@ from pandorica.stitch import stitch as stitch
 from pandorica.stitch import image_warp as imgwarp
 from pandorica.stitch import accel as accel
 from pandorica.stitch.pipeline.parallel import check_not_starting_worker, cut_pool
-from pandorica.stitch.pipeline.stitcher import stitch_sections
+from pandorica.stitch.pipeline.stitcher import refuse_warps, stitch_sections
 from pandorica.stitch.refine import settings as refine_settings
 from pandorica.stitch.refine.start import StartReport, refine_sections
 from pandorica.stitch.report import view
@@ -212,7 +213,8 @@ _HINTS = {
         "30% the cut is not joined.",
     ),
     "rescue": (
-        "Where the image rotation was wrong, the microtubules' rotation was used. Nothing to do.",
+        "Where the image pose was wrong, the microtubules' rotation or shift was used. Nothing to "
+        "do.",
     ),
     "scale-gate": ("Where the image stretch made the match worse, it was dropped. Nothing to do.",),
     "image-only": (
@@ -256,22 +258,35 @@ def _cut_line(
     row: dict,
     *,
     rescue: tuple[float, float] | None = None,
+    rescue_shift_um: float | None = None,
     stretch_dropped: bool = False,
     refused: int = 0,
     rotation_unsure: bool = False,
 ) -> str:
     """One cut's line in the default view (the dense coarse/rel/match/warp/QC table goes to the
     log): a mark (✗ not joined; ! joined with a change worth knowing: the microtubules'
-    rotation used (``rescue``: the image's and the microtubules' angles), the warp left out,
-    joins refused by the crossing guard; ✓ joined), the matched % and what the run did."""
+    pose used (``rescue``: the image's and the new angle; ``rescue_shift_um``: how far the
+    shift was moved, ``None`` when it was not), the warp left out or softened, joins refused by
+    the crossing guard; ✓ joined), the matched % and what the run did."""
     lbl = row["interface"].replace("->", " → ").strip()
     notes = [row["reasons"]] if not row["chained"] and row["reasons"] else []
     warn = False
     if rescue is not None:
-        notes.append(
-            f"the image rotation ({rescue[0]:+.1f}°) was wrong; the microtubules set "
-            f"{rescue[1]:+.1f}°"
-        )
+        turned = abs(rescue[1] - rescue[0]) >= 0.05
+        if rescue_shift_um is None:
+            notes.append(
+                f"the image rotation ({rescue[0]:+.1f}°) was wrong; the microtubules set "
+                f"{rescue[1]:+.1f}°"
+            )
+        elif turned:
+            notes.append(
+                f"the image pose ({rescue[0]:+.1f}°) was wrong; the microtubules set "
+                f"{rescue[1]:+.1f}° and moved the shift {rescue_shift_um:.1f} µm"
+            )
+        else:
+            notes.append(
+                f"the image shift was wrong; the microtubules moved it {rescue_shift_um:.1f} µm"
+            )
         warn = True
     elif rotation_unsure:
         notes.append(
@@ -282,7 +297,20 @@ def _cut_line(
     if stretch_dropped:
         notes.append("image stretch dropped")
     if row["chained"] and not row["warp_ok"]:
-        notes.append("warp left out (too twisty); the volume keeps the rotation and shift")
+        check = row.get("warp_check")
+        why = (
+            "the faces agree better without it"
+            if check is not None and not check["kept"]
+            else "too twisty"
+        )
+        notes.append(f"warp left out ({why}); the volume keeps the rotation and shift")
+        warn = True
+    softened = int(row.get("warp_softened", 0))
+    if softened:
+        notes.append(
+            f"warp follows {softened} join{'' if softened == 1 else 's'} less closely "
+            "(too twisty there)"
+        )
         warn = True
     if refused:
         notes.append(f"crossing guard refused {refused} join{'' if refused == 1 else 's'}")
@@ -853,7 +881,9 @@ def _run_stitch(
     for s in ds.sections:
         _say(f"  {s.name:>16}: {s.n_mts:5d} MTs   {s.describe()}")
     facts["sections"] = [
-        {"name": s.name, "mts": int(s.n_mts), "describe": s.describe()} for s in ds.sections
+        {"name": s.name, "mts": int(s.n_mts), "describe": s.describe()}
+        | ({"outside_volume": s.outside_volume.as_dict()} if s.outside_volume else {})
+        for s in ds.sections
     ]
     for note in ds.notes:
         _say(f"  note: {note}")
@@ -931,8 +961,8 @@ def _run_stitch(
         t = time.perf_counter()
         t_solve = 0.0
         t_coarse = 0.0
+        faces = None  # the faces the warp check reads, for the fill (None: it reads them)
         if use_mt:
-
             finished = {}
 
             def _solve_progress(phase, k, ntot):
@@ -1006,6 +1036,22 @@ def _run_stitch(
                 )
                 t_solve = time.perf_counter() - _ts
 
+            if has_vol:
+                # The image check of each microtubule warp, before anything reads the warps: a
+                # warp the faces agree with worse than with the pose alone, by more than their
+                # noise, is left out as one the guard refuses. The faces are read once, for the
+                # check and the fill.
+                _ts = time.perf_counter()
+                faces = imgwarp.read_faces(ds)
+                result = refuse_warps(
+                    result,
+                    imgwarp.check_mt_warps(
+                        ds, stitch.result_poses(result), stitch.result_warps(result), faces,
+                        pool=pool,
+                    ),
+                )
+                t_solve += time.perf_counter() - _ts
+
             poses = stitch.result_poses(result)
             mt_warps = stitch.result_warps(result)
             chain_pairs = [iface.id_pairs for iface in result.base.interfaces]
@@ -1014,6 +1060,8 @@ def _run_stitch(
             interface_guard = [
                 iface.confidence.get("join_guard") for iface in result.base.interfaces
             ]
+            # How many joins each exported warp follows less closely, for the record.
+            interface_softened = [int(iface.warp.softened) for iface in result.base.interfaces]
             # Chain on match trustworthiness, NOT the full QC: an interface whose warp is
             # too twisty to apply to pixels (rejected) but whose MT matches are coherent
             # is still safe to CONNECT. The volume already falls back to coarse for the
@@ -1031,7 +1079,7 @@ def _run_stitch(
             _say("--- Joints ---")
             _explain("joints")
             rows = stitch.interface_rows(result, ds)
-            rescued = {r[0]: r for r in result.rescues}
+            rescued = {r.k: r for r in result.rescues}
             gated = {g[0] for g in result.scale_gates}
             for k, row in enumerate(rows):
                 _dev(
@@ -1049,17 +1097,38 @@ def _run_stitch(
                         if row["chained"] and not row["qc_ok"]
                         else ""
                     )
+                    + (
+                        f"  [warp passed after softening {row['warp_softened']} joins]"
+                        if row["warp_softened"]
+                        else ""
+                    )
                 )
                 rescue = rescued.get(k)
                 _clean(
                     _cut_line(
                         row,
-                        rescue=None if rescue is None else (rescue[1], rescue[2]),
+                        rescue=None if rescue is None else (rescue.image_angle, rescue.new_angle),
+                        rescue_shift_um=(
+                            None
+                            if rescue is None or rescue.shift is None
+                            else hypot(*rescue.shift) / 1e4
+                        ),
                         stretch_dropped=k in gated,
                         refused=len((interface_guard[k] or {}).get("refused", [])),
                         rotation_unsure=bool(row["hybrid_flag"])
                         or image_cuts.get(row["interface"].strip(), {}).get("flagged", False),
                     )
+                )
+            refused_by_image = [
+                row["interface"].strip()
+                for row in rows
+                if row["warp_check"] is not None and not row["warp_check"]["kept"]
+            ]
+            if refused_by_image:
+                _say(
+                    f"  microtubule warp left out at {len(refused_by_image)} cut(s), where the "
+                    "faces agree better with the rotation and shift alone: "
+                    + ", ".join(refused_by_image)
                 )
             for k, pairs in enumerate(chain_pairs):
                 label = ds.interface_label(k).replace("->", " → ")
@@ -1070,13 +1139,31 @@ def _run_stitch(
                     "chained": bool(row["chained"]),
                     "match": float(row["match_frac"]),
                     "warp_ok": bool(row["warp_ok"]),
+                    "warp_softened": int(row["warp_softened"]),
                     "rotation_deg": float(row["coarse_deg"]),
                     "image_flagged": bool(row["hybrid_flag"])
                     or image_cuts.get(row["interface"].strip(), {}).get("flagged", False),
                     "pairs": len(chain_pairs[k]),
                     "reasons": row["reasons"],
+                    **({"warp_check": row["warp_check"]} if row["warp_check"] else {}),
                 }
                 for k, row in enumerate(rows)
+            ]
+            # What the final warp fitted and the image check of it, for the record.
+            interface_warp = [
+                {
+                    key: iface.confidence[name]
+                    for key, name in (
+                        ("face_share", "warp_face_share"),
+                        ("face_share_fit", "warp_face_share_fit"),
+                        ("face_share_se", "warp_face_share_se"),
+                        ("smoothing", "warp_smoothing_cv"),
+                        ("image_check", "warp_image_check"),
+                    )
+                    if name in iface.confidence
+                }
+                or None
+                for iface in result.base.interfaces
             ]
             for line in _guard_lines(
                 interface_guard, [ds.interface_label(k) for k in range(len(ds) - 1)]
@@ -1105,28 +1192,37 @@ def _run_stitch(
             if result.rescues:
                 _say("")
                 _say(
-                    f"--- MT rotation rescue: {len(result.rescues)} interface(s) where "
-                    "the image coarse rotation failed (the dense MTs re-estimated it) ---"
+                    f"--- Pose rescue: {len(result.rescues)} interface(s) where the image pose "
+                    "failed (the dense MTs re-estimated it) ---"
                 )
                 _explain("rescue")
-                for k, img_a, mt_a, img_m, mt_m, aniso in result.rescues:
+                for r in result.rescues:
                     aniso_s = (
-                        f"  aniso=({aniso[0]:.3f},{aniso[1]:.3f})" if aniso is not None else ""
+                        f"  aniso=({r.aniso[0]:.3f},{r.aniso[1]:.3f})"
+                        if r.aniso is not None
+                        else ""
+                    )
+                    shift_s = (
+                        f", shift moved {hypot(*r.shift) / 1e4:.1f} µm"
+                        if r.shift is not None
+                        else ""
                     )
                     _say(
-                        f"  {ds.interface_label(k):>16}: image {img_a:+.1f}° "
-                        f"(match {img_m * 100:.0f}%)  ->  MT {mt_a:+.1f}° "
-                        f"(match {mt_m * 100:.0f}%){aniso_s}"
+                        f"  {ds.interface_label(r.k):>16}: image {r.image_angle:+.1f}° "
+                        f"(match {r.image_match * 100:.0f}%)  ->  {r.source} {r.new_angle:+.1f}°"
+                        f"{shift_s} (match {r.new_match * 100:.0f}%){aniso_s}"
                     )
             facts["rescues"] = [
                 {
-                    "label": ds.interface_label(k).replace("->", " → "),
-                    "image_deg": float(img_a),
-                    "image_match": float(img_m),
-                    "mt_deg": float(mt_a),
-                    "mt_match": float(mt_m),
+                    "label": ds.interface_label(r.k).replace("->", " → "),
+                    "image_deg": float(r.image_angle),
+                    "image_match": float(r.image_match),
+                    "mt_deg": float(r.new_angle),
+                    "mt_match": float(r.new_match),
+                    "source": r.source,
+                    "shift_um": None if r.shift is None else hypot(*r.shift) / 1e4,
                 }
-                for k, img_a, mt_a, img_m, mt_m, _ in result.rescues
+                for r in result.rescues
             ]
 
             if result.scale_gates:
@@ -1179,6 +1275,8 @@ def _run_stitch(
             chain_accepted = None
             chain_fit = None
             interface_guard = None
+            interface_softened = None
+            interface_warp = None
             facts["cuts"] = [
                 {
                     "label": ds.interface_label(k).replace("->", " → "),
@@ -1208,6 +1306,7 @@ def _run_stitch(
         # --- image-fill (MT-free regions; also the fine warp for image-only) --- #
         image_warps = None
         fill_outcomes = None
+        fill_checks = None
         t_fill = 0.0
         if not image_fill:
             facts["image_fill"] = {"reason": "off (--no-image-fill)"}
@@ -1217,25 +1316,42 @@ def _run_stitch(
         if image_fill and has_vol:
             journal.begin("image-fill", "Image fill", header=False)
             t = time.perf_counter()
+            # The fill is held at zero at both ends of every join the export makes.
+            fill_joins = (
+                None
+                if chain_pairs is None
+                else [
+                    list(pairs) if ok else []
+                    for pairs, ok in zip(chain_pairs, chain_accepted, strict=True)
+                ]
+            )
             fill = imgwarp.image_residual_warps(
                 ds,
                 poses,
                 mt_warps=mt_warps,
                 method=method,
                 omega_max=warp_omega,
+                joins=fill_joins,
+                faces=faces,
                 progress=lambda m, fr: None,
                 pool=pool,
             )
             image_warps = fill.warps
             fill_outcomes = [str(o) for o in fill.outcomes]
+            fill_checks = [None if d is None else d.as_dict() for d in fill.details]
             facts["image_fill"] = {"outcomes": fill_outcomes}
+            if fill.spread is not None:
+                facts["image_fill"]["scrambled_spread"] = fill.spread.as_dict()
             t_fill = time.perf_counter() - t
             _say(f"--- Image-fill: {fill.summary()} (metric={method}) ---")
             _explain("fill" if use_mt else "fill-image-only")
             _say(f"  settings: {fill.settings.describe()}")
             for note in fill.notes():
                 _say(f"  note: {note}")
+            for line in fill.cut_lines([ds.interface_label(k) for k in range(len(ds.names) - 1)]):
+                _dev(f"  {line}")
             _say("")
+        faces = None  # the export reads the volumes itself: free the faces before it
         rep["pool"] = None
 
     # --- export ------------------------------------------------------------ #
@@ -1287,6 +1403,9 @@ def _run_stitch(
             warn=journal.warn,
             seams=rep["seams"],
             interface_fill=fill_outcomes,
+            interface_softened=interface_softened,
+            interface_warp=interface_warp,
+            interface_fill_check=fill_checks,
             share=None if sharing is None else sharing.export_hooks(),
             replay=args["replay"],
         )
