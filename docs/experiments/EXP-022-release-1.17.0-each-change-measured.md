@@ -130,8 +130,8 @@ each that could change an output had its own full check against the kept state.
 
 | Finding | Fix | Check |
 |---|---|---|
-| The face fit gives a joined pair lying near the face (rising less than 1 in 4) the capped slope, 4:1, in a direction set by the sign of its tiny z part; such a pair also weighs about 100 times a slanted one in the share fit (on a test, a few of them pulled a cut's share from 1 to 0.64) | the share fitted only on the slanted pairs (the others still moved): **not shipped** | MIXED: 8 seams agree better and 6 worse, most where a fill was switched on or off (case 2, cut 20→21: 0.066 → 0.039); the curated joins the same, one curated seam's tip gap 148 → 165 Å; flagged for the maintainer |
-| (the same) | such a pair keeps its tips (slope 0), which also takes it out of the share fit: **not shipped** | MIXED, mostly worse: 13 seams better, 30 worse (23 agree worse, 7 tip gaps longer, on every test stack: FemalePN cut 12→13 74 → 99 Å); the curated joins the same. On real data the capped slope does better than none; flagged for the maintainer |
+| The face fit gives a joined pair lying near the face (rising less than 1 in 4) the capped slope, 4:1, in a direction set by the sign of its tiny z part; such a pair also weighs about 100 times a slanted one in the share fit (on a test, a few of them pulled a cut's share from 1 to 0.64) | the share fitted only on the slanted pairs (the others still moved): **not shipped** | MIXED: 8 seams agree better and 6 worse, most where a fill was switched on or off (case 2, cut 20→21: 0.066 → 0.039); the curated joins the same, one curated seam's tip gap 148 → 165 Å; dropped by the maintainer |
+| (the same) | such a pair keeps its tips (slope 0), which also takes it out of the share fit: **not shipped** | MIXED, mostly worse: 13 seams better, 30 worse (23 agree worse, 7 tip gaps longer, on every test stack: FemalePN cut 12→13 74 → 99 Å); the curated joins the same. On real data the capped slope does better than none; dropped by the maintainer |
 | An Amira graph drawn from its volume's first voxel, not at the BoundingBox origin, lost every microtubule as outside the volume (1.15.0 loaded it) | the placement that fits more points is taken, with a note; a section that loses more than half its microtubules gets a warning | IDENTICAL, with the clean-ups below (one full check): the test stacks and cases hold none of these inputs; a test on each |
 | A coordinate that is not a number removed its whole microtubule and wrote NaN into the record | the point is dropped on its own | as above |
 | How far points lay outside was counted in x's spacing, plus half a voxel | in voxels of each axis, past the face (`voxels_beyond`) | as above |
@@ -154,8 +154,8 @@ and `dropped/`. Three proposals wait for the maintainer: choosing the fill's smo
 on the held-out half of the face; keeping a fill only in the regions where it helps (case 1, cut
 7→8: the fill raises the whole face 0.020 → 0.075 while it spoils the top-right quarter); and an
 image check on a shift-vote rescue at a cut that is not joined (case 3: one such move put the pose
-0.7 µm off on 21% of ends matched). From the second review, also for the maintainer: the face fit's
-near-flat pairs (both fixes above came out mixed; `qc-faceflat-share-on-slanted-pairs.patch`,
-`qc-facekeep-flat-pairs-keep-tips.patch`); the shift vote's gate, which two unrelated faces also
-pass (what decides is the margins after it; it goes with the image check on a shift-vote rescue
-above); and the jog limit, which can only allow longer jogs than the fixed one did.
+0.7 µm off on 21% of ends matched). The maintainer dropped both face-fit fixes of the second review
+(the capped slope stays; patches in `dropped/`). From the second review, also for the maintainer:
+the shift vote's gate, which two unrelated faces also pass (what decides is the margins after it;
+it goes with the image check on a shift-vote rescue above); and the jog limit, which can only allow
+longer jogs than the fixed one did.

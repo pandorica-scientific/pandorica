@@ -131,7 +131,8 @@ one, whose cut stays "not joined".
     loses 6 of the curated stack's true joins while dropping 19 predictions. Not yet explained.
     A joined pair lying near the face (rising less than 1 in 4) is moved to its face along a
     slope capped at 4:1, in a direction its tiny z part sets, and weighs more than a slanted
-    pair in the fit of the share; two fixes, measured alone, came out mixed (EXP-022).
+    pair in the fit of the share; two fixes, measured alone, came out mixed and were dropped
+    (EXP-022).
   * *📝 Docs*: the READMEs, the plain-language tour, the workflow page, the stitch map and the
     development life cycle describe 1.17.0; the measurements are in EXP-022.
 

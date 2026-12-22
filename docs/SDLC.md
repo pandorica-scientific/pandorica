@@ -92,9 +92,10 @@ oldest supported Python (3.11) before the pull request: the local environment is
 accepts a type annotation naming a class defined further down the file, and 3.11 does not. With the
 pull request open, three more fresh reviewers on Fable read the whole branch again (the pipeline,
 the inputs, the documents). Their fixes went in the same way, each with a test that failed first
-and each that could change an output with its own full check; one that came out mixed waits as a
-flagged patch. A production scan then removed what no run reaches, and the documents were checked
-against the code once more.
+and each that could change an output with its own full check; the two that came out mixed were
+dropped by the maintainer. A production scan then removed what no run reaches, and the documents
+were checked against the code once more. A review comment on the pull request was checked claim by
+claim before anything was changed; what it got wrong was answered in the pull request.
 
 ## Branches and versions
 
@@ -136,6 +137,8 @@ gitGraph
     commit id: "shift-vote test"
     commit id: "second review fixes"
     commit id: "docs and clean-up 1.17.0"
+    commit id: "review comment fixes"
+    commit id: "maintainer's decisions"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass

@@ -301,7 +301,8 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    cross the cut at a slant, so each joined tip is first moved to its face along the pair's
    slant, by a share fitted per cut with an affine map between the pairs (clipped to 0–1.5).
    The slope is capped at 4:1 (`_FACE_MIN_Z`), so a pair lying nearer the face is moved along
-   4:1, in a direction the sign of its small z part sets (two fixes came out mixed, EXP-022).
+   4:1, in a direction the sign of its small z part sets (two fixes came out mixed and were
+   dropped, EXP-022).
    *Smoothing by cross-validation* (`warp.cross_validated_smoothing`): the ladder starts at
    the smoothing that predicts held-out joins best (3 folds; 0, 1, 5, 20, 100, 500, then five
    times more each step while the miss still falls). *Softening* (`_soften_locally`): where
