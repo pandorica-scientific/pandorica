@@ -35,8 +35,7 @@ def _ellipse_mask(angle_deg, axes=(120, 75), h=400, w=400):
 def test_contour_branches_recover_rotation_magnitude():
     sig_f = cr._radial_signature(_ellipse_mask(0))
     sig_m = cr._radial_signature(_ellipse_mask(30))  # same ellipse, rotated +30°
-    branches, corr = cr._contour_branches(sig_f, sig_m)
-    assert corr > 0.9  # same shape -> strong signature match
+    branches = cr._contour_branches(sig_f, sig_m)
     # one branch undoes the +30° (≈ -30°); the two branches are ≈180° apart (the
     # ellipse is 2-fold symmetric, hence the flip ambiguity the blobs must resolve).
     assert min(abs(_wrap(b - (-30.0))) for b in branches) < 5.0

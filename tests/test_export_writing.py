@@ -55,7 +55,7 @@ def _reference(ds, poses, warps, path, *, gpu=None, chunk=2):
     px = sec0.pixel_size
     h, w = first.shape[1], first.shape[2]
     poses_px = [st.pose_to_pixel(p, px) for p in poses]
-    hc, wc, offset = st._corner_bbox(poses_px, h, w)
+    hc, wc, offset = st._corner_bbox(poses_px, [(h, w)] * len(poses_px))
     yy, xx = np.meshgrid(np.arange(hc), np.arange(wc), indexing="ij")
     out_pts = np.column_stack([xx.ravel(), yy.ravel()]).astype(np.float32)
     grid = st._CanvasGrid((hc, wc), 8)

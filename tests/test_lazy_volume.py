@@ -258,13 +258,12 @@ def test_lazy_volume_bad_keys(tmp_path):
 # Section.open_volume and face_slab on a lazy volume
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("face", ["top", "bottom"])
-@pytest.mark.parametrize("invert_z", [False, True])
 @pytest.mark.parametrize("n", [1, 3, 100])
-def test_face_slab_lazy_equals_array(tmp_path, face, invert_z, n):
+def test_face_slab_lazy_equals_array(tmp_path, face, n):
     lv = LazyAmiraVolume(_write_lattice(tmp_path, "byte", shape=(11, 13, 17)), downscale=2)
-    got = geo.face_slab(lv, face, n, invert_z)
+    got = geo.face_slab(lv, face, n)
     assert isinstance(got, np.ndarray)
-    assert np.array_equal(got, geo.face_slab(np.asarray(lv), face, n, invert_z))
+    assert np.array_equal(got, geo.face_slab(np.asarray(lv), face, n))
 
 
 def test_face_slab_reads_only_the_face(tmp_path, monkeypatch):
@@ -370,7 +369,7 @@ def test_coarse_and_image_fill_do_not_load_whole_volumes(tmp_path, monkeypatch):
         io.Section, "load_volume", lambda *a, **k: pytest.fail("whole volume loaded")
     )
     assert len(_coarse(ds)) == 2
-    faces = iw._faces(ds, 4, 2, False)
+    faces = iw._faces(ds, 4, 2)
     assert faces[0][0].shape == (64, 64) and faces[1][1].shape == (64, 64)
 
 

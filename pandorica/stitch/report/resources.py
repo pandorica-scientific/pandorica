@@ -99,14 +99,6 @@ def process_io(pid: int) -> tuple[int, int] | None:
     return None if read is None else (read, written)
 
 
-def process_memory(pid: int) -> int | None:
-    """Memory a process uses (physical footprint on macOS, resident size elsewhere)."""
-    try:
-        return _process_stats(pid)[0]
-    except (psutil.Error, OSError):
-        return None
-
-
 def _gpu_bytes(device: str) -> int | None:
     """Graphics memory in use, only on a device the run uses and only once torch is loaded (a
     reading never starts the device)."""

@@ -58,7 +58,7 @@ class _Stop(Exception):
 @pytest.mark.parametrize("with_volumes", [False, True])
 def test_run_stitch_passes_the_section_names(monkeypatch, tmp_path, with_volumes):
     from pandorica.stitch import cli as stitch_cli
-    from pandorica.stitch import image_pose
+    from pandorica.stitch import contrast, image_pose
     from pandorica.stitch.dataset import Dataset, Section
     from pandorica.stitch.transform.solver import IDENTITY
 
@@ -85,6 +85,7 @@ def test_run_stitch_passes_the_section_names(monkeypatch, tmp_path, with_volumes
     monkeypatch.setattr(stitch_cli, "stack_formats_line", lambda ds: "amira")
     monkeypatch.setattr(stitch_cli, "stitch_sections", capture)
     monkeypatch.setattr(image_pose, "image_only_poses", lambda ds, **kw: [IDENTITY] * len(ds))
+    monkeypatch.setattr(contrast, "check_contrast", lambda *a, **k: None)  # no volume files
     with pytest.raises(_Stop):
         stitch_cli.run_stitch(str(tmp_path), str(tmp_path / "out"), log=lambda line: None)
     assert seen["section_names"] == ["sec00", "sec01", "sec02"]

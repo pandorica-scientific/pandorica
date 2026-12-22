@@ -20,6 +20,13 @@ import numpy as np
 # Per-method config: (face pre-processing, similarity metric).
 _METHODS = {"ncc": ("clahe", "ncc"), "grad": ("grad", "ncc"), "mi": (None, "mi")}
 
+# A cell is matched only if its moving window's spread is at least this share of the face's own
+# pixel noise (:func:`face_noise`), so faces in 8-bit, 16-bit or floating-point grey values are
+# judged alike. On the 8-bit test stacks and shared cases (noise 11-21 grey levels) it is 3-6
+# grey levels, and no window there is that flat.
+_MIN_TEXTURE = 0.3
+_NOISE_SAMPLE = 7  # every 7th data pixel is enough for the median
+
 
 def _prep(img: np.ndarray, mode: str | None) -> np.ndarray:
     """Pre-process a face: 'clahe' (contrast-eq), 'grad' (edges), or raw."""
@@ -33,6 +40,19 @@ def _prep(img: np.ndarray, mode: str | None) -> np.ndarray:
         u = np.clip((img - lo) / max(hi - lo, 1e-6) * 255.0, 0, 255).astype(np.uint8)
         return cv2.createCLAHE(2.0, (8, 8)).apply(u).astype(np.float32)
     return img
+
+
+def face_noise(img: np.ndarray) -> float:
+    """A face's pixel noise in its own grey values: 1.4826 times the median absolute deviation
+    of the face minus its 1-pixel Gaussian, over its data (pixels not exactly 0, the padding of
+    a resampled face). 0 for a face with fewer than 100 data pixels."""
+    img = np.asarray(img, np.float32)
+    data = img != 0
+    if data.sum() < 100:
+        return 0.0
+    r = (img - cv2.GaussianBlur(img, (0, 0), 1.0, borderType=cv2.BORDER_REFLECT))[data]
+    r = r[::_NOISE_SAMPLE] if r.size > 100 * _NOISE_SAMPLE else r
+    return float(1.4826 * np.median(np.abs(r - np.median(r))))
 
 
 def _mi(a: np.ndarray, b: np.ndarray, bins: int = 32) -> float:
@@ -107,6 +127,10 @@ def _cell_work(cyx):
     cy, cx = cyx
     half, search = c["half"], c["search"]
     sl = (slice(cy - half, cy + half), slice(cx - half, cx + half))
+    if min(c["mov_raw"][sl].shape) == 0:
+        # The cells sit on the fixed face; a moving face smaller by more than a window and its
+        # search (a binned or cropped section) has no pixels under this one: nothing to match.
+        return None
     tmask = None
     if c["mask"] is not None:
         free = ~c["mask"][sl]
@@ -138,7 +162,7 @@ def block_match(
     half: int = 64,
     search: int = 16,
     min_peakiness: float = 4.0,
-    min_std: float = 5.0,
+    min_texture: float = _MIN_TEXTURE,
     min_free: float = 0.3,
     workers: int = 1,
 ):
@@ -149,7 +173,9 @@ def block_match(
     gradient/edge maps), ``'mi'`` (mutual information). Confidence is a
     metric-agnostic **peakiness** ``(peak − median)/std``. When ``mask`` (True = MT)
     is given a big window may overlap MTs — similarity uses only its MT-free pixels
-    (cell kept if ≥ ``min_free`` free with texture ≥ ``min_std``).
+    (cell kept if ≥ ``min_free`` free). A cell is matched only if the spread of its moving
+    window (its free pixels) is at least ``min_texture`` times the moving face's pixel noise
+    (:func:`face_noise`), whatever the face's grey-value range.
 
     Cells are placed where a window and its whole search region lie inside the face; a face
     smaller than ``2 * (half + search)`` on a side has no cell and gives no matches.
@@ -168,6 +194,8 @@ def block_match(
     mov_p = _prep(moving, prep)
     mov_p = mov_p - float(mov_p.mean())
     mov_raw = np.asarray(moving, np.float32)
+    # a flat window (spread 0) is never matched, even on a face with no measurable noise
+    min_std = max(min_texture * face_noise(mov_raw), 1e-12)
     h, w = fixed.shape
     reach = half + search  # a cell's window plus its search region, each side of the centre
     if min(h, w) < 2 * reach:

@@ -74,8 +74,7 @@ def _record(weak=0, drawn=0, refused_at=None, names=NAMES):
             "start": {"copies": [], "short": [], "overlaps": [], "break_joins": [],
                       "smoothed_points": 66, "threshold_A": 30.0},
             "end": {"break_joins": [[0, 1, 0, 2, 1]] * 2, "gap_joins": [[0]] * (weak + drawn),
-                    "gap_density": gaps, "short": [], "overlaps": [], "smoothed_points": 445,
-                    "whole_chains": False},
+                    "gap_density": gaps, "short": [], "overlaps": [], "smoothed_points": 445},
         },
     }  # fmt: skip
 
@@ -118,6 +117,50 @@ def test_a_flagged_rotation_the_microtubules_confirmed_is_checked_not_to_check()
     (item,) = v["verdict"]["checked"]
     assert item["bold"] == "Rotation at 2 cuts"
     assert "60–73% of ends matched" in item["rest"]
+
+
+@pytest.mark.parametrize(
+    "rescue, bold, rest",
+    [
+        (
+            {"source": "MT", "shift_um": None},
+            "sec10 → sec11 turned by -0.7°",
+            "the microtubules' rotation matched 84%",
+        ),
+        (
+            {"source": "image + shift", "shift_um": 2.3},
+            "sec10 → sec11 shifted by 2.3 µm",
+            "the shift where most microtubule ends meet joined 84%",
+        ),
+        (
+            {"source": "MT + shift", "shift_um": 1.1},
+            "sec10 → sec11 turned by -0.7° and shifted by 1.1 µm",
+            "the microtubules' rotation, with the shift where most ends meet, joined 84%",
+        ),
+    ],
+)
+def test_a_pose_rescue_is_checked(rescue, bold, rest):
+    j = _journal(names=NAMES[:3])
+    j.facts["rescues"] = [
+        {
+            "label": "sec10 → sec11",
+            "image_deg": -131.5,
+            "image_match": 0.13,
+            "mt_deg": -0.7,
+            "mt_match": 0.84,
+            **rescue,
+        }
+    ]
+    (item,) = view.build_view(j)["verdict"]["checked"]
+    assert item["bold"] == bold
+    assert rest in item["rest"]
+
+
+def test_a_softened_warp_is_checked():
+    cuts = [{**_cut(0), "warp_softened": 3}, _cut(1)]
+    (item,) = view.build_view(_journal(cuts=cuts, names=NAMES[:3]))["verdict"]["checked"]
+    assert item["bold"].endswith("warp softened")
+    assert "following 3 joins less closely" in item["rest"]
 
 
 def test_a_cut_not_joined_is_to_check():
@@ -307,3 +350,28 @@ def test_a_seam_keeper_that_failed_shows_no_bars_and_no_graph_numbers():
     k.enabled = False
     v = view.build_view(j, seams=k)
     assert (v["seams"], v["stack"], v["graph"]) == (None, None, None)
+
+
+def test_a_warp_the_image_check_refused_is_checked():
+    check = {"pose": 0.081, "warp": 0.055, "kept": False}
+    cuts = [{**_cut(0, warp_ok=False), "warp_check": check}, _cut(1)]
+    j = _journal(cuts=cuts, names=NAMES[:3])
+    (item,) = view.build_view(j)["verdict"]["checked"]
+    assert item["bold"].endswith("warp left out")
+    assert "agreed better with the rotation and shift alone (0.081 against 0.055" in item["rest"]
+    rows = view._cut_rows(j, None)
+    assert rows[0]["warp"] == "left out: faces agree better without it"
+    assert rows[1]["warp"] == "applied"
+
+
+def test_the_fill_line_names_cuts_that_keep_the_rotation_and_shift():
+    check = {"pose": 0.081, "warp": 0.055, "noise": 0.004, "kept": False}
+    cuts = [{**_cut(0, warp_ok=False), "warp_check": check}, _cut(1)]
+    j = _journal(cuts=cuts, names=NAMES[:3])
+    j.facts["image_fill"] = {"outcomes": ["not shown to help", "filled"]}
+    items = view.build_view(j)["verdict"]["checked"]
+    (fill,) = [i for i in items if i["bold"] == "Image fill"]
+    assert fill["rest"] == (
+        " used at 1 of 2 cuts; at the other 1 the volume follows the microtubule warp, or the "
+        "rotation and shift alone at 1 of them (1 not shown to help)."
+    )

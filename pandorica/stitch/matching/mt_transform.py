@@ -13,6 +13,7 @@ most likely to be true correspondences.
 """
 
 import numpy as np
+from scipy.stats import wilcoxon
 
 
 def _weights(n: int, weights) -> np.ndarray:
@@ -77,3 +78,34 @@ def fit_affine_2d(ref_xy, mov_xy, weights=None):
     M = np.column_stack([mov, np.ones(len(mov))])
     a, *_ = np.linalg.lstsq(M * sw, ref * sw, rcond=None)  # (3, 2): ref ≈ M @ a
     return a[:2].T, a[2]
+
+
+def stretch_predicts_better(
+    ref_xy, mov_xy, *, folds: int = 3, seed: int = 0, alpha: float = 1e-3
+) -> bool:
+    """Whether a full affine predicts held-out pairs better than a rigid fit (rotation and
+    shift), both mapping ``mov_xy`` onto ``ref_xy``: each pair's
+    miss when held out (``folds`` folds of a fixed random split), the rigid fit's larger by a
+    one-sided paired Wilcoxon test at ``alpha``. Compare with what is used when the stretch is
+    not: a stretch the pairs only seem to show (the affine's extra terms fitted to noise)
+    predicts held-out pairs no better. ``False`` with fewer than 4 pairs a fold, or with no
+    difference at all.
+    """
+    ref, mov = np.asarray(ref_xy, float), np.asarray(mov_xy, float)
+    n = len(ref)
+    if n < 4 * folds:
+        return False
+    fold = np.random.default_rng(seed).permutation(n) % folds
+    miss_aff, miss_rigid = np.empty(n), np.empty(n)
+    for f in range(folds):
+        train, test = fold != f, fold == f
+        lin, t = fit_affine_2d(ref[train], mov[train])
+        miss_aff[test] = np.linalg.norm(mov[test] @ lin.T + t - ref[test], axis=1)
+        ang, tx, ty, _ = fit_rigid_transform_2d(ref[train], mov[train], allow_scale=False)
+        c, s = np.cos(np.radians(ang)), np.sin(np.radians(ang))
+        pred = mov[test] @ np.array([[c, -s], [s, c]]).T + (tx, ty)
+        miss_rigid[test] = np.linalg.norm(pred - ref[test], axis=1)
+    diff = miss_rigid - miss_aff
+    if not np.any(diff != 0):
+        return False
+    return bool(wilcoxon(diff, alternative="greater").pvalue < alpha)

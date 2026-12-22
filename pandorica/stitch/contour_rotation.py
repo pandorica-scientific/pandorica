@@ -128,9 +128,9 @@ def _radial_signature(mask: np.ndarray, nbins: int = 360) -> np.ndarray | None:
     return sig / sig.mean()
 
 
-def _contour_branches(sig_fixed: np.ndarray, sig_moving: np.ndarray) -> tuple[list[float], float]:
+def _contour_branches(sig_fixed: np.ndarray, sig_moving: np.ndarray) -> list[float]:
     """
-    Two 180°-separated rotation candidates + shape-match quality, from the signatures.
+    Two 180°-separated rotation candidates, from the signatures.
 
     The circular cross-correlation of the two radial signatures peaks at the rotation
     aligning ``moving`` onto ``fixed``. A near-2-fold-symmetric outline yields two
@@ -144,8 +144,7 @@ def _contour_branches(sig_fixed: np.ndarray, sig_moving: np.ndarray) -> tuple[li
     k1 = int(corr.argmax())
     sep = np.abs(((np.arange(n) - k1 + n // 2) % n) - n // 2)
     k2 = int(np.where(sep >= 90, corr, -9.0).argmax())
-    branches = [_wrap(k1 * 360.0 / n), _wrap(k2 * 360.0 / n)]
-    return branches, float(corr[k1])
+    return [_wrap(k1 * 360.0 / n), _wrap(k2 * 360.0 / n)]
 
 
 def _detect_organelles(
@@ -207,7 +206,6 @@ class ContourRotationEstimate:
 
     angle: float  # resolved rotation to apply to moving to align onto fixed
     branches: tuple[float, float]  # the two 180°-separated contour candidates
-    shape_corr: float  # contour-signature correlation (magnitude-match quality)
     flip_ratio: float  # organelle-vote margin between branches (sign confidence)
     flagged: bool  # weak flip / few blobs → needs human review
     source: str  # "contour+blob" | "contour+weakflip"
@@ -243,7 +241,7 @@ def contour_rotation(
     sig_m = _radial_signature(mask_m)
     if sig_f is None or sig_m is None:
         return None
-    branches, shape_corr = _contour_branches(sig_f, sig_m)
+    branches = _contour_branches(sig_f, sig_m)
 
     pf = _detect_organelles(fixed, mask_f, topn_blobs)
     pb = _detect_organelles(moving, mask_m, topn_blobs)
@@ -252,7 +250,6 @@ def contour_rotation(
         return ContourRotationEstimate(
             angle=branches[0],
             branches=(branches[0], branches[1]),
-            shape_corr=shape_corr,
             flip_ratio=1.0,
             flagged=True,
             source="contour+weakflip",
@@ -262,7 +259,6 @@ def contour_rotation(
     return ContourRotationEstimate(
         angle=angle,
         branches=(branches[0], branches[1]),
-        shape_corr=shape_corr,
         flip_ratio=flip_ratio,
         flagged=flagged,
         source="contour+blob" if not flagged else "contour+weakflip",

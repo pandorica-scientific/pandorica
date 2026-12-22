@@ -17,6 +17,7 @@ from click.testing import CliRunner
 from pandorica import cli
 from pandorica.io.amira import write_spatial_graph
 from pandorica.stitch import cli as stitch_cli
+from pandorica.stitch import contrast
 from pandorica.stitch.cli import run_stitch
 from pandorica.stitch.dataset import Dataset, Section
 from pandorica.stitch.report.journal import strip_time
@@ -144,6 +145,7 @@ def _memory_stack(tmp_path, monkeypatch, pieces, with_volumes=False):
         stitch_cli, "load_dataset", lambda *a, **k: Dataset(str(tmp_path), sections)
     )
     monkeypatch.setattr(stitch_cli, "stack_formats_line", lambda ds: "amira")
+    monkeypatch.setattr(contrast, "check_contrast", lambda *a, **k: None)  # no volume files
 
 
 def _line(i: int, length: float) -> np.ndarray:

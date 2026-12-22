@@ -464,18 +464,14 @@ class VolumeSource:
         self.volumes = list(volumes)
 
     def __call__(self, section_index: int, lo, hi, lenient: bool):
-        from pandorica.io._raw import ZIndexedVolume
-
         vol = self.volumes[section_index]
         if vol is None:
             raise ValueError(f"no volume was given for section {section_index}, which has slices")
         (z0, y0, x0), (z1, y1, x1) = (tuple(int(v) for v in p) for p in (lo, hi))
         if hasattr(vol, "crop") and getattr(vol, "downscale", 1) == 1:
             block, _ = vol.crop((z0, y0, x0), (z1, y1, x1))
-        elif isinstance(vol, ZIndexedVolume):
-            block = vol[z0:z1][:, y0:y1, x0:x1]
-        else:
-            block = vol[z0:z1, y0:y1, x0:x1]
+        else:  # whole slices, then the box: every reader and view takes a slice of slices
+            block = np.asarray(vol[z0:z1])[:, y0:y1, x0:x1]
         return np.asarray(block), None
 
 

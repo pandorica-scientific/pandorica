@@ -19,7 +19,13 @@ from pandorica.stitch import image_warp as iw
 from pandorica.stitch.dataset import Dataset, Section
 from pandorica.stitch.pipeline import core, parallel as par
 from pandorica.stitch.pipeline.stitcher import stitch_sections
-from pandorica.stitch.transform.solver import IDENTITY, linear_part, pose_from_matrix
+from pandorica.stitch.transform.solver import (
+    IDENTITY,
+    compose_poses,
+    linear_part,
+    make_pose,
+    pose_from_matrix,
+)
 from tests.rounding import EXACT, assert_same_values
 from tests.test_warps_to_coarse import _coarse_chain, _stack, _wavy
 
@@ -359,12 +365,15 @@ def test_the_re_warp_after_a_rescue_names_its_cuts(monkeypatch):
         return real(*args, **kwargs)
 
     monkeypatch.setattr(stitcher, "warp_cuts", spy)
+    # The rescue's decision is replaced by one that corrects the cut: on this dense synthetic
+    # cloud a wrong pose keeps most ends joined, so no real decision is certain to change it.
     gt = _coarse_chain(2)
-    coords = _stack(gt, m=45, seed=5, spread=(60.0, 60.0))
-    R, t = linear_part(gt[1]), np.array([gt[1].tx, gt[1].ty])
-    S, c0 = np.diag([1.16, 0.97]), np.array([5000.0, 0.0])
-    bad = [gt[0], pose_from_matrix(R @ S, R @ ((np.eye(2) - S) @ c0) + t)]
-    assert stitch_sections(coords, coarse_poses=bad, section_names=["a", "b"], workers=1).rescues
+    coords = _stack(gt, m=40, seed=7)
+    bad = [gt[0], compose_poses(gt[1], make_pose(90.0))]
+    fixed = core.Rescue(0, 90.0, float(gt[1].angle), 0.1, 1.0, None)
+    monkeypatch.setattr(stitcher, "rescue_coarse_poses", lambda *a, **k: (list(gt), [fixed]))
+    kw = {"coarse_poses": bad, "section_names": ["a", "b"], "workers": 1}
+    assert stitch_sections(coords, **kw).rescues == [fixed]
     assert seen == [["a", "b"]]
 
 

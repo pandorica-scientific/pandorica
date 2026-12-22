@@ -13,7 +13,7 @@ Hungarian assignment with a **probabilistic GMM-EM fit + an explicit uniform
 outlier component**, so non-continuing MTs (decoys) are absorbed by the outlier
 term rather than forced into (wrong) matches — no gate to tune. It returns **soft
 correspondences** (a posterior matrix) → a calibrated confidence, plus the rigid
-transform (rotation + translation + optional scale).
+transform (rotation + translation).
 
 This is the rigid CPD of Myronenko & Song (2010), the algorithmic foundation of
 BCPD (Hirose 2021). The Bayesian/variational and non-rigid "drift" layers of full
@@ -31,7 +31,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from pandorica.stitch.geometry import median_nn_spacing
 from pandorica.stitch.transform.solver import rotation_matrix
 
 
@@ -41,18 +40,16 @@ class CPDResult:
 
     R: np.ndarray  # 2x2 rotation
     t: np.ndarray  # 2 translation
-    s: float  # isotropic scale
 
     def transform(self, Y: np.ndarray) -> np.ndarray:
         """Apply the fitted transform to ``[M, 2]`` moving points."""
-        return self.s * (np.asarray(Y, float) @ self.R.T) + self.t
+        return (np.asarray(Y, float) @ self.R.T) + self.t
 
 
 def cpd_rigid(
     X: np.ndarray,
     Y: np.ndarray,
     w: float = 0.3,
-    allow_scale: bool = True,
     max_iter: int = 100,
     tol: float = 1e-6,
 ) -> CPDResult:
@@ -63,7 +60,6 @@ def cpd_rigid(
     :param Y: ``[M, 2]`` moving points.
     :param w: assumed outlier fraction in ``[0, 1)`` — the weight of the uniform
         background component. Higher = more robust to decoys / partial overlap.
-    :param allow_scale: also estimate an isotropic scale.
     :param max_iter / tol: EM stopping controls.
     :return: a ``CPDResult`` (transform mov→ref + soft correspondences ``P``).
     """
@@ -80,8 +76,7 @@ def cpd_rigid(
 
     R = np.eye(D)
     t = np.zeros(D)
-    s = 1.0
-    TY = s * (Yn @ R.T) + t
+    TY = (Yn @ R.T) + t
     # initial variance = mean squared all-pairs distance
     sigma2 = (M * (Xn**2).sum() + N * (Yn**2).sum() - 2 * Xn.sum(0) @ Yn.sum(0)) / (D * M * N)
     sigma2 = max(float(sigma2), 1e-9)
@@ -114,12 +109,10 @@ def cpd_rigid(
         Cd[-1] = np.sign(np.linalg.det(U @ Vt))
         R = U @ np.diag(Cd) @ Vt
         trAR = float((Sg * Cd).sum())
-        if allow_scale:
-            s = trAR / float((P1 * (Yhat**2).sum(1)).sum())
-        t = muX - s * (R @ muY)
-        TY = s * (Yn @ R.T) + t
+        t = muX - (R @ muY)
+        TY = (Yn @ R.T) + t
 
-        sigma2_new = (float((Pt1 * (Xhat**2).sum(1)).sum()) - s * trAR) / (Np * D)
+        sigma2_new = (float((Pt1 * (Xhat**2).sum(1)).sum()) - trAR) / (Np * D)
         sigma2_new = max(sigma2_new, 1e-9)
         if abs(sigma2_new - sigma2) < tol:
             sigma2 = sigma2_new
@@ -127,12 +120,10 @@ def cpd_rigid(
         sigma2 = sigma2_new
 
     # De-normalise the transform back to real coordinates: real maps Y→X.
-    # Xn = s R Yn + t, with Xn=(X-xm)/scale, Yn=(Y-xm)/scale ⇒
-    #   X = s R Y + (xm - s R xm + scale·t)
-    R_real = R
-    s_real = s
-    t_real = xm - s * (R @ xm) + scale * t
-    return CPDResult(R_real, t_real, float(s_real))
+    # Xn = R Yn + t, with Xn=(X-xm)/scale, Yn=(Y-xm)/scale ⇒
+    #   X = R Y + (xm - R xm + scale·t)
+    t_real = xm - (R @ xm) + scale * t
+    return CPDResult(R, t_real)
 
 
 def _angle_of(R: np.ndarray) -> float:
@@ -145,9 +136,6 @@ class CPDRotation:
     """Multi-seed CPD rotation estimate (mov→ref)."""
 
     angle: float
-    n_confident: int  # consensus inliers at the winning seed
-    match_fraction: float
-    result: CPDResult
     basin_margin: float = 1.0  # 2nd-best-basin residual / best residual (≥1; ~1 = ambiguous)
 
 
@@ -156,7 +144,6 @@ def cpd_rotation_search(
     mov_xy: np.ndarray,
     w: float = 0.4,
     n_seeds: int = 12,
-    allow_scale: bool = False,
     inlier_quantile: float = 0.5,
 ) -> CPDRotation:
     """
@@ -178,15 +165,14 @@ def cpd_rotation_search(
     :param inlier_quantile: quantile of NN residuals used to rank seeds (≈ expected
         inlier fraction). q=0.5 (median) tolerates ~50% decoys; lower q is more
         decoy-robust but noisier with few points.
-    :return: a ``CPDRotation`` (best ``.angle`` mov→ref, with the underlying fit).
+    :return: a ``CPDRotation`` (best ``.angle`` mov→ref and its basin margin).
     """
     ref_xy = np.asarray(ref_xy, float)
     mov_xy = np.asarray(mov_xy, float)
     if len(ref_xy) < 3 or len(mov_xy) < 3:
-        return CPDRotation(0.0, 0, 0.0, cpd_rigid(ref_xy, mov_xy, w=w))
+        return CPDRotation(0.0)
 
     mc = mov_xy.mean(0)
-    denom = max(1, min(len(ref_xy), len(mov_xy)))
     # Seed ranking = the q-th PERCENTILE of nearest-neighbour residuals (minimised),
     # tol-free. This is the crux of decoy-AND-jitter robustness, and is NOT a fixed
     # tolerance (which slides the decoy↔jitter failure along one knob) nor a trimmed
@@ -195,22 +181,20 @@ def cpd_rotation_search(
     # only the true rigid map achieves that; a spurious basin aligns a coincidental
     # minority and so its q-th residual is large. q (≈ the inlier fraction) sets the
     # outlier breakdown: q=0.5 tolerates ~50% decoys while jitter only lifts the
-    # residual mildly. Reported confidence still uses an NN-tol consensus count.
-    tol = 1.0 * median_nn_spacing(ref_xy)
+    # residual mildly.
     seeds = np.linspace(0.0, 360.0, n_seeds, endpoint=False)
 
-    def _eval_seed(seed):  # -> (score, angle, n_inl, res)
+    def _eval_seed(seed):  # -> (score, angle)
         Rs = rotation_matrix(seed)
         seeded = (mov_xy - mc) @ Rs.T + mc
-        res = cpd_rigid(ref_xy, seeded, w=w, allow_scale=allow_scale)
+        res = cpd_rigid(ref_xy, seeded, w=w)
         # CPD proposes the transform (seed pre-rotation composed in); the percentile
         # residual scores it. res maps the SEEDED mov onto ref.
         mapped = res.transform(seeded)
         nn = np.sqrt(((mapped[:, None, :] - ref_xy[None, :, :]) ** 2).sum(-1)).min(1)
         score = float(np.percentile(nn, 100.0 * inlier_quantile))
-        n_inl, _ = _consensus(mapped, ref_xy, tol)
         angle = float(((_angle_of(res.R @ Rs) + 180.0) % 360.0) - 180.0)
-        return (score, angle, n_inl, res)
+        return (score, angle)
 
     # The seeds are independent and the per-seed CPD EM is GIL-releasing numpy
     # (dense [M,N] E-step), so a thread per seed is real parallelism. ``map``
@@ -223,7 +207,7 @@ def cpd_rotation_search(
         cands = [_eval_seed(s) for s in seeds]
 
     cands.sort(key=lambda c: c[0])  # lowest residual first
-    best_score, angle, n_inl, res = cands[0]
+    best_score, angle = cands[0]
     # Basin margin: best residual vs the best residual among DIFFERENT basins (angle
     # ≥40° away). Near 1 ⇒ a rival rotation fits about as well ⇒ the angle is not
     # trustworthy (the heavy-jitter flip near-degeneracy). The caller flags this
@@ -233,26 +217,23 @@ def cpd_rotation_search(
         None,
     )
     margin = float(rival / best_score) if rival and best_score > 1e-9 else float("inf")
-    return CPDRotation(angle, int(n_inl), n_inl / denom, res, basin_margin=margin)
+    return CPDRotation(angle, basin_margin=margin)
 
 
-def _consensus(mapped: np.ndarray, ref_xy: np.ndarray, tol: float):
+def _consensus(mapped: np.ndarray, ref_xy: np.ndarray, tol: float) -> int:
     """
     Greedy one-to-one consensus: # of mapped points within ``tol`` of a distinct
-    ref point, and the RMS of those inlier distances. Decoy-/collapse-robust.
+    ref point. Decoy-/collapse-robust.
     """
     d = np.sqrt(((mapped[:, None, :] - ref_xy[None, :, :]) ** 2).sum(-1))
     used = np.zeros(ref_xy.shape[0], bool)
-    dists = []
+    count = 0
     for m in np.argsort(d.min(1)):  # closest pairs first
-        order = np.argsort(d[m])
-        for n in order:
+        for n in np.argsort(d[m]):
             if d[m, n] > tol:
                 break
             if not used[n]:
                 used[n] = True
-                dists.append(d[m, n])
+                count += 1
                 break
-    if not dists:
-        return 0, np.inf
-    return len(dists), float(np.sqrt(np.mean(np.square(dists))))
+    return count

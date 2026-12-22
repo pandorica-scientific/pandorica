@@ -125,18 +125,18 @@ def test_seam_end_boxes_are_the_inspectors_crop_around_free_ends_near_a_seam():
     )
     seams = find_seams(rows, secs)
     assert seams == [(1200.0, 0, 1)]  # midway between 1175 and 1225, as the inspector finds
-    exact = seam_end_boxes(rows, secs, [1200.0], PX, widen_A=0.0)
+    exact = seam_end_boxes(rows, [1200.0], PX, widen_A=0.0)
     # the inspector's crop: centre rounded, ±1000 Å across, ±1500 Å in depth, hi + 1
     assert [(tuple(lo), tuple(hi)) for lo, hi in exact] == [
         ((-24, 0, 80), (97, 81, 161)),
         ((-8, 40, 160), (113, 121, 241)),
     ]
-    widened = seam_end_boxes(rows, secs, [1200.0], PX)  # +250 Å for the seam smoothing
+    widened = seam_end_boxes(rows, [1200.0], PX)  # +250 Å for the seam smoothing
     assert [(tuple(lo), tuple(hi)) for lo, hi in widened] == [
         ((-34, -10, 70), (107, 91, 171)),
         ((-18, 30, 150), (123, 131, 251)),
     ]
-    by_seam = seam_end_boxes(rows, secs, [1200.0], PX, by_seam=True)
+    by_seam = seam_end_boxes(rows, [1200.0], PX, by_seam=True)
     assert list(by_seam) == [0] and len(by_seam[0]) == 2
 
 
@@ -668,7 +668,7 @@ def test_the_export_writes_the_same_bytes_with_and_without_share(tmp_path, demo,
     assert geometry.dtype == "|u1" and geometry.device == "cpu"
     assert geometry.names == ["sec01", "sec02", "sec03"]
     poses_px = [st.pose_to_pixel(p, PX) for p in demo_poses()]
-    hc, wc, offset = st._corner_bbox(poses_px, 256, 256)
+    hc, wc, offset = st._corner_bbox(poses_px, [(256, 256)] * len(poses_px))
     assert (geometry.hc, geometry.wc) == (hc, wc) and list(geometry.offset) == list(offset)
     for k, pose in enumerate(poses_px):
         frame = pose.shifted(float(offset[0]), float(offset[1]))
@@ -787,7 +787,7 @@ def test_watch_volume_uses_the_crops_it_is_given():
     from tests.test_refine_density import S, _stack_rows
 
     merged, rows, faces, chained = _stack_rows(3)
-    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9, False)
+    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9)
 
     class Crops:
         shape, dtype, read_back = (150, 40, 80), np.dtype(np.uint8), 0

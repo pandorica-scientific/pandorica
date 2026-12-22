@@ -291,6 +291,9 @@ def _ref_offset_distance(disp, along_unit, tilted, ratio):
     return np.sqrt(side2 + (along / np.where(tilted, ratio, 1.0)) ** 2)
 
 
+_FIXED_SHRINK = 2.0  # the neighbour shift's pseudo-count before 1.17.0
+
+
 def _ref_continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neighbour_width_A):
     n, m = len(ref), len(mov)
     P, Q = _xy(ref), _xy(mov)
@@ -385,7 +388,7 @@ def _ref_continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, n
         if it >= matcher._NEIGHBOUR_START:
             # Offset relative to the neighbours' expected shift (shrunk towards zero).
             num = kernel @ (resp[..., None] * disp0).sum(1)
-            shift = num / (kernel @ resp.sum(1) + matcher._NEIGHBOUR_SHRINK)[:, None]
+            shift = num / (kernel @ resp.sum(1) + _FIXED_SHRINK)[:, None]
             disp = disp0 - shift[:, None, :]
             cand = cand0 & (np.linalg.norm(disp, axis=2) <= search_radius_A)
         else:
@@ -474,36 +477,75 @@ def _sloped_partners(rng, ref: FaceEnds, slope=0.6):
     )
 
 
-def _same_evidence(ref, mov, *args):
-    new = matcher._continuation_log_ratio(ref, mov, RHO, *args)
-    old = _ref_continuation_log_ratio(_records(ref), _records(mov), RHO, *args)
+def _same_evidence(monkeypatch, ref, mov, radius, angle, width):
+    # The neighbourhood is pinned to one width and shrink (the rule before 1.17.0), so the
+    # loop implementation needs no choice of its own.
+    monkeypatch.setattr(
+        matcher, "_choose_neighbourhood", lambda make, *a: (make(width), _FIXED_SHRINK)
+    )
+    new = matcher._continuation_log_ratio(ref, mov, RHO, radius, angle)
+    old = _ref_continuation_log_ratio(_records(ref), _records(mov), RHO, radius, angle, width)
     assert new[0].dtype == old[0].dtype and new[0].shape == old[0].shape
     assert new[0].tobytes() == old[0].tobytes()
     assert (new[1], new[2]) == (old[1], old[2])
-    return new
+    return new[:3]  # the fitted offset spread (new[3:], 1.17.0) is not in the reference
 
 
 @pytest.mark.parametrize("seed", SEEDS)
-def test_join_evidence_is_identical(seed):
+def test_join_evidence_is_identical(seed, monkeypatch):
     rng = np.random.default_rng(seed)
     ref = matcher.dedupe_endpoints(_ends(rng), RHO)
     mov = matcher.dedupe_endpoints(_partner_ends(rng, ref), RHO)
-    log_ratio, _, _ = _same_evidence(ref, mov, 2500.0, 60.0, 2000.0)
+    log_ratio, _, _ = _same_evidence(monkeypatch, ref, mov, 2500.0, 60.0, 2000.0)
     assert np.isfinite(log_ratio).sum() > len(ref)  # a real candidate set
 
 
 @pytest.mark.parametrize("seed", SEEDS[:2])
-def test_join_evidence_is_identical_with_the_depth_slope_on(seed):
+def test_join_evidence_is_identical_with_the_depth_slope_on(seed, monkeypatch):
     rng = np.random.default_rng(seed)
     ref = matcher.dedupe_endpoints(_ends(rng, n=500, side=30000.0, dup_share=0.0), RHO)
-    _, _, slope = _same_evidence(ref, _sloped_partners(rng, ref), 2500.0, 60.0, 2000.0)
+    ends = _sloped_partners(rng, ref)
+    _, _, slope = _same_evidence(monkeypatch, ref, ends, 2500.0, 60.0, 2000.0)
     assert slope > 0.0
 
 
-def test_join_evidence_is_identical_with_few_or_no_candidates():
+def test_join_evidence_is_identical_with_few_or_no_candidates(monkeypatch):
     rng = np.random.default_rng(7)
     ref = _ends(rng, n=3, dup_share=0.0)
-    _same_evidence(ref, _partner_ends(rng, ref), 2500.0, 60.0, 2000.0)
+    _same_evidence(monkeypatch, ref, _partner_ends(rng, ref), 2500.0, 60.0, 2000.0)
     far = FaceEnds(ref.ids, ref.end, ref.pos + np.array([1e6, 0.0, 0.0]), ref.dir, ref.zgap)
-    log_ratio, _ratio, slope = _same_evidence(ref, far, 2500.0, 60.0, 2000.0)
+    log_ratio, _ratio, slope = _same_evidence(monkeypatch, ref, far, 2500.0, 60.0, 2000.0)
     assert np.isneginf(log_ratio).all() and slope == 0.0
+
+
+# --------------------------------------------------------------------------- #
+# the neighbourhood of the shared shift is chosen by leaving one out (D29, 1.17.0)
+# --------------------------------------------------------------------------- #
+def _chosen_width(wavelength_rho):
+    # One join per reference end; their offsets follow a shift field plus noise.
+    rng = np.random.default_rng(4)
+    rho, n = 600.0, 900
+    P = rng.uniform(0.0, 30 * rho, (n, 2))
+    lam = wavelength_rho * rho
+    field = 400.0 * np.c_[np.sin(2 * np.pi * P[:, 0] / lam), np.cos(2 * np.pi * P[:, 1] / lam)]
+    disp0 = field + rng.normal(0.0, 60.0, (n, 2))
+    ri = np.arange(n)
+    sums = matcher._PairSums(ri, ri, n, n)
+    sq = ((P[:, None, :] - P[None, :, :]) ** 2).sum(2)
+
+    def kernel(width):
+        k = np.exp(-sq / (2.0 * width**2))
+        np.fill_diagonal(k, 0.0)
+        return k
+
+    got, shrink = matcher._choose_neighbourhood(kernel, rho, sums, np.ones(n), disp0, ri)
+    assert shrink in matcher._NEIGHBOUR_SHRINKS
+    (width,) = [w for w in matcher._NEIGHBOUR_WIDTHS_RHO if np.array_equal(got, kernel(w * rho))]
+    return width
+
+
+def test_neighbourhood_follows_how_fast_the_shift_changes():
+    # A field that turns within a few spacings needs a narrow neighbourhood; one that changes
+    # slowly is predicted better by a wider one.
+    fast, slow = _chosen_width(6.0), _chosen_width(400.0)
+    assert fast == 1.0 and slow >= 4.0

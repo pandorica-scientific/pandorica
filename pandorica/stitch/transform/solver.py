@@ -5,38 +5,26 @@
 # See LICENSE for details.
 
 """
-Global rigid-pose refinement for serial-section stitching, plus the pose algebra.
+The pose algebra of serial-section stitching, and the chain of rigid poses of a stack
+without volumes.
 
-Greedy center-out chaining compounds per-interface error along the stack; the
-headline case is **scale**, which it multiplies section-to-section and so drifts
-exponentially.
-
-Formulation: each section k has an absolute pose ``P_k`` (rotation + translation,
-optional isotropic scale); section 0 is the gauge anchor ``P_0 = I``. For each
-interface k the matched endpoints ``A_k`` (on section k) and ``B_k`` (on section
-k+1) should coincide in the global frame, so we minimise
+Each section k has an absolute pose ``P_k`` (rotation + translation); section 0 is the
+gauge anchor ``P_0 = I``. For each interface k the matched endpoints ``A_k`` (on section k)
+and ``B_k`` (on section k+1) should coincide in the global frame, which minimises
 
     Σ_k ‖ P_k(A_k) − P_{k+1}(B_k) ‖²
 
-over ``P_1 … P_{n-1}`` with ``scipy.optimize.least_squares``, initialised from the
-greedy chain (a good, cheap starting point).
-
-**Important (no loop closure, no multi-gap MTs):** the unregularised objective
-*decouples* per interface — section k contributes its bottom endpoints to one
-gap and its top endpoints to the other (different physical points, no shared
-landmark), so ``{P_k} ↔ {relative transforms}`` is a free bijection and the
-greedy Procrustes chain already attains the global optimum. Pose-only refinement
-therefore equals greedy unless a coupling is added. With ``allow_scale`` we add it
-as a **scale→1 prior** that pulls each section's scale to 1 — directly countering
-the multiplicative scale drift greedy accumulates. A unit-scale chain satisfies it
-exactly, so clean data is still recovered without bias.
+over ``P_1 … P_{n-1}``. With no loop closure and no microtubule spanning two gaps the
+objective *decouples* per interface — section k contributes its bottom endpoints to one gap
+and its top endpoints to the other (different physical points, no shared landmark) — so
+:func:`greedy_chain`, one Procrustes fit per interface composed down the stack, already
+attains the global optimum.
 """
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
-from scipy.optimize import least_squares
 
 from pandorica.stitch.matching.mt_transform import (
     fit_rigid_transform_2d,
@@ -199,92 +187,17 @@ def invert_pose(pose: Pose) -> Pose:
     return pose.inverse()
 
 
-def greedy_chain(interfaces: Sequence[Interface], allow_scale: bool = False) -> list[Pose]:
+def greedy_chain(interfaces: Sequence[Interface]) -> list[Pose]:
     """
-    Greedy baseline: chain per-interface rigid fits. Each interface fits
-    ``B_k -> A_k`` and composes onto the running pose. This is the drift-prone
-    starting point the global solve refines.
+    Chain per-interface rigid fits: each interface fits ``B_k -> A_k`` and composes onto
+    the running pose (the optimum of the decoupled objective; see the module docstring).
     """
     poses = [IDENTITY]
     for A, B in interfaces:
         if len(A) >= 2:
-            ang, tx, ty, sc = fit_rigid_transform_2d(A, B, allow_scale=allow_scale)
+            ang, tx, ty, sc = fit_rigid_transform_2d(A, B, allow_scale=False)
             rel = make_pose(ang, tx, ty, sc)
         else:
             rel = IDENTITY
         poses.append(compose_poses(poses[-1], rel))
     return poses
-
-
-def _param_width(allow_scale: bool) -> int:
-    """Optimiser params per section: 4 similarity, 3 rigid."""
-    return 4 if allow_scale else 3
-
-
-def _pack(poses: Sequence[Pose], allow_scale: bool) -> np.ndarray:
-    """Flatten poses 1..n-1 into an optimiser vector (section 0 is the gauge)."""
-    rows = []
-    for p in poses[1:]:
-        row = [np.deg2rad(p.angle), p.tx, p.ty]
-        if allow_scale:
-            row.append(np.log(p.scale))
-        rows.append(row)
-    return np.array(rows, dtype=float).ravel()
-
-
-def _unpack(vec: np.ndarray, n_sections: int, allow_scale: bool) -> list[Pose]:
-    """Inverse of ``_pack`` — rebuild the pose list with section 0 = identity."""
-    width = _param_width(allow_scale)
-    poses = [IDENTITY]
-    for k in range(n_sections - 1):
-        seg = vec[k * width : (k + 1) * width]
-        scale = float(np.exp(seg[3])) if allow_scale else 1.0
-        poses.append(make_pose(float(np.degrees(seg[0])), float(seg[1]), float(seg[2]), scale))
-    return poses
-
-
-def global_pose_refine(
-    interfaces: Sequence[Interface],
-    allow_scale: bool = False,
-    lambda_scale: float = 1.0,
-    weights: Sequence[float] | None = None,
-) -> list[Pose]:
-    """
-    Jointly refine absolute section poses from matched cross-interface endpoints,
-    starting from the greedy chain (see module docstring).
-
-    :param interfaces: list of ``(A_k, B_k)`` for k = 0 … n-2, where ``A_k`` are
-        matched endpoints on section k and ``B_k`` the partners on section k+1,
-        each ``[m, 2]`` in that section's own coordinates.
-    :param allow_scale: also refine a per-section isotropic scale.
-    :param lambda_scale: weight of the scale→1 prior (active with ``allow_scale``).
-    :param weights: optional per-interface confidence weights. A low-confidence
-        interface (sparse / ambiguous matches) then imposes its transform less
-        strongly. Each interface residual is scaled by √w.
-    :return: list of ``n = len(interfaces) + 1`` absolute poses (section 0 = I).
-    """
-    n_sections = len(interfaces) + 1
-    if n_sections < 2:
-        return [IDENTITY] * n_sections
-
-    p0 = _pack(greedy_chain(interfaces, allow_scale=allow_scale), allow_scale)
-    width = _param_width(allow_scale)
-    if weights is None:
-        weights = [1.0] * len(interfaces)
-    sqrt_w = [float(np.sqrt(max(w, 0.0))) for w in weights]
-
-    def residuals(vec):
-        poses = _unpack(vec, n_sections, allow_scale)
-        parts = []
-        for k, (A, B) in enumerate(interfaces):
-            if len(A) == 0:
-                continue
-            r = (apply_pose(poses[k], A) - apply_pose(poses[k + 1], B)).ravel()
-            parts.append(sqrt_w[k] * r)
-        if allow_scale and lambda_scale > 0:
-            log_scale = vec.reshape(n_sections - 1, width)[:, 3]
-            parts.append(np.sqrt(lambda_scale) * log_scale)  # log-scale -> 0
-        return np.concatenate(parts) if parts else np.zeros(1)
-
-    sol = least_squares(residuals, p0, method="trf")
-    return _unpack(sol.x, n_sections, allow_scale)

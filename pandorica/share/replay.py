@@ -218,6 +218,11 @@ def _check_setting(key: str, value, annotation) -> None:
     )
 
 
+# Values an older pandorica recorded that this one spells another way: setting -> {old: new}.
+# Before 1.17.0, use_gpu None meant what True means now (the GPU when one is found).
+_RENAMED_VALUES = {"use_gpu": {None: True}}
+
+
 def _settings(bundle: Bundle, run_stitch) -> tuple[dict, list[str]]:
     """The run's settings as ``run_stitch`` takes them now, and the notes on the ones it does
     not take (dropped) or that the bundle does not hold (the default is used)."""
@@ -236,6 +241,10 @@ def _settings(bundle: Bundle, run_stitch) -> tuple[dict, list[str]]:
             continue
         if value is not None and not isinstance(value, (bool, int, float, str)):
             raise ValueError(f"the bundle's manifest: setting {key} is not a plain value")
+        renamed = _RENAMED_VALUES.get(key, {})
+        if value in renamed:
+            notes.append(f"setting {key} = {value!r} read as {renamed[value]!r} (its meaning)")
+            value = renamed[value]
         _check_setting(key, value, params[key].annotation)
         settings[key] = value
     for key, p in params.items():
@@ -721,8 +730,9 @@ def _record(data: bytes):
 
 
 def _field_corners(manifest: dict) -> list[np.ndarray | None]:
-    """Each section's field (Å, its graph's frame): the corners of its volume, from the
-    header's shape and pixel size; ``None`` for a section without a volume."""
+    """Each section's field (Å, its graph's frame, which loading puts on the volume's first
+    voxel): the corners of its volume, from the header's shape and pixel size; ``None`` for a
+    section without a volume."""
     settings = manifest.get("settings") if isinstance(manifest.get("settings"), dict) else {}
     out = []
     for entry in manifest.get("sections") or []:
@@ -732,7 +742,7 @@ def _field_corners(manifest: dict) -> list[np.ndarray | None]:
             _, ny, nx = h["shape"]
             w, hgt = nx * _number(px, "pixel size"), ny * _number(px, "pixel size")
             corners = np.array([[0.0, 0.0], [w, 0.0], [0.0, hgt], [w, hgt]])
-            out.append(corners + h["origin"][:2])
+            out.append(corners)
         except Exception:  # noqa: BLE001 - no volume: the pose is compared at the origin
             out.append(None)
     return out

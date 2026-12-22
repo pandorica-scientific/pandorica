@@ -47,6 +47,7 @@ from pandorica.stitch.contour_rotation import contour_rotation
 # ~half the block-match cells decorrelate; a confidence-weighted RANSAC fits the rigid
 # transform on the rest and we ABSTAIN when too few cells are inliers (also catches a bad
 # flip, which leaves few consistent cells).
+MATCH_GRID = 12  # block-match grid: the faces are matched at 12 x 12 points
 _GATE_FRAC = 0.12  # min rigid-inlier fraction to trust the block-match pose
 _MIN_CELLS = 12  # and at least this many correspondences, for a stable fit
 
@@ -76,11 +77,15 @@ _BRANCH_FRAC = 0.85  # flag + NCC-tiebreak only when the opposite (~180°) branc
 _ROT_TOL = 10.0  # sweep-chosen vs contour angle gap (deg) above this = disagree
 
 
-def _rotate_face(face, angle, center):
-    """Resample a 2-D face by ``angle`` about ``center`` (px) — same op the exporter uses."""
+def _rotate_face(face, angle, center, out_hw=None):
+    """Resample a 2-D face by ``angle`` about ``center`` (px) — same op the exporter uses —
+    onto a frame of ``out_hw`` pixels (rows, columns; the face's own by default), from the same
+    corner. A face compared pixel by pixel with another section's must be drawn on that face's
+    frame: sections need not be the same size."""
     pose = geo.centroid_pose(angle, 0.0, 0.0, center)
     inv = make_inverse_map(pose)
-    return warp_volume_slicewise(face[None], inv, out_hw=face.shape, dtype=np.float32)[0]
+    out_hw = face.shape if out_hw is None else tuple(out_hw)
+    return warp_volume_slicewise(face[None], inv, out_hw=out_hw, dtype=np.float32)[0]
 
 
 def _similarity(a, b, valid, metric):
@@ -211,14 +216,14 @@ def _ransac_affine(
     the time; a fixed 300 tries often found none and the fitted stretch then depended
     on the seed (0.85–1.15 on one Monopoles interface).
 
-    :return: ``(A, t, inlier_mask, support)`` — ``support`` = Σ conf over inliers.
+    :return: ``(A, t, inlier_mask)``.
     """
     src = np.asarray(src, float)
     dst = np.asarray(dst, float)
     conf = np.asarray(conf, float)
     n = len(src)
     if n < 3:
-        return np.eye(2), np.zeros(2), np.zeros(n, bool), 0.0
+        return np.eye(2), np.zeros(2), np.zeros(n, bool)
     p = conf / conf.sum() if conf.sum() > 0 else np.full(n, 1.0 / n)
     rng = np.random.default_rng(seed)
     best_support, best_inl = -1.0, None
@@ -242,9 +247,9 @@ def _ransac_affine(
             elif w3 >= 1.0:
                 needed = done
     if best_inl is None or int(best_inl.sum()) < 3:
-        return np.eye(2), np.zeros(2), np.zeros(n, bool), 0.0
+        return np.eye(2), np.zeros(2), np.zeros(n, bool)
     A, t = fit_affine_2d(dst[best_inl], src[best_inl], weights=conf[best_inl])
-    return A, t, best_inl, float(conf[best_inl].sum())
+    return A, t, best_inl
 
 
 def _affine_refine(fixed, moving, ang, center, *, metric, grid, search, workers, half=_AFFINE_HALF):
@@ -279,7 +284,7 @@ def _affine_refine(fixed, moving, ang, center, *, metric, grid, search, workers,
     if len(src) < _MIN_CELLS:
         return None
     tol = max(6.0, search / 8.0)
-    A, t, inl, _support = _ransac_affine(src, dst, conf, tol=tol)
+    A, t, inl = _ransac_affine(src, dst, conf, tol=tol)
     if int(inl.sum()) < _MIN_CELLS:
         return None
     R = rotation_matrix(ang)
@@ -389,7 +394,7 @@ def rotation_search(
     fixed_valid = disk & (fp != 0)
 
     def score(angle):
-        r = _rotate_face(mp, angle, center)
+        r = _rotate_face(mp, angle, center, out_hw=fixed.shape)
         return _similarity(fp, r, fixed_valid & (r != 0), score_metric)
 
     best, best_s = 0.0, -1e9
@@ -407,14 +412,38 @@ def rotation_search(
     return best
 
 
+def match_settings(shape, metric: str, match_grid: int, match_search, workers: int) -> dict:
+    """The block-match settings of a face of ``shape`` (rows, columns), as
+    :func:`image_only_poses` uses them for the rotation sweep and the translation."""
+    hf, wf = shape
+    # Large search so the bulk drift is inside the window (FFT-NCC ~ free); a too-small
+    # window misses it and the shift returns noise.
+    search = match_search or int(np.clip(min(hf, wf) // 8, 64, 256))
+    tol = max(12.0, search / 6.0)  # scales with search -> noise floor stays ~2%
+    # Block-match window scaled to the face so each translation cell sees a
+    # CONSTANT physical area across load_downscale: a fixed 64 px half covered only
+    # ~half the structure at a 2048 px (ds=2) face vs a 1024 px (ds=4) one, halving
+    # the RANSAC inlier agreement and destabilising the translation (agree
+    # 0.16 -> 0.3 at a 2048 px face). The 64 floor leaves <=1024 px faces (the
+    # validated ds=4 size, and every unit-test face) byte-for-byte unchanged.
+    match_half = max(64, min(hf, wf) // 16)
+    return {
+        "metric": metric,
+        "grid": match_grid,
+        "search": search,
+        "tol": tol,
+        "workers": workers,
+        "half": match_half,
+    }
+
+
 def image_only_poses(
     dataset: Dataset,
     *,
     load_downscale: int = 2,
     n_slices: int = 10,
-    invert_z: bool = False,
     metric: str = "ncc",
-    match_grid: int = 12,
+    match_grid: int = MATCH_GRID,
     match_search: int | None = None,
     min_inlier_frac: float = _GATE_FRAC,
     workers: int = 1,
@@ -453,7 +482,7 @@ def image_only_poses(
         sweep and the committed translation.
     :param match_search: block-match search radius (px) for the translation; ``None``
         auto-sizes it to the face so the bulk drift is covered (FFT-NCC makes a large
-        window cheap). Too small a window is what made the old plain-median shift fail.
+        window cheap). Too small a window misses the drift.
     :param min_inlier_frac: abstain gate — below this rigid-inlier fraction the
         block-match pose is untrusted, so the interface gets a rotation-only rigid
         and is flagged for review.
@@ -489,34 +518,15 @@ def image_only_poses(
         # MIP faces drive the translation block-match; mean faces drive the geometry
         # rotation (segmentation needs the smooth membrane, which a MIP's speckle breaks).
         # Each face is read once (geo.zmax_face is the max of the same slab).
-        fixed_slab = geo.face_slab(prev, "top", ns, invert_z)
-        moving_slab = geo.face_slab(cur, "bottom", ns, invert_z)
+        fixed_slab = geo.face_slab(prev, "top", ns)
+        moving_slab = geo.face_slab(cur, "bottom", ns)
         fixed = np.asarray(fixed_slab.max(axis=0), np.float32)
         moving = np.asarray(moving_slab.max(axis=0), np.float32)
         fixed_mean = fixed_slab.mean(axis=0).astype(np.float32)
         moving_mean = moving_slab.mean(axis=0).astype(np.float32)
         center = np.array([moving.shape[1] / 2.0, moving.shape[0] / 2.0])  # (x, y) px
 
-        hf, wf = fixed.shape
-        # Large search so the bulk drift is inside the window (FFT-NCC ~ free); a
-        # too-small window was what made the old plain-median shift return noise.
-        search = match_search or int(np.clip(min(hf, wf) // 8, 64, 256))
-        tol = max(12.0, search / 6.0)  # scales with search -> noise floor stays ~2%
-        # Block-match window scaled to the face so each translation cell sees a
-        # CONSTANT physical area across load_downscale: a fixed 64 px half covered only
-        # ~half the structure at a 2048 px (ds=2) face vs a 1024 px (ds=4) one, halving
-        # the RANSAC inlier agreement and destabilising the translation (agree
-        # 0.16 -> 0.3 at a 2048 px face). The 64 floor leaves <=1024 px faces (the
-        # validated ds=4 size, and every unit-test face) byte-for-byte unchanged.
-        match_half = max(64, min(hf, wf) // 16)
-        mk = {
-            "metric": metric,
-            "grid": match_grid,
-            "search": search,
-            "tol": tol,
-            "workers": workers,
-            "half": match_half,
-        }
+        mk = match_settings(fixed.shape, metric, match_grid, match_search, workers)
 
         # Rotation = angle with most weighted RANSAC support (see _agree_rotation);
         # contour_rotation runs as an independent geometry cross-check (review flag only).
@@ -581,7 +591,7 @@ def image_only_poses(
                 metric=metric,
                 grid=aff_grid,
                 half=aff_half,
-                search=search,
+                search=mk["search"],
                 workers=workers,
             )
             if ref is not None:

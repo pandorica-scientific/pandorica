@@ -8,6 +8,8 @@
 
 import warnings
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -79,7 +81,7 @@ def test_stack_pixel_size_agreeing_sections_no_note():
 def test_image_fill_uses_the_scaled_settings(monkeypatch):
     seen = {}
 
-    def faces(ds, n, d, inv):
+    def faces(ds, n, d):
         seen["faces"] = (n, d)
         return _flat_faces(2)
 
@@ -102,7 +104,7 @@ def test_image_fill_uses_the_scaled_settings(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# outcomes: filled, too few matches, refused by the guard
+# outcomes: too few matches, refused by the guard, not shown to help
 # --------------------------------------------------------------------------- #
 def _lattice(n_side, spacing, origin=100.0):
     """``n_side`` x ``n_side`` grid points (face pixels), row by row."""
@@ -127,7 +129,8 @@ def _identity_warp(accepted):
     "n_matches, guard_ok, outcome, accepted",
     [
         (2, True, iw.FillOutcome.TOO_FEW, False),
-        (30, True, iw.FillOutcome.FILLED, True),
+        # flat faces: nothing to show that the fill helps
+        (30, True, iw.FillOutcome.NOT_BETTER, False),
         (30, False, iw.FillOutcome.REFUSED, False),
     ],
 )
@@ -169,9 +172,9 @@ def test_image_fill_missing_face_is_no_fill(monkeypatch):
                 iw.FillOutcome.FILLED,
                 iw.FillOutcome.REFUSED,
                 iw.FillOutcome.REFUSED,
-                iw.FillOutcome.DISAGREE,
+                iw.FillOutcome.NOT_BETTER,
             ],
-            "1/4 interfaces filled (2 refused by the guard, 1 with disagreeing matches)",
+            "1/4 interfaces filled (2 refused by the guard, 1 not shown to help)",
         ),
     ],
 )
@@ -218,7 +221,7 @@ def test_stack_pixel_size_skips_a_placeholder():
 def test_image_fill_placeholder_pixel_size_uses_the_tuned_settings(monkeypatch):
     seen = {}
 
-    def faces(ds, n, d, inv):
+    def faces(ds, n, d):
         seen["faces"] = (n, d)
         return _flat_faces(2)
 
@@ -326,7 +329,7 @@ def test_fill_settings_match_tolerance():
 
 
 # --------------------------------------------------------------------------- #
-# the fill refuses an accepted warp whose matches disagree
+# the fill drops the matches that disagree before it fits
 # --------------------------------------------------------------------------- #
 def _matches_with_a_false_one():
     src, dst, conf = _grid_matches(36, size=512)
@@ -346,29 +349,480 @@ def _watch_the_test(monkeypatch):
 
 
 def _fill_one_interface(monkeypatch, guard_ok=True, **kw):
+    """The fill of one cut whose matches include one false match; every fit is watched."""
     monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(2))
     monkeypatch.setattr(iw, "block_match", lambda *a, **k: _matches_with_a_false_one())
+    fits = []
     warp = _identity_warp(guard_ok)
-    monkeypatch.setattr(iw, "fit_guarded_warp", lambda *a, **k: warp)
+
+    def fit(src, dst, **k):
+        fits.append((np.array(src), k))
+        return warp
+
+    monkeypatch.setattr(iw, "fit_guarded_warp", fit)
     ds = Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.2)])
-    return iw.image_residual_warps(ds, [IDENTITY] * 2, **kw)
+    return iw.image_residual_warps(ds, [IDENTITY] * 2, **kw), fits
 
 
-def test_image_fill_disagreeing_matches_is_no_fill(monkeypatch):
+def test_image_fill_drops_disagreeing_matches_before_the_fit(monkeypatch):
     calls = _watch_the_test(monkeypatch)
-    res = _fill_one_interface(monkeypatch)
-    assert res.outcomes == [iw.FillOutcome.DISAGREE] and res.warps[0].accepted is False
+    res, fits = _fill_one_interface(monkeypatch)
     st = res.settings
     want = {"search": st.search, "tolerance": st.match_tolerance, "near": st.half / 8}
     assert calls == [{**want, "threshold": 3.0}]
+    src, _, _ = _matches_with_a_false_one()
+    first = fits[0][0]
+    pxf = 102.88  # the face pixels of _flat_faces
+    assert np.any(np.all(np.isclose(first, src[13] * pxf), axis=1))
+    assert len(first) == 35 and not np.any(np.all(np.isclose(first, src[14] * pxf), axis=1))
+    assert res.details[0].kept == 35 and res.details[0].dropped == 1
 
 
-def test_image_fill_guard_refusal_is_not_tested(monkeypatch):
+def test_image_fill_guard_refusal_after_the_test(monkeypatch):
     calls = _watch_the_test(monkeypatch)
-    res = _fill_one_interface(monkeypatch, guard_ok=False)
-    assert res.outcomes == [iw.FillOutcome.REFUSED] and calls == []
+    res, fits = _fill_one_interface(monkeypatch, guard_ok=False)
+    fitted = [f for f in fits if len(f[0])]  # not the empty no-fill warp
+    assert res.outcomes == [iw.FillOutcome.REFUSED] and len(calls) == 1 and len(fitted) == 1
 
 
 def test_image_fill_disagreement_test_can_be_turned_off(monkeypatch):
-    res = _fill_one_interface(monkeypatch, disagreement_threshold=None)
-    assert res.outcomes == [iw.FillOutcome.FILLED] and res.warps[0].accepted is True
+    calls = _watch_the_test(monkeypatch)
+    res, fits = _fill_one_interface(monkeypatch, disagreement_threshold=None)
+    assert calls == [] and len(fits[0][0]) == 36 and res.details[0].dropped == 0
+
+
+def test_image_fill_takes_rho_from_the_matches(monkeypatch):
+    _res, fits = _fill_one_interface(monkeypatch)
+    src, _, _ = _matches_with_a_false_one()
+    kept = np.delete(src, 14, axis=0)
+    from pandorica.stitch.geometry import median_nn_spacing
+
+    assert fits[0][1]["rho"] == pytest.approx(median_nn_spacing(kept) * 102.88)
+
+
+def test_match_rho_ignores_near_copies():
+    pts = _lattice(4, 100.0)
+    copies = np.vstack([pts, pts + 0.5])  # every match twice, half a pixel apart
+    assert iw._match_rho(copies, near=8.0, pxf=10.0) == pytest.approx(1000.0)
+    assert iw._match_rho(pts[:1], near=8.0, pxf=10.0) is None
+
+
+# --------------------------------------------------------------------------- #
+# the fill is held at zero at both ends of each chained join
+# --------------------------------------------------------------------------- #
+def _ends_section(i, xy, face):
+    """A section whose microtubules end at ``face`` ("top": high z) at ``xy`` (Å), with ids
+    10, 11, ..."""
+    rows = []
+    for j, (x, y) in enumerate(xy):
+        zs = (0.0, 1500.0) if face == "bottom" else (1500.0, 3000.0)
+        rows.extend([10 + j, x, y, z] for z in np.linspace(*zs, 6))
+    sec = _sec(i, 23.2)
+    sec.coords = np.array(rows, float)
+    return sec
+
+
+def test_join_pins_are_both_ends_of_each_join():
+    from pandorica.stitch.matching.mt_endpoints import face_endpoints
+    from pandorica.stitch.transform.solver import apply_pose, make_pose
+
+    top_xy = np.array([[1000.0, 2000.0], [5000.0, 3000.0], [9000.0, 1000.0]])
+    bot_xy = np.array([[1100.0, 2100.0], [5200.0, 2900.0]])
+    top = face_endpoints(_ends_section(0, top_xy, "top").coords, "top")
+    bottom = face_endpoints(_ends_section(1, bot_xy, "bottom").coords, "bottom")
+    rel = make_pose(2.0, 300.0, -200.0)
+    pins = iw._join_pins(top, bottom, rel, [(11, 10, 0.4), (12, 99, 0.1)])  # 99: not at the face
+    want = np.vstack([top_xy[1], apply_pose(rel, bot_xy[:1])])
+    np.testing.assert_allclose(pins, want)
+    assert iw._join_pins(top, bottom, rel, []).shape == (0, 2)
+
+
+@pytest.mark.parametrize("joins, n_pins", [(None, 5), ([[(10, 10)]], 2), ([[]], 0)])
+def test_image_fill_pins_the_joins(monkeypatch, joins, n_pins):
+    # None keeps the pins of before: every end of both faces.
+    monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(2))
+    monkeypatch.setattr(iw, "block_match", lambda *a, **k: _grid_matches(30, size=512))
+    fits = []
+
+    def fit(src, dst, **k):
+        fits.append(np.array(src))
+        return _identity_warp(False)
+
+    monkeypatch.setattr(iw, "fit_guarded_warp", fit)
+    top_xy = np.array([[1000.0, 2000.0], [5000.0, 3000.0], [9000.0, 1000.0]])
+    bot_xy = np.array([[1100.0, 2100.0], [5200.0, 2900.0]])
+    ds = Dataset(
+        folder=".",
+        sections=[_ends_section(0, top_xy, "top"), _ends_section(1, bot_xy, "bottom")],
+    )
+    iw.image_residual_warps(ds, [IDENTITY] * 2, joins=joins)
+    assert len(fits[0]) == 30 + n_pins
+
+
+# --------------------------------------------------------------------------- #
+# a fill is kept only when it helps where it was not fitted
+# --------------------------------------------------------------------------- #
+def _shifted_faces(size=512, seed=3):
+    """A textured fixed face and a moving face whose content is moved by a smooth field of up
+    to ~5 pixels, as a fill should find it."""
+    from scipy.ndimage import gaussian_filter, map_coordinates
+
+    rng = np.random.default_rng(seed)
+    fixed = gaussian_filter(rng.normal(size=(size, size)), 2.0).astype(np.float32) * 100 + 128
+    yy, xx = np.mgrid[0:size, 0:size].astype(float)
+    ux = 4.0 * np.sin(2 * np.pi * yy / size)
+    uy = 3.0 * np.cos(2 * np.pi * xx / size)
+    moving = map_coordinates(fixed, [yy + uy, xx + ux], order=1, mode="nearest")
+    return fixed, moving.astype(np.float32)
+
+
+def _cfg(**kw):
+    st = iw.fill_settings(23.2)
+    return iw._FillCut(st, "ncc", 4.0, 0.3, 3.0, 1, **kw)
+
+
+def test_fill_that_helps_where_it_was_not_fitted_is_kept():
+    fixed, moving = _shifted_faces()
+    none = np.empty((0, 2))
+    warp, outcome, detail = iw._fill_cut(
+        fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg()
+    )
+    assert outcome is iw.FillOutcome.FILLED and warp.accepted
+    assert len(detail.halves) == 2 and all(after > before for before, after in detail.halves)
+    # kept because the gain beats its noise and the scrambled fills, not only because both
+    # halves gained
+    assert len(detail.null_z) == iw._NULL_FILLS and detail.z > detail.bar >= iw._CHECK_Z
+    assert detail.centre < detail.z / 2
+    again = iw._fill_cut(fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg())
+    assert again[2] == detail  # seeded: the same scrambled fills, whatever the workers
+
+
+def test_fill_that_does_not_help_is_not_kept(monkeypatch):
+    # The faces already agree; matches that report a smooth shift anyway would move them apart.
+    fixed, _ = _shifted_faces()
+    src, _, _conf = _grid_matches(64, size=512)
+    src = src * 0.6 + 100  # inside the face
+    dst = src + np.c_[4.0 * np.sin(src[:, 1] / 80), 3.0 * np.cos(src[:, 0] / 80)]
+    monkeypatch.setattr(iw, "block_match", lambda *a, **k: (src, dst, np.ones(len(src))))
+    none = np.empty((0, 2))
+    warp, outcome, detail = iw._fill_cut(
+        fixed, fixed.copy(), 92.8, IDENTITY, None, none, none, none, 0, _cfg()
+    )
+    assert outcome is iw.FillOutcome.NOT_BETTER and warp is None
+    assert any(h is None or h[1] <= h[0] for h in detail.halves)
+
+
+def test_cell_parity_is_a_chessboard():
+    st = iw.fill_settings(23.2)
+    size = 512
+    reach = st.half + st.search
+    c = np.linspace(reach, size - reach, st.grid).astype(int)
+    src = np.array([(x, y) for y in c[:2] for x in c[:2]], float)
+    assert iw._cell_parity(src, (size, size), st).tolist() == [0, 1, 1, 0]
+
+
+def test_fill_detail_reads_as_a_log_line():
+    d = iw.FillDetail(33, 4, ((0.124, 0.151), (0.118, 0.139)))
+    assert d.describe() == (
+        "33 matches (4 dropped as disagreeing), held-out agreement 0.124 -> 0.151 and "
+        "0.118 -> 0.139"
+    )
+    res = iw.FillResult(
+        [],
+        iw.fill_settings(23.2),
+        [iw.FillOutcome.FILLED, iw.FillOutcome.NO_FACES, iw.FillOutcome.TOO_FEW],
+        details=[d, None, iw.FillDetail(2, 0)],
+    )
+    assert res.cut_lines(["a->b", "b->c", "c->d"]) == [
+        f"a->b: filled, {d.describe()}",
+        "c->d: too few matches, 2 matches",
+    ]
+
+
+def test_image_fill_joins_must_cover_every_cut():
+    ds = Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.2), _sec(2, 23.2)])
+    with pytest.raises(ValueError, match="2 cuts"):
+        iw.image_residual_warps(ds, [IDENTITY] * 3, joins=[[]])
+
+
+def test_check_field_matches_the_warp_between_its_points():
+    from pandorica.stitch.stitch import FramedWarp
+
+    rng = np.random.default_rng(0)
+    src = rng.uniform(5000.0, 45000.0, (80, 2))
+    dst = src + np.c_[300 * np.sin(src[:, 1] / 8000), 200 * np.cos(src[:, 0] / 8000)]
+    warp = fit_guarded_warp(src, dst)
+    h, w, pxf = 61, 90, 92.8  # not multiples of the step: the last row and column are exact
+    nodes = iw._Nodes((h, w), iw._CHECK_FIELD_STEP)
+    got = nodes.lookup(nodes.field(warp, pxf), nodes.pixels)
+    yy, xx = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+    want = FramedWarp(warp, IDENTITY, coord_to_A=pxf).displacement(
+        np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
+    )
+    assert np.abs(got - want).max() < 0.01
+
+
+# --------------------------------------------------------------------------- #
+# the microtubule warp is checked against the image (1.17.0)
+# --------------------------------------------------------------------------- #
+class _FieldWarp:
+    """A microtubule warp given as a field: ``sign`` × the shift of :func:`_shifted_faces` (in
+    Å), so ``sign=1`` aligns the faces and ``sign=-1`` moves them further apart."""
+
+    accepted = True
+    is_identity = False
+
+    def __init__(self, sign, pxf=92.8, size=512):
+        self.sign, self.pxf, self.size = sign, pxf, size
+
+    def displacement(self, xy):
+        x, y = xy[:, 0] / self.pxf, xy[:, 1] / self.pxf
+        u = np.c_[4.0 * np.sin(2 * np.pi * y / self.size), 3.0 * np.cos(2 * np.pi * x / self.size)]
+        return self.sign * u * self.pxf
+
+
+@pytest.mark.parametrize("sign, kept", [(1.0, True), (-1.0, False)])
+def test_the_image_check_keeps_a_warp_that_helps_and_refuses_one_that_hurts(sign, kept):
+    fixed, moving = _shifted_faces()
+    check = iw._check_mt_warp(fixed, moving, 92.8, IDENTITY, _FieldWarp(sign))
+    assert check.kept is kept
+    assert (check.warp > check.pose) is kept
+    assert 0 < check.noise < abs(check.warp - check.pose)
+    assert "with the rotation and shift alone" in check.describe()
+
+
+def test_the_image_check_needs_enough_pixels_and_tiles():
+    fixed, moving = _shifted_faces(size=512)
+    blank = np.zeros_like(fixed)  # all padding: nothing to score
+    assert iw._check_mt_warp(blank, moving, 92.8, IDENTITY, _FieldWarp(1.0)) is None
+    # 150 x 150 pixels are enough pixels but only 9 tiles of 64: no noise, no decision
+    small_f, small_m = fixed[:150, :150], moving[:150, :150]
+    assert iw._check_mt_warp(small_f, small_m, 92.8, IDENTITY, _FieldWarp(1.0)) is None
+
+
+def test_padding_on_the_moving_face_is_not_covered():
+    fixed, moving = _shifted_faces()
+    moving[:, 300:] = 0  # the moving face's own padding
+    h, w = fixed.shape
+    yy, xx = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+    grid = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
+    _, cover = iw._aligner(moving, IDENTITY, 92.8, (h, w))(grid)
+    cover = cover.reshape(h, w)
+    # less one pixel all round: the edge of the face and the pixel next to the padding
+    assert cover[1:-1, 1:299].all() and not cover[:, 299:].any()
+
+
+def test_padding_does_not_leak_into_the_band_pass():
+    fixed, _ = _shifted_faces()
+    data = np.ones(fixed.shape, bool)
+    data[:, 300:] = False
+    padded = np.where(data, fixed, 0).astype(np.float32)
+    whole = iw._band_pass(fixed)[:, 270:300]  # the same pixels with no padding next to them
+    on_data, leaked = iw._band_pass(padded, data), iw._band_pass(padded)
+
+    def corr(a):
+        return np.corrcoef(a[:, 270:300].ravel(), whole.ravel())[0, 1]
+
+    # next to the padding the filtered data stays what it is without padding (no bias, same
+    # pattern); filtered with the padding it is biased by about two of its spreads
+    assert abs(on_data[:, 270:300].mean()) < 2.0 and corr(on_data) > 0.99
+    assert leaked[:, 280:300].mean() > 20.0 and corr(leaked) < 0.7
+    assert not on_data[:, 300:].any()
+
+
+def test_nan_is_not_data_and_gives_no_nan_score():
+    fixed, moving = _shifted_faces()
+    fixed[:40] = np.nan  # a float volume padded with NaN
+    check = iw._check_mt_warp(fixed, moving, 92.8, IDENTITY, _FieldWarp(1.0))
+    assert check is not None and np.isfinite([check.pose, check.warp, check.noise]).all()
+    assert check.kept
+
+
+@pytest.mark.parametrize(
+    "pose, warp, noise, kept",
+    [
+        (0.081, 0.055, 0.004, False),  # worse by 6.5 times the noise
+        (0.081, 0.075, 0.004, True),  # worse by 1.5 times: within 1.645, the joins decide
+        (0.081, 0.074, 0.004, False),  # worse by 1.75 times
+        (0.081, 0.090, 0.004, True),  # better
+    ],
+)
+def test_a_warp_is_refused_only_when_the_image_is_sure(pose, warp, noise, kept):
+    check = iw.WarpCheck(pose, warp, noise)
+    assert check.kept is kept
+    assert check.as_dict() == {
+        "pose": pose,
+        "warp": warp,
+        "noise": noise,
+        "kept": kept,
+        "z": (warp - pose) / noise,
+    }
+    side = "better" if warp >= pose else "worse"
+    assert check.describe().endswith(
+        f"{warp:.3f} with the warp (± {noise:.3f}: {side} by {abs(warp - pose) / noise:.1f} "
+        "times the noise with the warp, refused beyond 1.6)"
+    )
+
+
+def test_check_mt_warps_checks_only_accepted_warps_with_both_faces():
+    fixed, moving = _shifted_faces()
+    ds = SimpleNamespace(sections=[None] * 4, interface_label=lambda k: f"s{k}->s{k + 1}")
+    faces = [
+        (fixed, None, 92.8),
+        (moving, moving, 92.8),
+        (None, moving, 92.8),
+        (fixed, fixed, 92.8),
+    ]
+    refused = _FieldWarp(1.0)
+    refused.accepted = False
+    checks = iw.check_mt_warps(
+        ds, [IDENTITY] * 4, [_FieldWarp(-1.0), refused, _FieldWarp(1.0)], faces
+    )
+    assert len(checks) == 3
+    assert not checks[0].kept  # faces 0 -> 1 with a warp that hurts
+    assert checks[1] is None  # the guard refused it already
+    assert checks[2] is None  # a face is missing
+    # the identity (too few joins for a warp) is not checked
+    none = fit_guarded_warp(np.zeros((2, 2)), np.ones((2, 2)))
+    assert none.accepted and none.is_identity
+    assert iw.check_mt_warps(ds, [IDENTITY] * 4, [none, refused, refused], faces)[0] is None
+
+
+# --------------------------------------------------------------------------- #
+# a fill is kept only when its gain is larger than its noise (1.17.0)
+# --------------------------------------------------------------------------- #
+def _scorer(real, scrambled):
+    """A held-out scorer that gives ``real`` for the fill's own matches and ``scrambled`` for
+    every fill after it (the scrambled fills)."""
+    calls = []
+
+    def make(*a):
+        def score(dst):
+            calls.append(dst)
+            return real if len(calls) == 1 else scrambled
+
+        return score
+
+    return make
+
+
+# Scrambled fills that gain nothing: centre 0, so the bar is 0 + 1.645 x sqrt(1 + 1/4) = 1.84.
+_NO_GAIN = (((0.100, 0.100), (0.100, 0.100)), 0.003)
+
+
+@pytest.mark.parametrize(
+    "halves, noise, outcome",
+    [
+        (((0.100, 0.103), (0.100, 0.104)), 0.003, iw.FillOutcome.NOT_BETTER),  # 1.2 < 1.645
+        (((0.100, 0.110), (0.100, 0.112)), 0.003, iw.FillOutcome.FILLED),  # 3.7 > 1.84
+        (((0.100, 0.105), (0.100, 0.105)), 0.003, iw.FillOutcome.NOT_BETTER),  # 1.67: < 1.84
+        (((0.100, 0.110), None), 0.003, iw.FillOutcome.NOT_BETTER),  # a half not scored
+        (((0.100, 0.110), (0.100, 0.112)), None, iw.FillOutcome.NOT_BETTER),  # no noise measured
+        (((0.100, 0.130), (0.100, 0.099)), 0.004, iw.FillOutcome.FILLED),  # one half worse
+    ],
+)
+def test_a_fill_is_kept_only_above_its_noise(monkeypatch, halves, noise, outcome):
+    fixed, moving = _shifted_faces()
+    monkeypatch.setattr(iw, "_held_out_scorer", _scorer((halves, noise), _NO_GAIN))
+    none = np.empty((0, 2))
+    warp, got, detail = iw._fill_cut(
+        fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg()
+    )
+    assert got is outcome
+    assert (warp is not None) is (outcome is iw.FillOutcome.FILLED)
+    assert detail.noise == noise
+
+
+def test_a_fill_must_beat_the_scrambled_fills_at_its_cut(monkeypatch):
+    # The same fill (3.7 times its noise) at a cut where scrambled fills gain 2.0 by
+    # themselves: bar 2.0 + 1.84, not kept.
+    fixed, moving = _shifted_faces()
+    real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
+    monkeypatch.setattr(
+        iw, "_held_out_scorer", _scorer(real, (((0.1, 0.106), (0.1, 0.106)), 0.003))
+    )
+    none = np.empty((0, 2))
+    warp, got, detail = iw._fill_cut(
+        fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg()
+    )
+    assert got is iw.FillOutcome.NOT_BETTER and warp is None
+    assert detail.centre == pytest.approx(2.0) and detail.bar == pytest.approx(3.84, abs=0.01)
+    assert "fills from scrambled matches +2.0 here, so the bar is 3.8" in detail.describe()
+    assert detail.as_dict()["kept"] is False and detail.as_dict()["null_z"] == pytest.approx(
+        [2.0] * 4
+    )
+
+
+def test_a_scrambled_fill_that_cannot_be_scored_counts_as_no_gain(monkeypatch):
+    fixed, moving = _shifted_faces()
+    real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
+    monkeypatch.setattr(iw, "_held_out_scorer", _scorer(real, ((None, None), None)))
+    none = np.empty((0, 2))
+    _warp, got, detail = iw._fill_cut(
+        fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg()
+    )
+    assert detail.null_z == (0.0,) * iw._NULL_FILLS and got is iw.FillOutcome.FILLED
+
+
+def test_null_spread_pools_the_cuts_and_flags_a_run_unlike_the_stacks():
+    s = iw.NullSpread.pooled([(1.0, 3.0), (0.0, 0.0, 3.0), (5.0,)])
+    # sums of squares 2 and 6 over 1 + 2 degrees of freedom; the single score adds nothing
+    assert s.df == 3 and s.variance == pytest.approx(8.0 / 3)
+    assert iw.NullSpread.pooled([(1.0,)]) is None
+    lo, hi = iw.NullSpread(1.0, 36).chance
+    assert lo < 1 < hi and hi == pytest.approx(1.19, abs=0.01)
+    assert iw.NullSpread(1.0, 36).describe().endswith("chance gives 0.80 to 1.19)")
+    assert "more than chance" in iw.NullSpread(1.5**2, 36).describe()
+    assert "less than chance" in iw.NullSpread(0.5**2, 36).describe()
+
+
+def test_the_warp_is_undone_exactly():
+    rng = np.random.default_rng(0)
+    src = rng.uniform(0, 47000, (200, 2))
+    # a 15% compression in x and a 10% stretch in y, so a swap of the two components shows
+    dst = np.c_[0.85 * src[:, 0] + 3000, 1.10 * src[:, 1] - 2000]
+    warp = fit_guarded_warp(src, dst, omega_max=0.3, smoothings=(5.0,))
+    nodes = iw._Nodes((512, 512))
+    field = nodes.field(warp, 92.8)
+    y = nodes.pixels
+    x = y - nodes.undo(field)
+    inside = np.all((y > 20) & (y < 490), axis=1)
+    assert np.abs(x + nodes.lookup(field, x) - y)[inside].max() < 0.3
+    first = y - nodes.lookup(field, y)
+    assert np.abs(first + nodes.lookup(field, first) - y)[inside].max() > 5
+
+
+def test_the_scrambled_fills_depend_on_the_cut_only():
+    # Each cut's generator is seeded from its index: other cuts get other scrambled fills, and
+    # the same cut gets the same ones (whatever worker runs it).
+    src = np.random.default_rng(1).uniform(0, 500, (50, 2))
+    dst = src + 3.0
+
+    def scrambled(k):
+        return iw._scrambled(src, dst, np.random.default_rng([iw._CHECK_SEED, k]))
+
+    assert np.array_equal(scrambled(3), scrambled(3))
+    assert not np.allclose(scrambled(3), scrambled(4))
+    # turned, not resized
+    assert np.allclose(np.linalg.norm(scrambled(3) - src, axis=1), np.hypot(3.0, 3.0))
+
+
+def test_gain_noise_from_tiles():
+    rng = np.random.default_rng(0)
+    a = rng.normal(size=128 * 128)
+    b = a + rng.normal(size=a.size)
+    tiles = (np.arange(a.size) // 128 // 32) * 4 + (np.arange(a.size) % 128) // 32  # 16 tiles
+    assert iw._gain_noise(a, b, b, tiles, 0) == 0.0  # the same alignment twice: no spread
+    c = a + rng.normal(size=a.size) * 0.5
+    se = iw._gain_noise(a, b, c, tiles, 0)
+    assert se > 0 and iw._gain_noise(a, b, c, tiles, 0) == se  # repeats exactly
+    assert iw._gain_noise(a, b, c, np.minimum(tiles, 8), 0) is None  # 9 tiles: too few
+    # the sums give the normalised cross-correlation
+    sums = iw._tile_sums(a, c, tiles).sum(axis=0)
+    assert float(iw._ncc_of_sums(sums)) == pytest.approx(np.corrcoef(a, c)[0, 1], abs=1e-12)
+
+
+def test_fill_detail_reads_its_gain_and_noise():
+    d = iw.FillDetail(33, 4, ((0.124, 0.151), (0.118, 0.139)), noise=0.006)
+    assert d.gain == pytest.approx(0.024)
+    assert d.describe().endswith("0.118 -> 0.139, gain 0.024 ± 0.006 (4.0 times its noise)")

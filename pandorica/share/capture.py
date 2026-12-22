@@ -175,7 +175,16 @@ class ReadRecorder:
     :param warn: called with the one warning when sharing fails.
 
     ``phase`` is ``"image"`` (planes are stored) or ``"export"`` (planes go to ``taps``, each
-    with ``planes(section, downscale, ks, planes)``, and are not stored). ``headers`` holds the
+    with ``planes(section, downscale, ks, planes)``, and are not stored). A section in
+    ``resampled`` is read on another grid than its file's (``Section.resample``): its planes
+    are stored, as the replay resamples them again, but the export's taps, which follow the
+    stitch's grid, do not get them. A section in ``flipped`` (name: pivot) is read with its
+    contrast mirrored (``Section.contrast_pivot``): the planes the image steps read are stored
+    as the file holds them (the replay finds the flip again from them), while the export's
+    planes reach the taps flipped, as the stitch reads them. So the bundle's full-resolution
+    boxes of such a section hold flipped values: they are read through
+    :func:`~pandorica.share.stitched.bundle_source`, never through the section's own view.
+    ``headers`` holds the
     header attributes of each file at its first open; ``seconds`` the time spent opening and
     storing (the taps count their own).
     """
@@ -187,6 +196,8 @@ class ReadRecorder:
         self.warn = warn
         self.phase = "image"
         self.taps: list = []
+        self.resampled: set[str] = set()
+        self.flipped: dict[str, float] = {}
         self.headers: dict[str, dict] = {}
         self.failed = False
         self.seconds = 0.0
@@ -232,6 +243,12 @@ class ReadRecorder:
         section = self.section(path)
         d = int(downscale)
         if self.phase == "export":
+            if section in self.resampled:
+                return
+            if section in self.flipped:
+                from pandorica.stitch.contrast import flip_values
+
+                planes = flip_values(planes, self.flipped[section])
             for tap in self.taps:
                 tap.planes(section, d, ks, planes)
             return
@@ -624,7 +641,6 @@ def find_seams(stitched_rows, section_of_row) -> list[tuple[float, int, int]]:
 
 def seam_end_boxes(
     stitched_rows,
-    section_of_row,
     seams_z,
     px: float,
     *,
@@ -645,7 +661,6 @@ def seam_end_boxes(
 
     :param stitched_rows: ``[n, 4]`` rows ``id, x, y, z`` (Å) of the stitched graph, voxel
         ``(0, 0, 0)`` at the origin.
-    :param section_of_row: the section of each row (unused but for the caller's seams).
     :param seams_z: z (Å) of each seam (:func:`find_seams`).
     :return: ``[(lo, hi)]`` voxels ``z, y, x``, seam by seam; with ``by_seam`` a dict seam
         index -> its boxes.
@@ -1224,9 +1239,7 @@ class ShareHooks:
                     PlannedBox(1, i, i, tuple(map(int, lo)), tuple(map(int, hi)), names[i])
                 )
         seams = find_seams(merged_rows, section_of_row)
-        found = seam_end_boxes(
-            merged_rows, section_of_row, [z for z, _, _ in seams], px, by_seam=True
-        )
+        found = seam_end_boxes(merged_rows, [z for z, _, _ in seams], px, by_seam=True)
         for j, seam_boxes in found.items():
             _, a, b = seams[j]
             label = f"the cut between {names[a]} and {names[b]}"

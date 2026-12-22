@@ -13,7 +13,6 @@ import pytest
 from scipy.spatial import cKDTree
 
 from pandorica.stitch.refine import geometry as g
-from pandorica.stitch.refine import settings as rs
 from pandorica.stitch.refine.settings import RefineSettings
 
 S = RefineSettings()
@@ -94,7 +93,6 @@ def test_settings_hold_every_value_of_the_design():
         "density_steep_dz": 0.7,
     }
     assert S.to_dict() == expected
-    assert rs.SMOOTH_AT_START is True
     with pytest.raises(dataclasses.FrozenInstanceError):
         S.start_min_length_A = 50.0
 

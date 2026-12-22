@@ -16,7 +16,7 @@ import pytest
 
 from pandorica.io.mrc import LazyMrcVolume
 from pandorica.io.volume import open_volume_file, recording, volume_overlay
-from pandorica.share.bundle import BundleWriter
+from pandorica.share.bundle import Bundle, BundleWriter
 from pandorica.share.capture import (
     RecordingVolume,
     ReadRecorder,
@@ -188,6 +188,53 @@ def test_a_recorder_that_fails_turns_sharing_off_and_the_read_succeeds(tmp_path)
         assert np.array_equal(vol[4], plain[4])
     assert warnings == ["the case bundle was left out: OSError: disk full"]
     assert rec.failed and not (tmp_path / "case.zip.partial").exists()
+
+
+def test_a_resampled_section_s_export_planes_skip_the_taps(tmp_path):
+    # its planes are the file's own grid; the taps follow the stitch's (1.17.0)
+    p, w, rec, warnings = _setup(tmp_path)
+    seen = []
+
+    class Tap:
+        def planes(self, section, d, ks, planes):
+            seen.append(section)
+
+    rec.phase = "export"
+    rec.taps.append(Tap())
+    with recording(rec):
+        open_volume_file(p)[2]
+        rec.resampled = {"s1"}
+        open_volume_file(p)[3]
+    assert seen == ["s1"] and not warnings
+    w.abort()
+
+
+def test_a_flipped_section_s_planes_are_stored_as_the_file_holds_them_and_tapped_flipped(
+    tmp_path,
+):
+    # the bundle keeps the file's own values (a replay finds the flip again); the stitched
+    # volume's taps see what the stitch reads (1.17.0)
+    p, w, rec, warnings = _setup(tmp_path)
+    seen = []
+
+    class Tap:
+        def planes(self, section, d, ks, planes):
+            seen.append(np.array(planes))
+
+    rec.flipped = {"s1": 300.0}
+    with recording(rec):
+        open_volume_file(p)[2]
+    rec.phase = "export"
+    rec.taps.append(Tap())
+    with recording(rec):
+        open_volume_file(p)[3]
+    plain = LazyMrcVolume(p)
+    assert np.array_equal(seen[0][0], np.clip(300 - plain[3].astype(int), 0, 255)) and not warnings
+    w.finish("finished")
+    with Bundle(tmp_path / "case.zip") as b:
+        assert np.array_equal(
+            b.array("volumes/s1/read_d1").read((2, 0, 0), (3, 40, 40)), plain[2:3]
+        )
 
 
 def test_a_failing_report_never_reaches_the_reader_s_caller(tmp_path):

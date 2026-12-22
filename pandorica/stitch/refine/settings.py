@@ -15,10 +15,6 @@ are in Å, angles in degrees.
 
 from dataclasses import asdict, dataclass
 
-# Smooth jerks on the section graphs before the joins are decided. When False, the
-# smoothing runs on whole chains after the stitch instead.
-SMOOTH_AT_START: bool = True
-
 
 @dataclass(frozen=True)
 class RefineSettings:

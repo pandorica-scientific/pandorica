@@ -114,14 +114,13 @@ def open_volume_file(path: str, downscale: int = 1):
 Z_BEYOND_FRACTION = 0.25
 
 
-def points_outside(idx, dims) -> tuple[int, int, float]:
+def points_outside(idx, dims) -> tuple[int, int]:
     """How graph points (voxel-centre indices ``(x, y, z)``) sit against a volume of
     ``dims = (nz, ny, nx)``.
 
-    :return: ``(n_outside, n_beyond_z, slices_beyond)``: points more than one voxel outside
-        in X or Y or more than a quarter of the thickness beyond a Z face (a graph in
-        another frame); points beyond a Z face by more than one voxel but within that
-        quarter; and the largest Z overshoot in slices.
+    :return: ``(n_outside, n_beyond_z)``: points more than one voxel outside in X or Y or
+        more than a quarter of the thickness beyond a Z face (a graph in another frame); and
+        points beyond a Z face by more than one voxel but within that quarter.
     """
     idx = np.asarray(idx, dtype=float).reshape(-1, 3)
     nz, ny, nx = (int(n) for n in dims)
@@ -131,4 +130,4 @@ def points_outside(idx, dims) -> tuple[int, int, float]:
     far = over > max(1.0, Z_BEYOND_FRACTION * nz)
     beyond = (over > 1.0) & ~far
     n_out = int(np.count_nonzero(xy_out | far))
-    return n_out, int(np.count_nonzero(beyond & ~xy_out)), float(over.max(initial=0.0))
+    return n_out, int(np.count_nonzero(beyond & ~xy_out))

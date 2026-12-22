@@ -2,7 +2,7 @@
 
 This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
 release on PyPI, which checks it passes on the way, and where each record of it is kept. It
-describes the process as it ran for 1.8.0 to 1.15.0.
+describes the process as it ran for 1.8.0 to 1.17.0.
 
 ## Who does what
 
@@ -48,9 +48,9 @@ The rubber-duck review sends questions that only the maintainer can answer back 
 
 | Step | What happens | Record |
 |---|---|---|
-| Design | The intent and the why, goals, non-goals, anti-goals (what would make the change a failure even if it works), two or three approaches with their costs, the acceptance checks. The maintainer approves it. | `docs/superpowers/specs/` (kept locally, not in git) |
+| Design | The intent and the why, goals, non-goals, anti-goals (what would make the change a failure even if it works), two or three approaches with their costs, the acceptance checks. The maintainer approves it. | `docs/superpowers/specs/` |
 | Rubber-duck review | A fresh agent, given only the design, asks what a builder could not decide alone. Its questions are answered in the design or brought to the maintainer once. | the revised design |
-| Plan | Tasks small enough to test one by one, the exact names and signatures shared between tasks, the tests that prove each task, and a *Review Focus*: the inputs most likely to break that no task tests yet. | `docs/superpowers/plans/` (local) |
+| Plan | Tasks small enough to test one by one, the exact names and signatures shared between tasks, the tests that prove each task, and a *Review Focus*: the inputs most likely to break that no task tests yet. | `docs/superpowers/plans/` |
 | Build | Every task starts with a test that fails for the right reason. A conflict or gap in the plan is decided, not waited on, and written down as `Ruling: what — why — cost if wrong`. | a ledger under `.superpowers/sdd/` (local, ignored by git) |
 | Measure | The acceptance checks run on real stacks, outside CI, against the version before the change. | `docs/experiments/EXP-NNN-*.md` and `docs/experiments/index.yaml` |
 | Code review | A reviewer that has not seen the work reads the whole branch against the design and plan, checks the Review Focus deliberately, and lists what it set aside. Findings are graded by their effect on a person using the software. | the review report; rulings in the ledger |
@@ -71,6 +71,31 @@ bundle holds, were fixed in one wave with a test each and reviewed again. The va
 four real stacks is EXP-021, and the tests of the replay and the stitched-box builder ran once in
 a Linux container with OpenBLAS before CI. Nothing was committed until the release: each task left
 a snapshot of the files instead, and its review read the difference between two snapshots.
+
+1.17.0 grew from four cases that users shared with `--share` (the never-published 1.16.0, built
+from one design like 1.15.0) and from a list of fixed numbers in the stitcher that the maintainer
+went through one by one on a private review page, deciding which should be derived from each
+stack's own data. There the rule was **measure every change**: each change was built alone on top
+of the last kept state and checked on its own, on a quick tier (three test stacks and one shared
+case, about 5 minutes) or the full tier (the four test stacks and replays of the four shared cases,
+about 27 minutes), seam by seam: how well the two faces agree, the joins, the curated truth. The
+kept state was checked on the full tier. A change whose outputs came out identical, the same or
+better was kept; one that was mixed or worse was kept as a flagged patch and decided by the
+maintainer at the end, with its numbers. A second check stitched 30 altered copies of a small demo
+specimen whose true poses and joins are known (sections of other sizes, pixel sizes, data types,
+NaN values, inverted contrast, Amira origins and voxels taller than wide) and compared each output
+with the truth; five fixes and two new loading steps came from it. Then three fresh reviewers, on
+another model (Fable) than the one that built the code, read the branch: two the code, in two
+halves, and one the reference documents against the code. Each fix that could change an output had
+its own full check, and a fourth reviewer read the fixes themselves. The suite also ran on the
+oldest supported Python (3.11) before the pull request: the local environment is 3.14, which
+accepts a type annotation naming a class defined further down the file, and 3.11 does not. With the
+pull request open, three more fresh reviewers on Fable read the whole branch again (the pipeline,
+the inputs, the documents). Their fixes went in the same way, each with a test that failed first
+and each that could change an output with its own full check; the two that came out mixed were
+dropped by the maintainer. A production scan then removed what no run reaches, and the documents
+were checked against the code once more. A review comment on the pull request was checked claim by
+claim before anything was changed; what it got wrong was answered in the pull request.
 
 ## Branches and versions
 
@@ -101,7 +126,19 @@ gitGraph
     commit id: "run report (EXP-020), 1.14.1"
     commit id: "docs 1.14.1"
     commit id: "case bundle (EXP-021), 1.15.0"
-    commit id: "docs 1.15.0, in review"
+    commit id: "docs 1.15.0"
+    checkout main
+    merge release-1.14.0 id: "1.15.0 on PyPI"
+    branch release-1.17.0
+    checkout release-1.17.0
+    commit id: "shared-case fixes, 1.16.0"
+    commit id: "derived numbers, odd inputs (EXP-022), 1.17.0"
+    commit id: "docs 1.17.0"
+    commit id: "shift-vote test"
+    commit id: "second review fixes"
+    commit id: "docs and clean-up 1.17.0"
+    commit id: "review comment fixes"
+    commit id: "maintainer's decisions"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
@@ -113,7 +150,8 @@ gitGraph
   later version than its name: `release/1.11.0` grew a speed-up and was released as 1.12.0, and
   1.11.0 was never published; its changelog block became part of 1.12.0's. In the same way
   `release/1.14.0` grew the run report (1.14.1) and then the case bundle, and is released as
-  1.15.0: 1.14.1 was not published on its own, and its changes ship in 1.15.0.
+  1.15.0: 1.14.1 was not published on its own, and its changes ship in 1.15.0. Likewise 1.16.0,
+  the fixes from the first shared cases, ships inside 1.17.0.
 - Work that was measured and not shipped stays on its own branch with its experiment record (for
   example `item3/whole-stack-decision`, EXP-008).
 - The version lives in one place, `pandorica/_version.py`. `python scripts/sync_version.py` copies
@@ -167,6 +205,16 @@ with a GitHub security alert.
   compared on macOS, where numpy uses Apple's Accelerate; with OpenBLAS (CI on Linux) the tests
   compare the decisions exactly and the numbers to a tolerance (`tests/rounding.py`), because
   OpenBLAS rounds some products differently by processor and by thread count.
+- **Every change is measured on its own.** A change to the stitcher is checked against the last
+  kept state before the next one starts, on a quick tier (three test stacks and one replayed
+  shared case) or the full tier (the four test stacks and the four replayed shared cases); the
+  kept state is checked on the full tier, and changes are never measured stacked. One whose
+  result is mixed or worse waits as a patch for the maintainer's decision (1.17.0, EXP-022).
+- **Odd inputs have a known truth.** Altered copies of a small demo specimen, whose true poses
+  and joins are known, are stitched to find inputs that break the stitcher before a user does
+  (EXP-022).
+- **The oldest Python too.** CI tests Python 3.11, 3.12 and 3.14; before a pull request the suite
+  also runs locally on 3.11, because the local environment is 3.14.
 - **Users' cases can be rerun** (1.15.0). A case bundle from `pandorica stitch --share` reruns
   without its volumes (`pandorica replay`), to the same bytes on the machine that made it;
   `pandorica bench` reruns a folder of bundles with the current code and scores them against a
@@ -178,24 +226,27 @@ with a GitHub security alert.
 - Datasets and heavy outputs live on an external drive, never in git. The curated truth and the
   measurement scripts are referenced from the experiment records by path.
 - Throwaway work goes to `scratch-workspace/` in the repository, which git ignores.
-- Designs, plans and the build ledger stay local; the experiment records, the changelog and the
-  pull request carry what others need.
+- Designs and plans are kept in git with the code (`docs/superpowers/`); the build ledger stays
+  local. The experiment records, the changelog and the pull request carry what others need.
 - Case bundles that users upload hold their unpublished data under the terms they agreed to
   (`pandorica/share/terms.py`): like the datasets they never go into git, and they are deleted
-  when the user asks. pandorica reads them as untrusted files (entries only by the names the
-  manifest lists, no pickles, every array header checked, compressed entries refused).
+  when the user asks. Anything committed names a shared case by its number only, never by its
+  file, section, sample or folder names, as the terms promise. pandorica reads them as untrusted
+  files (entries only by the names the manifest lists, no pickles, every array header checked,
+  compressed entries refused).
 
 ## How the code fits together
 
 ```mermaid
 flowchart LR
-    DIR[(section folder)] --> L[load_dataset<br/>pair volumes and graphs,<br/>pixel size, checks]
+    DIR[(section folder)] --> L[load_dataset<br/>pair volumes and graphs,<br/>one pixel size for the stack,<br/>points outside the volume cut, checks]
     subgraph IO[pandorica.io]
         RD[readers<br/>Amira · MRC · TIFF · IMOD]
         WR[writers<br/>Amira · MRC · IMOD]
     end
     RD --> L
-    L --> RS["refine_sections<br/>track clean-up of each section graph<br/>--refine-tracks, on by default"]
+    L --> CC[check_contrast<br/>a section stored inverted<br/>is read flipped]
+    CC --> RS["refine_sections<br/>track clean-up of each section graph<br/>--refine-tracks, on by default"]
     RS --> P[pipeline<br/>image coarse pose → microtubule search<br/>and join decision → crossing guard<br/>→ guarded warp → QC → image fill<br/>one cut per worker process]
     P --> X[export_stitched<br/>poses and warps on volume and graph<br/>→ prepare_merged, finish: track clean-up<br/>of the stitched graph]
     X --> WR

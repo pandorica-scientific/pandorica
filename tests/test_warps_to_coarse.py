@@ -187,7 +187,7 @@ def test_mt_free_interface_is_pose_accepted_not_failed():
 # fit=False keeps the supplied seed verbatim (no rigid re-fit)
 # --------------------------------------------------------------------------- #
 # --------------------------------------------------------------------------- #
-# MT rotation rescue: when the image coarse rotation fails, the dense MTs fix it
+# Pose rescue: when the image coarse rotation fails, the dense MTs fix it
 # --------------------------------------------------------------------------- #
 def test_rescue_corrects_a_wrong_coarse_rotation():
     # The MTs correspond at the TRUE rotation, but the coarse pose of section 1 is
@@ -203,10 +203,11 @@ def test_rescue_corrects_a_wrong_coarse_rotation():
         coords,
         bad,
         [0.0],
+        joined_fractions=[0.0],
         match_gate=0.3,
         search_kwargs={"use_cpd": True},
     )
-    assert len(rescues) == 1 and rescues[0][0] == 0
+    assert len(rescues) == 1 and rescues[0].k == 0 and rescues[0].source == "MT"
     # the MTs re-estimate the true relative rotation, not the 90°-off image guess
     assert abs(fixed[1].angle - gt[1].angle) < 5.0
     # and the corrected pose actually matches the MTs
@@ -417,7 +418,7 @@ def test_every_warp_uses_the_run_s_settings(monkeypatch, stage):
 
     monkeypatch.setattr(core, "_warp_cut", spy)
     if stage == "stitch with a rescue":
-        coords, bad = _overfit_stretch()
+        coords, _gt, bad = _shifted_in_angstrom()  # a pose µm off: the stitch rescues it
         assert stitch_sections(coords, coarse_poses=bad, workers=1, **_RUN_WARP).rescues
     elif stage == "stitch with a stretch":
         # The scale check scores rotation alone with a fresh warp, and keeps the stretch.
@@ -427,7 +428,13 @@ def test_every_warp_uses_the_run_s_settings(monkeypatch, stage):
     elif stage == "rescue":
         coords, bad = _spun_with_a_stretch()
         _, rescues = core.rescue_coarse_poses(
-            coords, bad, [0.0], match_gate=0.3, search_kwargs={"use_cpd": True}, **_RUN_WARP
+            coords,
+            bad,
+            [0.0],
+            joined_fractions=[0.0],
+            match_gate=0.3,
+            search_kwargs={"use_cpd": True},
+            **_RUN_WARP,
         )
         assert rescues
     else:
@@ -449,11 +456,12 @@ def test_rescue_recovers_anisotropy_when_image_failed():
         coords,
         bad,
         [0.0],
+        joined_fractions=[0.0],
         match_gate=0.3,
         search_kwargs={"use_cpd": True},
     )
     assert len(rescues) == 1
-    aniso = rescues[0][5]
+    aniso = rescues[0].aniso
     assert aniso is not None  # anisotropy was recovered
     assert aniso[0] / aniso[1] > 1.08  # ~the planted 1.12/0.96 = 1.17
     sv = np.linalg.svd(
@@ -472,11 +480,185 @@ def test_rescue_recovers_no_anisotropy_when_isotropic():
         coords,
         bad,
         [0.0],
+        joined_fractions=[0.0],
         match_gate=0.3,
         search_kwargs={"use_cpd": True},
     )
     assert len(rescues) == 1
-    assert rescues[0][5] is None  # no spurious anisotropy
+    assert rescues[0].aniso is None  # no spurious anisotropy
+
+
+# --------------------------------------------------------------------------- #
+# Pose rescue: the shift vote and its rules
+# --------------------------------------------------------------------------- #
+def _shifted_in_angstrom(seed=3):
+    """Two sections in Å whose image pose has the right rotation but a shift µm off."""
+    gt = [IDENTITY, make_pose(0.5, 600.0, -300.0)]
+    coords = _stack(gt, m=60, seed=seed, spread=(20000.0, 12000.0))
+    return coords, gt, [gt[0], compose_poses(gt[1], make_pose(0.0, 9000.0, -6000.0))]
+
+
+def test_shift_vote_finds_a_planted_shift():
+    rng = np.random.default_rng(0)
+    ref = rng.uniform(-10000.0, 10000.0, size=(80, 2))
+    shift = np.array([3040.0, -2060.0])  # inside a bin, away from its edges
+    got, ratio = core._shift_vote(ref, ref - shift)
+    # The peak's 3 x 3 block holds the votes' bin, so the shift is within a bin and a half: the
+    # tie between blocks falls to the other ends' scattered votes.
+    assert np.all(np.abs(got - shift) <= 1.5 * core._VOTE_BIN_A)
+    assert ratio >= core._VOTE_MIN_PEAK
+
+
+def test_shift_vote_needs_enough_offsets():
+    ref = np.array([[0.0, 0.0], [500.0, 0.0], [0.0, 500.0]])
+    assert core._shift_vote(ref, ref + 50.0) == (None, 0.0)
+
+
+def test_shift_vote_flat_offsets_have_no_peak():
+    # One offset in every bin of the disc: nothing stands out (ratio 1, under the 3x needed).
+    g = np.arange(-14000.0, 14000.0, core._VOTE_BIN_A) + core._VOTE_BIN_A / 2
+    mov = np.array([(x, y) for x in g for y in g])
+    _, ratio = core._shift_vote(np.zeros((1, 2)), mov)
+    assert ratio < core._VOTE_MIN_PEAK
+
+
+def test_shift_vote_background_is_at_least_one():
+    # Ten offsets in one bin and nothing else: the median is 0, the background 1. (The 3 x 3
+    # sums tie around a lone bin; the first in row order is taken, within one bin.)
+    shift, ratio = core._shift_vote(np.zeros((1, 2)), np.full((10, 2), -2050.0))
+    assert ratio == 10.0 and np.all(np.abs(shift - 2050.0) <= core._VOTE_BIN_A)
+
+
+def test_shift_vote_does_not_wrap_around_the_edge():
+    # 6 offsets in the last bin and 5 in the first: wrapped, both would sum to 11 and the first
+    # bin would win; unwrapped, the last bin's 6 win.
+    mov = np.array([[-14960.0, 0.0]] * 6 + [[14960.0, 0.0]] * 5)
+    shift, ratio = core._shift_vote(np.zeros((1, 2)), mov)
+    assert shift[0] > 14000.0 and ratio == 6.0
+
+
+def test_rescue_moves_the_image_shift_by_the_vote(monkeypatch):
+    # The rotation search finds nothing (as on a face where it locks onto a decoy); the image
+    # rotation is right and only its shift is far off: the vote puts the ends back.
+    coords, gt, bad = _shifted_in_angstrom()
+    monkeypatch.setattr(core, "_rescue_relative", lambda *a, **k: None)
+    fixed, rescues = core.rescue_coarse_poses(
+        coords, bad, [0.0], joined_fractions=[0.0], search_kwargs={"use_cpd": True}
+    )
+    assert len(rescues) == 1
+    r = rescues[0]
+    assert r.source == "image + shift" and r.shift is not None
+    assert r.new_match >= 0.9 and r.image_match == 0.0
+    rel = compose_poses(invert_pose(fixed[0]), fixed[1])
+    assert np.hypot(rel.tx - gt[1].tx, rel.ty - gt[1].ty) < 2 * core._VOTE_BIN_A
+    assert rel.angle == pytest.approx(bad[1].angle)
+
+
+def test_rescue_needs_a_clear_margin_over_the_image_pose():
+    # The microtubules' pose joins every end, but the image pose already joins 95%: a gain of
+    # 0.05 is under the 0.10 margin, so the image pose stays.
+    coords, gt, _ = _shifted_in_angstrom()
+    fixed, rescues = core.rescue_coarse_poses(
+        coords,
+        gt,
+        [0.0],
+        joined_fractions=[0.95],
+        search_kwargs={"use_cpd": True},
+    )
+    assert rescues == []
+    _poses_match(fixed, gt)
+
+
+def test_rescue_tries_a_cut_whose_joins_failed():
+    # The single pass matched well but the decided joins collapsed: the cut is tried.
+    coords, _gt, bad = _shifted_in_angstrom()
+    _, rescues = core.rescue_coarse_poses(
+        coords, bad, [0.9], joined_fractions=[0.0], search_kwargs={"use_cpd": True}
+    )
+    assert [r.k for r in rescues] == [0]
+
+
+def test_rescue_tries_a_cut_the_image_step_guessed():
+    # Where too few image patches agreed, the image pose is a guess, and a wrong one need not
+    # collapse the match (an evenly spread stack decided half its ends as joins 78° off): the cut
+    # is tried whatever its match, and the microtubules' pose adopted by the usual rule.
+    gt = _coarse_chain(2)
+    coords = _stack(gt, m=40, seed=7)
+    bad = [gt[0], compose_poses(gt[1], make_pose(90.0))]
+    kw = {"joined_fractions": [0.5], "match_gate": 0.3, "search_kwargs": {"use_cpd": True}}
+    _, rescues = core.rescue_coarse_poses(coords, bad, [0.6], **kw)
+    assert rescues == []  # above the gate: not tried
+    fixed, rescues = core.rescue_coarse_poses(coords, bad, [0.6], also_try=[0], **kw)
+    assert [r.k for r in rescues] == [0] and rescues[0].source == "MT"
+    assert abs(fixed[1].angle - gt[1].angle) < 5.0
+    # a good image pose tried the same way is kept: nothing beats it by the margin
+    _, rescues = core.rescue_coarse_poses(
+        coords, gt, [1.0], also_try=[0], **kw | {"joined_fractions": [1.0]}
+    )
+    assert rescues == []
+
+
+def _trial(monkeypatch, image_joined, mt_joined, mt_joins, vote_joined, vote_joins):
+    """``_rescue_cut`` with the microtubule fit and the vote's warp replaced by these scores:
+    the vote always moves the image pose by 2 µm."""
+    coords, _, bad = _shifted_in_angstrom()
+    rel = compose_poses(invert_pose(bad[0]), bad[1])
+    fit = core.RescueFit(rel, None, mt_joined, mt_joins)
+    monkeypatch.setattr(core, "_rescue_relative", lambda *a, **k: fit)
+    calls = iter([(np.array([20000.0, 0.0]), 9.0), (None, 0.0)])
+    monkeypatch.setattr(core, "_shift_vote", lambda *a: next(calls))
+
+    class _It:
+        qc = type("Q", (), {"match_fraction": vote_joined})()
+        id_pairs = [(0, 0, 0.0)] * vote_joins
+
+    monkeypatch.setattr(core, "_warp_cut", lambda *a: _It())
+    ref = face_endpoints(coords[0], "top", with_trace=True)
+    mov = face_endpoints(coords[1], "bottom", with_trace=True)
+    return core._rescue_cut(ref, mov, rel, image_joined, None, core.CutSettings())
+
+
+@pytest.mark.parametrize(
+    "scores, adopted",
+    [
+        ((0.0, 0.30, 12, 0.0, 0), "MT"),
+        ((0.0, 0.09, 12, 0.0, 0), None),  # under the 0.10 margin over the image pose
+        ((0.0, 0.40, 3, 0.0, 0), None),  # 3 joins: under the 4 needed
+        ((0.0, 0.0, 0, 0.40, 12), "image + shift"),
+        ((0.30, 0.0, 0, 0.33, 12), None),  # the vote beats its base by 0.03, not 0.05
+        ((0.0, 0.40, 12, 0.40, 12), "MT"),  # a tie: the earlier candidate
+        ((0.2, 0.3, 4, 0.0, 0), "MT"),  # exactly the margin (0.2 + 0.1 rounds above 0.3)
+    ],
+)
+def test_rescue_adoption_rules(monkeypatch, scores, adopted):
+    trial = _trial(monkeypatch, *scores)
+    assert (trial.adopt[0] if trial.adopt else None) == adopted
+
+
+def test_rescue_falls_back_to_the_seed(monkeypatch):
+    # The rigid fit finds too few matches: the search's seed itself is the candidate, scored by
+    # its decided joins.
+    coords, _, _ = _shifted_in_angstrom()
+    monkeypatch.setattr(core, "_evaluate_seed", lambda *a, **k: None)
+    ref = face_endpoints(coords[0], "top", with_trace=True)
+    mov = face_endpoints(coords[1], "bottom", with_trace=True)
+    cut = core.CutSettings()
+    fit = core._rescue_relative(ref, mov, {"use_cpd": True}, cut)
+    seed = core._centroid_rotation_seed(
+        core.global_rotation_search(ref, mov, core.geo.endpoint_rho(ref), use_cpd=True).angle,
+        mov,
+    )
+    it = core._warp_cut(ref, mov, seed, cut)
+    assert fit.rel == seed and fit.aniso is None
+    assert (fit.joined, fit.joins) == (float(it.qc.match_fraction), len(it.id_pairs))
+
+
+def test_scale_check_skips_a_cut_the_vote_moved():
+    coords, bad = _overfit_stretch()
+    assert core.gate_coarse_scale(coords, bad, **_RUN_WARP)[1]
+    poses, gates = core.gate_coarse_scale(coords, bad, skip={0}, **_RUN_WARP)
+    assert gates == []
+    _poses_match(poses, bad)
 
 
 def test_cut_vertical_jog_drops_only_vertical_local_outlier():
@@ -507,17 +689,30 @@ def test_cut_vertical_jog_drops_only_vertical_local_outlier():
     assert len(core._cut_vertical_jog(id_pairs, pos + disp, pos, dirs, dirs, 1.0, 0.0, k=6)) == 16
 
 
-def test_evaluate_seed_fit_false_keeps_seed_as_rel():
-    gt = _coarse_chain(2)
-    coords = _stack(gt, m=16, seed=4)
-    rel = compose_poses(invert_pose(gt[0]), gt[1])
-    ref_eps = face_endpoints(coords[0], "top")
-    mov_eps = face_endpoints(coords[1], "bottom")
-    rho = geo.endpoint_rho(ref_eps)
-    out = core._evaluate_seed(rel, ref_eps, mov_eps, rho, False, MatchSettings(), fit=False)
-    assert out is not None
-    for key in ("Angle", "Tx", "Ty", "Scale"):
-        assert getattr(out.rel, key.lower()) == pytest.approx(getattr(rel, key.lower()), abs=1e-9)
+def test_cut_vertical_jog_limit_from_the_fitted_spread():
+    # By default the limit is the decision's own offset model (a 2-D Student-t tail at 0.001 of
+    # the fitted spread at the pair's depth), never below 2 spacings; a number pins it.
+    pos = np.array([[x, y] for x in range(4) for y in range(4)], float) * 300.0
+    id_pairs = [(i, i, 0.1) for i in range(16)]
+    vert = np.tile([0.05, 0.05], (16, 1))
+    disp = np.zeros((16, 2))
+    disp[5] = [0.0, 800.0]  # an 800 Å jog
+    rho = 300.0
+    c = core._t_radius(core._JOG_ALPHA, 4.0)
+    assert c == pytest.approx(np.sqrt(4.0 * (1e-3**-0.5 - 1.0)))
+
+    def cut(spread, jog=None):
+        return core._cut_vertical_jog(
+            id_pairs, pos + disp, pos, vert, vert, rho, jog, k=6, spread=spread
+        )
+
+    assert len(cut(np.full(16, 50.0))) == 15  # 800 Å > c x 50 Å: cut
+    assert len(cut(np.full(16, 100.0))) == 16  # 800 Å < c x 100 Å: kept
+    assert len(cut(np.full(16, 100.0), jog=2.0)) == 15  # pinned at 2 spacings (600 Å): cut
+    assert len(cut(np.full(16, 50.0), jog=0.0)) == 16  # off
+    assert len(cut(None)) == 15  # no fitted spread: 2 spacings
+    disp[5] = [0.0, 500.0]  # 500 Å: above c x 20 Å, below 2 spacings
+    assert len(cut(np.full(16, 20.0))) == 16  # the fitted limit is never below 2 spacings
 
 
 def test_pose_maps_directions_through_its_linear_part_as_unit_vectors():
@@ -829,3 +1024,32 @@ def test_graph_only_warp_is_the_warp_of_the_decided_joins():
     assert len(it.id_pairs) == 60
     assert it.warp.accepted
     assert apart.max() < 0.1 * geo.endpoint_rho(ref_eps)
+
+
+# --------------------------------------------------------------------------- #
+# a stretch is kept only where it predicts held-out joins (D13, 1.17.0)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    "lin, want",
+    [
+        (np.eye(2), False),  # no stretch
+        (np.diag([1.04, 0.97]), True),  # an uneven stretch
+        (np.diag([0.97, 0.97]), True),  # an even shrink, against rotation + shift
+    ],
+)
+def test_stretch_predicts_better_compares_with_the_fit_used_otherwise(lin, want):
+    from pandorica.stitch.matching.mt_transform import stretch_predicts_better
+
+    rng = np.random.default_rng(5)
+    mov = rng.uniform(0.0, 50000.0, (60, 2))
+    c, s = np.cos(0.03), np.sin(0.03)
+    ref = mov @ (np.array([[c, -s], [s, c]]) @ lin).T + (900.0, -400.0)
+    ref = ref + rng.normal(0.0, 60.0, ref.shape)
+    assert stretch_predicts_better(ref, mov) is want
+
+
+def test_stretch_predicts_better_needs_four_pairs_a_fold():
+    from pandorica.stitch.matching.mt_transform import stretch_predicts_better
+
+    mov = np.random.default_rng(0).uniform(0.0, 100.0, (11, 2))
+    assert not stretch_predicts_better(mov @ np.diag([1.2, 0.8]).T, mov)
