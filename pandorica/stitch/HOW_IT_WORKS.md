@@ -104,9 +104,10 @@ name it contains: `sec01.mrc` and `sec01.mod`, or `sec01.am` and `sec01_spatialG
 
 What comes out is in the same kind of file you put in, with the same kind of values: Amira in,
 Amira out; MRC or TIFF in, MRC out; an IMOD model in, an IMOD model out, which opens on the
-stitched MRC in IMOD's viewer.
+stitched MRC in IMOD's viewer. The stitched volume is as large as the sections need once they
+are in place, so sections of different sizes all fit in whole.
 
-Two things the tool needs to trust before it starts:
+What the tool checks, and puts right where it can, before it starts:
 
 - **The size of a pixel**, in ångström. Amira and most MRC files record it; a TIFF stack does not,
   so you tell the tool with `--pixel-size`. If a file and you disagree by more than 1%, it stops
@@ -115,8 +116,21 @@ Two things the tool needs to trust before it starts:
 - **That each graph was traced on its own volume.** A model traced on a cut-out, binned or
   rotated copy would land in the wrong place. The tool compares what the model records about its
   image with the volume next to it, and stops with the IMOD command that converts the model if
-  they differ. Traced lines that run a little past the top or bottom of a trimmed volume are fine,
-  and noted in the log.
+  they differ. A traced line that runs a little past its volume is cut where it leaves the
+  volume, because the tomogram has no data there; the log counts these lines. An Amira graph of
+  a volume that was cropped in Amira is moved back onto its volume.
+- **One pixel size for the whole stack.** The tool takes the pixel size that most volumes share.
+  A volume with another pixel size, or with voxels that are not cubes, is resampled to it while
+  it is read. The traced lines are in ångström and stay as they are. Voxels that are not cubes
+  get a warning: a wrong z spacing in a file header would stretch the section, and
+  `--force-pixel-size` reads cubes instead.
+- **Dense matter is dark.** A section that was stored with inverted contrast (dense matter
+  bright) looks like another image to the tool. It is found from the grey values of its faces,
+  and read flipped when the images then match its neighbours better. The flip undoes the
+  inversion exactly (255 − value for 8-bit data, 4095 − value for 12-bit data), so empty
+  borders stay empty. The check uses no microtubules.
+- **Pixels without a value.** Zero means "no data here". In a volume of decimal values, a pixel
+  that is not a number (NaN) is read the same way.
 
 The log names each section's formats and pixel size, and where that pixel size came from.
 
@@ -200,10 +214,14 @@ roughly-aligned frame, so the fine stage can start from there.
 **When the image gets it wrong — the microtubules can rescue it.** On a hard
 interface (a near-round slice with no clear outline) the image can occasionally
 read the rotation badly wrong. The fibres are the safety net: when the matched
-fraction collapses — the tell-tale of a wrong coarse move — the tool re-estimates
-the rotation *and* the x/y stretch straight from the dense microtubule stubs, and
-adopts that only when it clearly matches better, judged with the same warp the rest of
-the run uses. So a single bad image reading
+fraction collapses — the tell-tale of a wrong coarse move — or when too few image
+patches agreed for the image to trust its own reading, the tool re-estimates
+the rotation *and* the x/y stretch straight from the dense microtubule stubs. A
+right rotation can still sit far off to one side, so the tool also tries the shift
+on which most stubs agree (a vote over all stub-to-stub offsets). A new move is
+adopted only when it clearly joins more tips than the image's, judged with the same
+warp the rest of the run uses; a stretch is tried only where it predicts joins it
+was not fitted on better than rotation and shift alone. So a single bad image reading
 does not sink the interface; the fibres correct it.
 
 ---
@@ -305,7 +323,8 @@ flowchart TB
   place where the partner is expected moves along by the measured share. Where
   they do not, nothing moves.
 - **Neighbours.** If a whole region is still shifted by the same amount, that
-  shift is not held against any single pair in it.
+  shift is not held against any single pair in it. How far a neighbourhood
+  reaches is chosen on each cut.
 - **Angle** between the two travel directions, **depth** of each tip below the
   cut (a tip 80 nm deep rarely continues), and **crowding** (in a dense bundle a
   nearby tip is weaker evidence than in an empty area).
@@ -378,6 +397,16 @@ neighbouring pins. The second check matters: two pins close together that pull
 in different directions can fold the sheet in the small gap between them, too
 small for the grid to see.
 
+**The final bend of a cut gets more care.** A tip lies a little below its cut
+face, and most microtubules cross the cut at a slant, so the two tips of a right
+pair are a little apart sideways. Each joined tip is therefore first moved to its
+face along its own slant, and the bend is fitted there, where the two sections
+touched. How stiff the bend is, is chosen by leaving some joins out and seeing how
+well the others predict them. If the bend still breaks a rule, the few joins at the
+trouble spot are followed less closely, step by step, before the whole bend is
+given up. Last, the two image faces are compared with and without the bend: a bend
+that makes them agree clearly worse than the coarse move alone is left out.
+
 **Fill the gaps with image features.** Microtubules do not cover the whole
 slice — the corners are often empty, and that is exactly where features like
 mitochondria or dark vesicles were seen to *jump* between sections. So in the
@@ -406,11 +435,16 @@ of the cell. If the whole field of view is smaller than one patch and the distan
 there is nothing safe to match, and that cut gets no fill (the log says so).
 
 A few image matches are simply wrong: a patch of even texture, such as the inside of a nucleus,
-can seem to match a spot far away. So before a fill is used, every match is compared with the
-matches around it, once the overall shift, turn and stretch of the face are taken out. If one
-of them points somewhere quite different from its neighbours, the cut gets no fill. A few such
+can seem to match a spot far away. So before a fill is fitted, every match is compared with the
+matches around it, once the overall shift, turn and stretch of the face are taken out. A match
+that points somewhere quite different from its neighbours is left out. A few such
 matches were enough to pull a whole fill hundreds of nanometres off and push the nuclear
 envelope out of line.
+
+The fill must also earn its place. It is fitted on half of the matches and must make the other
+half of the face agree better, and by more than fills fitted to the same matches with their
+directions scrambled, which carry no information. A fill that does not pass is not used. Both
+tips of every joined pair are held fixed, so the fill cannot pull a join apart.
 
 ---
 
@@ -436,6 +470,10 @@ So if the stubs pair up well but the bend comes out too twisty to apply safely,
 the sections are still joined and that spot simply keeps the coarse alignment
 (no bend there). A rejected bend never blocks a good connection — and a clean
 connection never forces a bad bend onto the volume.
+
+One last filter looks at joins between two near-vertical tips, whose direction in
+the plane says little. Such a join is not used to link the microtubules when its
+sideways step is larger than the cut's own joins make plausible.
 
 A natural cross-check falls out of the design for free: if the coarse
 rotation were wrong, the microtubule stubs would not pair up in the fine
@@ -549,10 +587,8 @@ listed in the record and the log only.)
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.13.0 finds **98%** of the curated joins (1,207,
-ten more than version 1.9.0), and more than **99%** of its joins are curated
-ones, leaving out 129 joins to pieces the curator deleted. Wrong-partner joins
-fell from 82 (version 1.5.0) to none. One curated
+43 disputed cases), version 1.17.0 finds **98%** of the curated joins (1,199),
+and about nine in ten of the joins it makes are curated ones. One curated
 stack is still a small test: the numbers say the method works on this kind of
 data, not that every stack will look the same.
 
@@ -566,7 +602,7 @@ microtubules alone and then decides the joins the same way.)
 On a stack with no microtubule graphs, we run the same coarse step (rotation,
 shift, stretch, all from the image) and then skip straight to the
 **image-feature** fill for the local bend. The microtubules, when present, are
-a bonus that makes the *fine* step sharper; they are no longer required to get
+a bonus that makes the *fine* step sharper; they are not required to get
 a result.
 
 The one honest caveat: on a very round, featureless slice the image has little
@@ -607,8 +643,8 @@ The same grid also answers the question the right way round. The bend moves a
 microtubule point `x` to `x + D(x)`, but to fill an output pixel `y` the volume
 needs the point that *lands* on `y`. The export solves that exactly at
 every grid point and every slice (a few rounds of "step back by the bend at the
-point you would come from"), instead of the old shortcut `y − D(y)`. The shortcut
-put the image up to ~10 px away from its microtubule where the bend changes fast
+point you would come from"), instead of the shortcut `y − D(y)`, which
+puts the image up to ~10 px away from its microtubule where the bend changes fast
 (FemalePN); the exact answer keeps them within half a pixel.
 
 ### 2. Auto GPU chunk size — `gpu_chunk`
@@ -625,10 +661,7 @@ override.
 On a large stack most of the export's time is the disk: the stitched Monopoles
 volume is 16.6 GB. Each warped chunk goes straight into the output file, written
 by a second thread while the next chunk is warped, so the volume is written once
-and the disk and the warp work at the same time. (Before 1.12.0 each section went
-to a temporary file first, and the files were then copied into the output: the
-volume was written twice and read once, and the Monopoles export took 765 s in
-place of 310 s.) The file is called `stitched_volume.am.partial` until it is complete, so
+and the disk and the warp work at the same time. The file is called `stitched_volume.am.partial` until it is complete, so
 a run that stops half way never leaves a file that looks finished.
 
 ---
@@ -642,9 +675,7 @@ bend, the join decision, the second look at weak cuts and the image fill — and
 collects the answers in cut order. By default it uses the number of processor cores
 minus two (`--workers` sets it; `--workers 1` does everything in one process). The
 answer does not depend on the number of workers (on a Mac to the last bit; on Linux and
-Windows the last digits of a few numbers can differ). On the largest test stack (11 sections,
-about 1,500 microtubules a face) this and faster matching took the microtubule bend and the image
-fill from about 14 minutes to just over 2, with the same output to the last bit on a Mac.
+Windows the last digits of a few numbers can differ).
 
 If you call the stitcher from your own Python script, put the call under
 `if __name__ == "__main__":`. Each worker process starts by running the top of your
