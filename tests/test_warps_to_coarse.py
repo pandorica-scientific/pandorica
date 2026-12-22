@@ -510,7 +510,10 @@ def test_shift_vote_finds_a_planted_shift():
     ref = rng.uniform(-10000.0, 10000.0, size=(80, 2))
     shift = np.array([3000.0, -2000.0])
     got, ratio = core._shift_vote(ref, ref - shift)
-    assert np.all(np.abs(got - shift) <= core._VOTE_BIN_A)
+    # The peak's 3 x 3 block holds the votes' bin, so the shift is within a bin and a half: the
+    # tie between blocks falls to the other ends' scattered votes (and this shift lies on a bin
+    # edge, where the bin taken depends on the machine's rounding).
+    assert np.all(np.abs(got - shift) <= 1.5 * core._VOTE_BIN_A)
     assert ratio >= core._VOTE_MIN_PEAK
 
 

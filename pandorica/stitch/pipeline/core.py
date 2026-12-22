@@ -1093,7 +1093,8 @@ def _shift_vote(
     Every offset from a moving end to a reference end within ``radius`` (Å) votes in a 2-D
     histogram of ``bin_a`` bins over ``±radius``; each bin is summed with its 8 neighbours (zeros
     outside the histogram). The peak is the centre of the highest summed bin (the first in row
-    order on ties), the background the median of the summed histogram, at least 1. A pose that
+    order on ties), so within a bin and a half of the votes; the background is the median of the
+    summed histogram, at least 1. A pose that
     is right but placed µm off puts many ends at one common offset from their partners; an
     unrelated pair of faces spreads its offsets. The offsets are counted in chunks of reference
     ends, so memory stays bounded on faces with thousands of ends.
