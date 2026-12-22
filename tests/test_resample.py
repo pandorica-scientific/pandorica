@@ -181,14 +181,14 @@ def test_a_volume_of_another_pixel_size_is_resampled_and_noted(tmp_path):
 
 @pytest.mark.filterwarnings("ignore:.*differs between axes")
 def test_voxels_taller_than_wide_are_resampled_in_z_only(tmp_path):
-    ds = _stack(tmp_path, [(10.0, 10.0, 15.0)])
+    ds = _stack(tmp_path, [(10.0, 10.0, 14.0)])
     s = ds.sections[0]
-    assert s.resample == ((10.0, 10.0, 15.0), (False, False, True))
-    assert s.open_volume().shape == (round(5 * 1.5) + 1, *SHAPE[1:])
+    assert s.resample == ((10.0, 10.0, 14.0), (False, False, True))
+    assert s.open_volume().shape == (8, *SHAPE[1:])  # 5 x 14 / 10 = 7 steps
     # a warning, as a wrong z spacing in a header stretches the section: its thickness both
     # ways, the graph's span and the option that reads cubes
     (warning,) = ds.warnings
-    assert "not cubes" in warning and "90 Å thick (60 Å with cubes)" in warning
+    assert "not cubes" in warning and "84 Å thick (60 Å with cubes)" in warning
     assert "graph spans 40 Å" in warning and "--force-pixel-size 10" in warning
 
 
@@ -199,6 +199,27 @@ def test_voxels_not_cubes_of_another_pixel_size_get_the_note_and_the_warning(tmp
     (warning,) = ds.warnings
     assert "sec01.mrc" in warning and "144 Å thick (72 Å with cubes)" in warning
     assert warning.endswith("correct it in the header")  # --force-pixel-size would set x, y too
+
+
+@pytest.mark.filterwarnings("ignore:.*differs between axes")
+def test_voxels_wider_in_y_are_warned_about_by_their_axis(tmp_path):
+    ds = _stack(tmp_path, [(10.0, 15.0, 10.0)])
+    (warning,) = ds.warnings
+    assert "header's y spacing is wrong" in warning and "thick" not in warning
+    assert warning.endswith("run with --force-pixel-size 10")
+    assert any("resampled to 10 Å, its x spacing" in n for n in ds.notes)
+
+
+def test_two_volumes_of_two_sizes_are_put_on_the_finer(tmp_path):
+    ds = _stack(tmp_path, [(10.0,) * 3, (12.0,) * 3])
+    assert any("the finest of the stack's pixel sizes" in n for n in ds.notes)
+
+
+@pytest.mark.filterwarnings("ignore:.*differs between axes")
+def test_a_graph_that_fits_only_with_cubes_names_the_option(tmp_path):
+    # z spacing 5 Å makes the volume 30 Å thick; the graph spans 40 Å and fits with 10 Å cubes
+    with pytest.raises(ValueError, match="run with --force-pixel-size 10"):
+        _stack(tmp_path, [(10.0, 10.0, 5.0)])
 
 
 def test_a_header_without_a_z_spacing_reads_cubes_with_a_note(tmp_path):
@@ -252,16 +273,16 @@ def _amira(path, z_extent):
 
 
 def test_an_amira_volume_stretched_in_z_is_resampled_and_keeps_its_graph(tmp_path):
-    _amira(tmp_path / "sec00.am", 65.0)  # 6 slices over 65 Å: 13 Å apart
+    _amira(tmp_path / "sec00.am", 70.0)  # 6 slices over 70 Å: 14 Å apart
     tall = MT.copy()
     tall[:, 3] = [10.0, 40.0, 64.0]
     write_spatial_graph(str(tmp_path / "sec00_SpatialGraph.am"), tall)
     ds = load_dataset(str(tmp_path))
     s = ds.sections[0]
     assert s.resample is not None and s.resample[1] == (False, False, True)
-    assert s.resample[0][2] == pytest.approx(13.0)
+    assert s.resample[0][2] == pytest.approx(14.0)
     assert ds.sections[0].outside_volume is None
-    assert s.open_volume().shape[0] == round(5 * 1.3) + 1
+    assert s.open_volume().shape[0] == 8  # 5 x 14 / 10 = 7 steps
 
 
 def test_force_pixel_size_reads_cubes(tmp_path):

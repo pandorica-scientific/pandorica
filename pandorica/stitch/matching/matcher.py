@@ -657,10 +657,9 @@ _ANGLE_BINS = 12  # background angle histogram
 _MIN_INPLANE = 0.25  # mean in-plane direction shorter than this: no "along" axis
 _ALONG_START, _ALONG_BOUNDS = 2.0, (1.0, 4.0)
 _NEIGHBOUR_START = 2  # EM iteration from which the neighbour shift is used
-# Since 1.17.0 (D29) the neighbourhood's width and shrink (a pseudo-count pulling the neighbour
-# shift towards zero) are chosen, at _NEIGHBOUR_START, as the pair that predicts each
-# candidate's offset best from the other ends' (leave one out), over these widths (in spacings)
-# and shrinks; before, they were fixed at 2000 Å and 2.
+# The neighbourhood's width and shrink (a pseudo-count pulling the neighbour shift towards zero)
+# are chosen, at _NEIGHBOUR_START, as the pair that predicts each candidate's offset best from
+# the other ends' (leave one out), over these widths (in spacings) and shrinks.
 _NEIGHBOUR_WIDTHS_RHO = (1.0, 2.0, 4.0, 8.0, 16.0, 32.0)
 _NEIGHBOUR_SHRINKS = (0.5, 1.0, 2.0, 4.0, 8.0)
 # Depth slope. A straight microtubule tilted against the section normal travels
@@ -996,7 +995,8 @@ def decide_joins(
         which partners were expected further along the microtubule in the last round (0 when
         no round found it determined, or when the last fit was not above 0), and the fitted
         offset spread ``offset_sd`` (Å at the face) with its growth with depth
-        ``offset_growth``. All are absent when a side has no ends.
+        ``offset_growth``. All are absent when a side has no ends; the spread is also absent
+        when no pair is in reach.
     """
     ref = dedupe_endpoints(ref_endpoints, rho)
     mov = dedupe_endpoints(mov_endpoints, rho)

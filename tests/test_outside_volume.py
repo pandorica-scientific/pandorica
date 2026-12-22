@@ -40,8 +40,24 @@ def test_a_microtubule_past_both_faces_ends_where_its_line_crosses_them():
     assert line[-1] == pytest.approx([142, 100, 200])  # 1/5 of the way to the point outside
     assert np.allclose(line[1:-1], c[1:4, 1:4])  # the points inside are untouched
     assert (cut.cut, cut.removed, cut.points) == (1, 0, 2)
-    assert cut.slices == pytest.approx(4.5)  # 40 Å past the face's voxel centre + half a voxel
+    assert cut.voxels == pytest.approx(4.0)  # 40 Å past the face
     json.dumps(cut.as_dict())  # the record and the report write it as JSON
+
+
+def test_how_far_past_a_face_is_counted_in_voxels_of_that_axis():
+    c = _mt(3, (100, 100, 10), (100, 100, 230))  # 30 Å past the top face
+    _, cut = clip_to_volume(c, LO, HI, (10.0, 10.0, 15.0))
+    assert cut.voxels == pytest.approx(2.0) and "2.0 voxels past its faces" in cut.note("g")
+
+
+def test_a_point_without_a_position_is_dropped_alone():
+    c = _mt(0, (10, 10, 10), (20, 20, 100), (30, 30, 190))
+    c[1, 1] = np.nan
+    out, cut = clip_to_volume(c, LO, HI, PX)
+    assert np.allclose(_line(out, 0), [[10, 10, 10], [30, 30, 190]])
+    assert (cut.points, cut.unplaced, cut.removed) == (0, 1, 0)
+    assert cut.note("g") == "g: 1 points without a position (not a number) dropped"
+    json.loads(json.dumps(cut.as_dict(), allow_nan=False))  # valid JSON, no NaN
 
 
 def test_a_two_point_line_through_the_volume_is_kept_inside():

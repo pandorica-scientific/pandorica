@@ -376,8 +376,12 @@ def _voxel_spacing(vol, px, forced: bool, notes: list[str]) -> tuple[float, floa
     elif vol.format == "amira":
         lo = np.asarray(getattr(vol, "origin", (0.0, 0.0, 0.0)), dtype=float)
         hi = np.asarray(getattr(vol, "physical_size", lo), dtype=float)
-        own = [
-            float((hi[a] - lo[a]) / (n[a] - 1)) if a and n[a] > 1 and hi[a] > lo[a] else px
+        own = [  # rounded as the x pixel size is (:func:`pandorica.io.amira._pixel_size_A`)
+            (
+                round(float((hi[a] - lo[a]) / (n[a] - 1)), 3)
+                if a and n[a] > 1 and hi[a] > lo[a]
+                else px
+            )
             for a in range(3)
         ]
     else:
@@ -401,9 +405,10 @@ def _harmonise_voxels(sections: list, grids: list, notes: list[str], warns: list
     a section whose voxels differ from it along an axis (by half a voxel or more at the
     axis's far end) is read resampled (:class:`~pandorica.io.resample.ResampledVolume`), its
     ``pixel_size_full`` the stack's, with a note. Graphs are in Å and stay as they are.
-    A section whose voxels are not cubes gets a warning instead: a wrong z spacing in a header
-    stretches it, so the warning sets its thickness beside its graph's and names
-    ``--force-pixel-size``.
+    A section whose own voxels are not cubes also gets a warning naming the axis that differs: a
+    wrong spacing in a header stretches the section, so for z the warning sets its thickness
+    beside its graph's. It names ``--force-pixel-size`` when only that axis is off the stack's
+    size, else the header.
 
     :param grids: each section's ``((x, y, z) Å a voxel, (Z, Y, X) voxels)``, or ``None``.
     """
@@ -421,24 +426,46 @@ def _harmonise_voxels(sections: list, grids: list, notes: list[str], warns: list
         s.pixel_size_full = pc
         name = basename(s.image_path)
         if axes[0] or axes[1]:
-            notes.append(
-                f"{name}: {_voxel_text(sp)} voxels read resampled to {pc:g} Å, the pixel size "
-                f"of {shared} of the stack's {len(have)} volumes"
-            )
-        nz = dims[0]
-        if not _same_size(sp[2], sp[0], nz):  # its own voxels are not cubes
-            z = s.coords[:, 3] if len(s.coords) else np.empty(0)
-            span = f"; its graph spans {np.ptp(z):.0f} Å in z" if len(z) else ""
+            if shared > 1:
+                why = f"the pixel size of {shared} of the stack's {len(have)} volumes"
+            elif len(have) > 1:
+                why = "the finest of the stack's pixel sizes (no two volumes share one)"
+            else:
+                why = "its x spacing"
+            notes.append(f"{name}: {_voxel_text(sp)} voxels read resampled to {pc:g} Å, {why}")
+        odd = _odd_axes(sp, dims[::-1])
+        if odd:  # its own voxels are not cubes
+            nz = dims[0]
+            thick = ""
+            if odd == [2]:
+                z = s.coords[:, 3] if len(s.coords) else np.empty(0)
+                span = f"; its graph spans {np.ptp(z):.0f} Å in z" if len(z) else ""
+                thick = (
+                    f", so the section is {nz * sp[2]:.0f} Å thick "
+                    f"({nz * sp[0]:.0f} Å with cubes){span}"
+                )
+            others_at_stack = not any(axes[a] for a in range(3) if a not in odd)
             fix = (
                 f"run with --force-pixel-size {pc:g}"
-                if not (axes[0] or axes[1])
+                if len(odd) == 1 and others_at_stack
                 else "correct it in the header"
             )
+            which = " and ".join("xyz"[a] for a in odd)
             warns.append(
                 f"{name}: voxels of {_voxel_text(sp)} (not cubes) read resampled to {pc:g} Å "
-                f"cubes, so the section is {nz * sp[2]:.0f} Å thick ({nz * sp[0]:.0f} Å with "
-                f"cubes){span}. If the header's z spacing is wrong, {fix}"
+                f"cubes{thick}. If the header's {which} spacing is wrong, {fix}"
             )
+
+
+def _odd_axes(spacing, n_xyz) -> list[int]:
+    """The axes (0 x, 1 y, 2 z) whose voxel size matches neither other axis's
+    (:func:`_same_size` over the longer axis): ``[]`` for cubes, one axis when the other two
+    agree, all three when none do."""
+
+    def same(a: int, b: int) -> bool:
+        return _same_size(spacing[a], spacing[b], max(n_xyz[a], n_xyz[b]))
+
+    return [a for a in range(3) if not any(same(a, b) for b in range(3) if b != a)]
 
 
 def _origin_shift(idx: np.ndarray, vol, spacing) -> np.ndarray | None:
@@ -457,7 +484,7 @@ def _origin_shift(idx: np.ndarray, vol, spacing) -> np.ndarray | None:
     return None
 
 
-def _check_inside(coords: np.ndarray, vol, spacing, img: str, coord: str, notes: list[str]) -> None:
+def _check_inside(coords: np.ndarray, vol, spacing, img: str, coord: str) -> None:
     """Stop when an Å graph does not lie in its volume's index frame (see
     :func:`pandorica.io.volume.points_outside`), naming the header origin when the graph
     fits once moved by it. Points just past the faces are cut by :func:`clip_to_volume`.
@@ -480,11 +507,18 @@ def _check_inside(coords: np.ndarray, vol, spacing, img: str, coord: str, notes:
             "the negative origin and apply the transform) and save it again"
         )
     if n_out:
+        hint = "the graph must be drawn in the volume's index frame"
+        if np.any(spacing != spacing[0]):
+            cube_out, _ = points_outside(coords[:, 1:4] / spacing[0], vol.dims)
+            if not cube_out:  # the header's spacing differs between axes; cubes would fit
+                hint = (
+                    f"with cubes of {spacing[0]:g} Å it fits, so the header's spacing may be "
+                    f"wrong: run with --force-pixel-size {spacing[0]:g}"
+                )
         raise ValueError(
             f"{basename(coord)}: {n_out} of {len(coords)} points lie outside "
             f"{basename(img)} ({nx} x {ny} x {nz} voxels of {_voxel_text(spacing)}, placed from "
-            "0); the graph "
-            "must be drawn in the volume's index frame"
+            f"0); {hint}"
         )
 
 
@@ -506,8 +540,9 @@ class OutsideCut:
     rejoined: int  # microtubules whose parts inside were joined back over a stretch outside
     dropped: int  # parts inside left out: too short after a stretch outside (only the longest kept)
     points: int  # points dropped, or moved onto a face (a stretch outside joined back)
-    slices: float  # the farthest point outside, in slices past the nearest face
+    voxels: float  # the farthest point outside, in voxels of its axis past the volume's face
     rejoin_min: float  # Å: the shortest part joined back (see rejoin_length)
+    unplaced: int = 0  # points without a position (not finite), dropped
 
     def note(self, graph: str) -> str:
         parts = []
@@ -528,10 +563,15 @@ class OutsideCut:
             )
         if self.removed:
             parts.append(f"{self.removed} wholly outside removed")
-        return (
-            f"{graph}: {self.points} points lay outside the volume (up to {self.slices:.1f} "
-            "slices past its faces), drawn where the tomogram has no data: " + "; ".join(parts)
-        )
+        out = []
+        if self.points:
+            out.append(
+                f"{self.points} points lay outside the volume (up to {self.voxels:.1f} voxels "
+                "past its faces), drawn where the tomogram has no data: " + "; ".join(parts)
+            )
+        if self.unplaced:
+            out.append(f"{self.unplaced} points without a position (not a number) dropped")
+        return f"{graph}: " + "; ".join(out)
 
     def as_dict(self) -> dict:
         return {
@@ -540,9 +580,9 @@ class OutsideCut:
             "rejoined": self.rejoined,
             "dropped_parts": self.dropped,
             "points": self.points,
-            "slices_beyond": round(self.slices, 2),
+            "voxels_beyond": round(self.voxels, 2),
             "rejoin_min_A": round(self.rejoin_min, 1),
-        }
+        } | ({"unplaced": self.unplaced} if self.unplaced else {})
 
 
 def volume_box(vol, px) -> tuple[np.ndarray, np.ndarray]:
@@ -675,7 +715,7 @@ def rejoin_length(strokes: Sequence[float]) -> float:
 
 
 def clip_to_volume(
-    coords: np.ndarray, lo: np.ndarray, hi: np.ndarray, px: float, rejoin_min: float = 0.0
+    coords: np.ndarray, lo: np.ndarray, hi: np.ndarray, spacing, rejoin_min: float = 0.0
 ) -> tuple[np.ndarray, OutsideCut | None]:
     """
     Cut a graph to its volume: the tomogram has no data outside it, so anything drawn there
@@ -687,18 +727,25 @@ def clip_to_volume(
     inside, and a neighbouring part joins it, its stretch outside laid on the face, when that
     part is at least ``rejoin_min`` Å long (:func:`rejoin_length`); the first shorter one ends
     the microtubule, at the face, on its side. Ids are kept and the rows keep their order. A
-    graph with every point inside is returned unchanged.
+    point without a position (not finite) is dropped on its own. A graph with every point
+    inside is returned unchanged. ``spacing``: Å a voxel, one number or x y z, to say how far
+    the farthest point lies past a face in voxels of that axis.
 
     :return: ``(coords, cut)``; ``cut`` is ``None`` when nothing lay outside.
     """
     if not len(coords):
         return coords, None
+    placed = np.isfinite(coords[:, 1:4]).all(axis=1)
+    n_unplaced = int(np.count_nonzero(~placed))
+    if n_unplaced:
+        coords = coords[placed]
     xyz = coords[:, 1:4]
     inside = np.all((xyz >= lo) & (xyz <= hi), axis=1)
-    if inside.all():
+    if inside.all() and not n_unplaced:
         return coords, None
-    beyond = np.max(np.maximum(lo - xyz, xyz - hi), axis=1)
-    slices = float(beyond[~inside].max()) / px + 0.5  # past the outer voxel centre's face
+    sp = np.broadcast_to(np.asarray(spacing, dtype=float), (3,))
+    past = np.maximum(lo - xyz, xyz - hi)[~inside] / sp  # voxels of each axis past its faces
+    voxels = float(past.max()) if len(past) else 0.0
     n_cut = n_removed = n_rejoined = n_dropped = n_points = 0
     blocks = []
     for rows, ins in _lines(coords, inside):
@@ -737,8 +784,9 @@ def clip_to_volume(
         int(n_rejoined),
         int(n_dropped),
         int(n_points),
-        float(slices),
+        float(voxels),
         float(rejoin_min),
+        n_unplaced,
     )
 
 
@@ -752,23 +800,69 @@ def _section_box(vol, spacing):
     return lo, hi, float(sp[0]), sp
 
 
-def _clip_sections(sections: list, boxes: list, notes: list[str]) -> None:
+def _clip_sections(sections: list, boxes: list, notes: list[str], warns: list[str]) -> None:
     """Cut every section's graph to its volume (:func:`clip_to_volume`), with one joining-back
-    length for the stack, from all its overshoot strokes."""
+    length for the stack, from all its overshoot strokes. An Amira graph is placed first
+    (:func:`_amira_drawn_from_zero`). A section that loses more than half its microtubules this
+    way gets a warning: its graph may belong to another volume."""
+    boxes = list(boxes)
+    from_zero = [False] * len(sections)
+    for k, (s, box) in enumerate(zip(sections, boxes, strict=True)):
+        if box is not None and _amira_drawn_from_zero(s, box, notes):
+            from_zero[k] = True
+            xy0 = np.r_[box[0][:2] + box[3][:2] / 2.0, 0.0]
+            boxes[k] = (box[0] - xy0, box[1] - xy0, *box[2:])
     strokes = []
     for s, box in zip(sections, boxes, strict=True):
         if box is not None:
             strokes += overshoot_strokes(s.coords, box[0], box[1])
     rejoin_min = rejoin_length(strokes)
-    for s, box in zip(sections, boxes, strict=True):
+    for k, (s, box) in enumerate(zip(sections, boxes, strict=True)):
         if box is None:
             continue
+        n_mts = len(np.unique(s.coords[:, 0])) if len(s.coords) else 0
         s.coords, s.outside_volume = clip_to_volume(
-            s.coords, box[0], box[1], box[2], rejoin_min=rejoin_min
+            s.coords, box[0], box[1], box[3], rejoin_min=rejoin_min
         )
+        graph = basename(s.coord_path or s.name)
         if s.outside_volume is not None:
-            notes.append(s.outside_volume.note(basename(s.coord_path or s.name)))
-        _to_index_frame(s, box, notes)
+            notes.append(s.outside_volume.note(graph))
+            if s.outside_volume.removed > n_mts / 2:
+                warns.append(
+                    f"{graph}: {s.outside_volume.removed} of its {n_mts} microtubules lie "
+                    f"wholly outside {basename(s.image_path)} and were removed; is it the "
+                    "graph of that volume?"
+                )
+        if not from_zero[k]:
+            _to_index_frame(s, box, notes)
+
+
+def _amira_drawn_from_zero(s, box, notes: list[str]) -> bool:
+    """Whether an Amira section's graph is drawn from its volume's first voxel rather than at
+    the volume's BoundingBox origin, where Amira places it: true only when the volume has an
+    x, y origin and more of the graph's points fit inside it in x, y drawn from the first voxel
+    (as a graph made for a copy of the volume without the origin is), with a note."""
+    if s.volume_format != "amira" or not len(s.coords):
+        return False
+    lo, hi = box[0][:2], box[1][:2]
+    xy0 = lo + box[3][:2] / 2.0  # the first voxel's centre (Å)
+    if not np.any(np.abs(xy0) > 1e-6 * box[2]):
+        return False
+    xy = s.coords[:, 1:3]
+
+    def fit(q):
+        return int(np.count_nonzero(np.all((q >= lo) & (q <= hi), axis=1)))
+
+    at_origin, drawn_from_zero = fit(xy), fit(xy + xy0)
+    if drawn_from_zero <= at_origin:
+        return False
+    notes.append(
+        f"{basename(s.coord_path or s.name)}: drawn from the first voxel of "
+        f"{basename(s.image_path)}, not at its BoundingBox origin ({xy0[0]:g}, {xy0[1]:g}) Å: "
+        f"{drawn_from_zero} of its {len(xy)} points fit so, {at_origin} as Amira places it; "
+        "read as drawn"
+    )
+    return True
 
 
 def _to_index_frame(s, box, notes: list[str]) -> None:
@@ -963,7 +1057,7 @@ def load_dataset(
             if c is not None and len(c):
                 coords = np.asarray(c, dtype=float)
             if vol is not None:
-                _check_inside(coords, vol, spacing, img, coord, notes)
+                _check_inside(coords, vol, spacing, img, coord)
                 if vfmt == "tiff":
                     notes.append(
                         f"{basename(coord)}: an Amira graph on a TIFF stack; the TIFF is read "
@@ -999,8 +1093,8 @@ def load_dataset(
             )
         )
 
-    _clip_sections(sections, boxes, notes)
     warns: list[str] = []
+    _clip_sections(sections, boxes, notes, warns)
     _harmonise_voxels(sections, grids, notes, warns)
 
     # Files were found but none yielded usable content (no image volume and no

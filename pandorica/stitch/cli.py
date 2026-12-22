@@ -9,8 +9,8 @@ Headless, production entry point for the serial-section stitcher.
 
 ``run_stitch`` drives the full validated pipeline end-to-end with auto defaults —
 load → coarse pose + MT match + guarded TPS warp + pose chain → optional
-image-fill of MT-free regions → GPU/CPU volume warp + microtubule merge — and
-writes a stitched ``.am`` volume, merged ``*_spatialGraph.am``, a detailed log written
+image fill of the regions without microtubules → GPU/CPU volume warp + microtubule merge —
+and writes the stitched volume and the merged graph (in the input's formats), a log written
 as the run goes (settings used, per-interface transforms + QC, global poses, device,
 environment, a compute time breakdown and the resources used) and a report page,
 ``stitch_report.html``. No GUI; safe to call from a terminal CLI or a cluster job.
@@ -559,15 +559,17 @@ def run_stitch(
         TIFF stacks) and microtubule graphs (Amira ``*_spatialGraph.am`` or IMOD ``.mod``),
         paired by file name. Output files follow the input formats.
     :param output_dir: output folder (default ``<input_dir>/stitched_output``).
-    :param image_fill: also align MT-free regions from image content (needs volumes).
+    :param image_fill: also align the regions without microtubules from the images (needs
+        volumes).
     :param method: image-fill matching metric — ``'ncc'`` (default, cv2 FFT, fast),
         ``'grad'`` (NCC on edge maps), ``'mi'`` (mutual information; ~2× slower,
         helps only for cross-modality / contrast-mismatched faces).
-    :param warp_omega: TPS vorticity bound (lower = smoother / fewer whirlpools).
+    :param warp_omega: the largest local twist (curl) the thin-plate-spline (TPS) warp may
+        have; lower is smoother, with fewer swirls.
     :param warp_tangent_weight: gentle tangent-continuity term in the fine warp (0 = off,
         ~0.4 = gentle). Nudges matched SHALLOW-MT stubs toward continuing smoothly across the
-        seam (minimises "stairs"), staying subordinate to the vorticity/detJ guard so it never
-        forces a whirlpool nor smooths a wrong (near-vertical) match into a convincing fake.
+        seam (minimises "stairs"), staying below the guard against folds and twists, so it never
+        forces a swirl nor smooths a wrong (near-vertical) match into a convincing fake.
     :param cut_vertical_jog_rho: cut a NEAR-VERTICAL matched pair from chaining when its
         lateral jog (after the pose, before the warp) is too large. Such pairs have no reliable
         in-plane direction to judge them by; a large jog means two different microtubules were
@@ -580,17 +582,18 @@ def run_stitch(
         piece; small jerks are smoothed and breaks in the tracing inside a section are joined
         where both ends lie more than 1000 Å from the section's faces. After the joins, the
         breaks left (on chain ends still free) are joined, chains are joined across one
-        missing section, short chains and chains lying on another are removed, and the seams
-        are smoothed. Removed tracks go to
+        missing section, chains under 250 Å beside a kept chain and chains lying on another
+        are removed, and the seams are smoothed. Removed tracks go to
         stitched_spatialGraph_removed.am (Amira output) and every change to
         stitch_record.json. Skipped unless every section has a graph. The crossing guard in
         the join decision runs either way.
-    :param downscale: integer volume decimation (1 = full resolution).
+    :param downscale: read the volumes taking every N-th voxel along each axis (1 = full
+        resolution).
     :param use_gpu: warp on the first GPU found (CUDA, then Apple MPS, else the CPU); off
         (``--no-use-gpu``) forces the CPU.
     :param gpu_chunk: Z-slice chunk for the GPU warp. ``None`` (default) sizes
         the chunk from free CUDA memory so peak per-chunk allocation stays
-        under 50 % of free VRAM (clamped to [1, 64] slices). On MPS the query
+        under 50 % of the free GPU memory (clamped to [1, 64] slices). On MPS the query
         API is unavailable; falls back to 4. Pass an explicit int to override.
     :param warp_coarse_px: TPS displacement-grid spacing in canvas pixels
         (default 8). The smooth warp is evaluated on a coarse canvas grid and
@@ -1350,7 +1353,6 @@ def _run_stitch(
                 omega_max=warp_omega,
                 joins=fill_joins,
                 faces=faces,
-                progress=lambda m, fr: None,
                 pool=pool,
             )
             image_warps = fill.warps

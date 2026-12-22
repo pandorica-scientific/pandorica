@@ -87,8 +87,12 @@ __all__ = [
     "FillOutcome",
     "FillResult",
     "FillSettings",
+    "NullSpread",
+    "WarpCheck",
+    "check_mt_warps",
     "fill_settings",
     "image_residual_warps",
+    "read_faces",
     "stack_pixel_size",
 ]
 
@@ -128,8 +132,8 @@ _CHECK_FIELD_STEP = 4
 # no information: _NULL_FILLS fills fitted to the same matches with every displacement turned by
 # its own random angle ("scrambled"); a scrambled fill the guard refuses, or that cannot be
 # scored, is not applied and counts as 0. Their mean is the cut's centre.
-# Measured on 75 filled cuts of 7 stacks, 19 scrambled fills each (scratch-workspace
-# fill_null_tiles.py, null_blocked.py, null_blocked_rule.py): inside a cut the scrambled fills'
+# Measured on 75 filled cuts of 7 stacks, 19 scrambled fills each (the design note
+# docs/superpowers/specs/2026-12-20-user-case-fixes-design.md): inside a cut the scrambled fills'
 # scores spread 1.23 with 64 px tiles, 1.06 blocked to 128 px (0.93 to 256 px, which keeps 59
 # real fills of 75 against 66: too strict); the centre moves from cut to cut, -4.5 to +2.3, so no
 # one bar fits every cut. With this rule 2.3% of scrambled fills pass both tests (6.0% the second
@@ -249,7 +253,8 @@ class FillDetail:
     """What the fill of one cut measured: the image matches it kept and those it dropped as
     disagreeing with their neighbours, and for each held-out half the faces' agreement on the
     pixels the half was not fitted on, ``(without, with)`` its fill (``None`` where the half
-    could not be scored: too few matches, refused by the guard, too few pixels). ``halves`` is
+    could not be scored: fewer than 4 matches in the other half, refused by the guard, too few
+    pixels; so a cut with 4 to 7 kept matches is always "not shown to help"). ``halves`` is
     empty where the check did not run. ``noise`` is the standard error of the mean gain of the
     two halves (:func:`_held_out_scorer`), ``None`` where a half was not scored. ``null_z`` holds
     the scores (gain / noise) of the fills fitted to scrambled matches at this cut (0 for one that
@@ -490,7 +495,9 @@ def _full_pixel_size(section) -> float | None:
 
 def stack_pixel_size(dataset: Dataset) -> tuple[float | None, str | None]:
     """The full-resolution pixel size (Å) the image fill uses: the first calibrated volume's,
-    and a note when another section's differs from it by more than 1%. A placeholder size
+    and a note when another section's differs from it by more than 1% (a loaded stack has one
+    pixel size, :func:`pandorica.stitch.dataset.common_pixel_size`, so only a stack built in
+    memory gets that note). A placeholder size
     (under 2.5 Å, as an uncalibrated volume reports; see :func:`.is_placeholder`) is skipped
     and noted; ``None`` when no volume has a calibrated size (the tuned settings are used)."""
     sizes = [(s.name, _full_pixel_size(s)) for s in dataset.sections if s.has_volume()]

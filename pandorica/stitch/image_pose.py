@@ -47,6 +47,7 @@ from pandorica.stitch.contour_rotation import contour_rotation
 # ~half the block-match cells decorrelate; a confidence-weighted RANSAC fits the rigid
 # transform on the rest and we ABSTAIN when too few cells are inliers (also catches a bad
 # flip, which leaves few consistent cells).
+MATCH_GRID = 12  # block-match grid: the faces are matched at 12 x 12 points
 _GATE_FRAC = 0.12  # min rigid-inlier fraction to trust the block-match pose
 _MIN_CELLS = 12  # and at least this many correspondences, for a stable fit
 
@@ -415,8 +416,8 @@ def match_settings(shape, metric: str, match_grid: int, match_search, workers: i
     """The block-match settings of a face of ``shape`` (rows, columns), as
     :func:`image_only_poses` uses them for the rotation sweep and the translation."""
     hf, wf = shape
-    # Large search so the bulk drift is inside the window (FFT-NCC ~ free); a
-    # too-small window was what made the old plain-median shift return noise.
+    # Large search so the bulk drift is inside the window (FFT-NCC ~ free); a too-small
+    # window misses it and the shift returns noise.
     search = match_search or int(np.clip(min(hf, wf) // 8, 64, 256))
     tol = max(12.0, search / 6.0)  # scales with search -> noise floor stays ~2%
     # Block-match window scaled to the face so each translation cell sees a
@@ -442,7 +443,7 @@ def image_only_poses(
     load_downscale: int = 2,
     n_slices: int = 10,
     metric: str = "ncc",
-    match_grid: int = 12,
+    match_grid: int = MATCH_GRID,
     match_search: int | None = None,
     min_inlier_frac: float = _GATE_FRAC,
     workers: int = 1,
@@ -481,7 +482,7 @@ def image_only_poses(
         sweep and the committed translation.
     :param match_search: block-match search radius (px) for the translation; ``None``
         auto-sizes it to the face so the bulk drift is covered (FFT-NCC makes a large
-        window cheap). Too small a window is what made the old plain-median shift fail.
+        window cheap). Too small a window misses the drift.
     :param min_inlier_frac: abstain gate — below this rigid-inlier fraction the
         block-match pose is untrusted, so the interface gets a rotation-only rigid
         and is flagged for review.

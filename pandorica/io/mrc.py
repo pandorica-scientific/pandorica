@@ -277,10 +277,12 @@ class LazyMrcVolume(RawVolume):
                 stacklevel=3,
             )
         sx, sy, sz = self.spacing
-        if sx > 0 and any(abs(s - sx) > 0.01 * sx for s in (sy, sz)):
+        if any(is_placeholder(s) for s in self.spacing):
+            return  # an axis without a calibration is taken as x's by whoever reads it
+        if any(abs(s - sx) > 0.01 * sx for s in (sy, sz)):
             warnings.warn(
-                f"{name}: pixel spacing differs between axes ({sx:g}, {sy:g}, {sz:g} Å in x, "
-                f"y, z); the reader's pixel_size is x's",
+                f"{name}: voxel spacing differs between axes ({sx:g}, {sy:g}, {sz:g} Å in x, "
+                "y, z); its pixel size is taken from x",
                 stacklevel=3,
             )
 

@@ -9,9 +9,10 @@ flipped.
 
 The evidence is the grey values of the faces the image step reads anyway. A face's histogram
 has a long tail on the dense side: a dark tail (negative asymmetry) where dense is dark. Over
-the four test stacks and the four shared cases every one of the 210 faces has a dark tail
-(asymmetry -0.37 to -0.16); the demo's inverted section has a bright one (+0.14). It depends
-on no microtubule profile, which a flattened microtubule changes.
+the four test stacks and the four shared cases (109 sections, 218 faces) 210 faces have a dark
+tail (asymmetry -0.37 to -0.16) and the other 8 are too uniform to lean either way; none has a
+bright one, which the demo's inverted section has (+0.14). It depends on no microtubule
+profile, which a flattened microtubule changes.
 
 1. Each face's asymmetry: ``(q99 + q01 - 2 q50) / (q99 - q01)`` of its nonzero values (0 is
    no data). A section whose faces all lean one way has that sign.
@@ -25,8 +26,10 @@ Flipping reads each value ``v`` as ``c - v``, which undoes an inversion made the
 exactly: no value is lost or clipped, and padding that was 0 before the inversion is 0 again.
 ``c`` is one of the constants files are inverted with (:data:`MIRRORS`: 0, a negation; the
 largest value of a bit depth, 255 for 8 bits, 4095 for 12; for an integer type its own
-``min + max``), not below the section's largest value unless it is 0, and of those the one
-that puts the median grey value of the section's faces nearest the other sections'. So 12-bit
+``min + max``) that the type holds exactly, not below the largest value on the section's faces
+unless it is 0, and of those the one that puts the median grey value of the section's faces
+nearest the other sections'. (A value inside the section above ``c``, which its faces do not
+show, is clipped in an integer type.) So 12-bit
 values in a 16-bit file, inverted as ``4095 - v``, come back at their own level, not near
 white. Every value is mirrored, 0 too: inverting a file turned its brightest voxels into 0, so
 a 0 there is data, not the "no data" 0 the image steps leave out elsewhere (padding added after
@@ -55,7 +58,6 @@ _MAX_VALUES = 1_000_000  # values a face's quantiles are taken from (a fixed str
 # The constants files are inverted with: 0 (a negation) and the largest value of each bit depth
 # (1 for data scaled to 0-1; 255, 1023, 4095, 16383, 32767, 65535 for 8 to 16 bits).
 MIRRORS = (0, 1, 255, 1023, 4095, 16383, 32767, 65535)
-_MATCH_GRID = 12  # the image step's block-match grid (image_only_poses' default)
 
 
 def _face_values(slab) -> tuple[np.ndarray, float] | None:
@@ -88,24 +90,24 @@ def face_asymmetry(slab) -> float | None:
 
 def mirror_constant(dtype, largest: float, level: float) -> float:
     """The ``c`` a section is flipped with, ``v -> c - v`` (module docstring): of
-    :data:`MIRRORS` (and an integer type's ``min + max``) within the type, at least the
-    section's ``largest`` value unless 0 or the type's own, the one nearest ``level`` (the ``c``
-    that would put the section's median grey value at the other sections')."""
+    :data:`MIRRORS` (and an integer type's ``min + max``) that the type holds exactly, at least
+    the section's ``largest`` value unless 0 or the type's own, the one nearest ``level`` (the
+    ``c`` that would put the section's median grey value at the other sections')."""
     dtype = np.dtype(dtype)
     if np.issubdtype(dtype, np.integer):
         info = np.iinfo(dtype)
         own = int(info.min) + int(info.max)
         cands = [c for c in MIRRORS if info.min <= c <= info.max and (c >= largest or c == 0)]
         cands = [c for c in cands if c or info.min < 0] + [own]
-    else:
-        cands = [c for c in MIRRORS if c >= largest or c == 0]
+    else:  # half precision holds 0 to 1023 exactly, not 4095 and up
+        cands = [c for c in MIRRORS if float(dtype.type(c)) == c and (c >= largest or c == 0)]
     return float(min(cands, key=lambda c: (abs(c - level), c)))
 
 
 def flip_values(a, pivot: float) -> np.ndarray:
-    """``a`` with its contrast mirrored, read as ``pivot - a`` in its own type (integers rounded
-    and kept in the type's range). A volume is flipped one slice at a time, so no copy wider
-    than one slice is made."""
+    """``a`` with its contrast mirrored, read as ``pivot - a`` in its own type (integers rounded,
+    integers and half precision kept in the type's range). A volume is flipped one slice at a
+    time, so no copy wider than one slice is made."""
     a = np.asarray(a)
     if a.ndim == 3:
         out = np.empty_like(a)
@@ -116,6 +118,9 @@ def flip_values(a, pivot: float) -> np.ndarray:
         info = np.iinfo(a.dtype)
         flipped = np.rint(pivot - a.astype(np.float64))
         return np.clip(flipped, info.min, info.max).astype(a.dtype)
+    if a.dtype == np.float16:  # exact in single precision, then kept finite
+        top = float(np.finfo(np.float16).max)
+        return np.clip(np.float32(pivot) - a.astype(np.float32), -top, top).astype(np.float16)
     return (pivot - a).astype(a.dtype, copy=False)
 
 
@@ -228,7 +233,7 @@ def check_contrast(
 
     :return: the report; ``None`` with fewer than two sections or a section without a volume.
     """
-    from pandorica.stitch.image_pose import _agree_rotation, match_settings
+    from pandorica.stitch.image_pose import MATCH_GRID, _agree_rotation, match_settings
 
     sections = dataset.sections
     n = len(sections)
@@ -276,7 +281,7 @@ def check_contrast(
                 fixed_f, moving_f = flip_values(top, pivot(k)).max(axis=0), moving
             else:
                 fixed_f, moving_f = fixed, flip_values(bottom, pivot(k1)).max(axis=0)
-            mk = match_settings(fixed.shape, metric, _MATCH_GRID, match_search, workers)
+            mk = match_settings(fixed.shape, metric, MATCH_GRID, match_search, workers)
             center = np.array([moving.shape[1] / 2.0, moving.shape[0] / 2.0])
             stored += _agree_rotation(fixed, moving, center, mk=mk)[0]["support"]
             flipped += _agree_rotation(

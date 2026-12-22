@@ -268,8 +268,8 @@ def test_a_run_passes_the_warp_the_image_refused_to_the_fill_and_the_export_left
 
 
 def test_cross_validation_goes_past_its_last_candidate_while_the_miss_falls(monkeypatch):
-    # D21 (1.17.0): with a ladder that stops too low, the search goes on in steps of 5 while
-    # held-out pairs are predicted better, and stops at the first step that does not help.
+    # With a ladder that stops too low, the search goes on in steps of 5 while held-out pairs
+    # are predicted better, to the region the full ladder picks.
     rng = np.random.default_rng(1)
     src = rng.uniform(0, 20000, (300, 2))
     dst = src + np.array([30.0, -20.0]) + rng.normal(0, 4000.0, src.shape)  # no field, noise
@@ -277,6 +277,6 @@ def test_cross_validation_goes_past_its_last_candidate_while_the_miss_falls(monk
     monkeypatch.setattr(wp, "_CV_SMOOTHINGS", (0.0, 1.0))
     short = wp.cross_validated_smoothing(src, dst, 700.0)
     assert short > 1.0 and short in {1.0 * 5.0**k for k in range(1, 9)}
-    assert short == pytest.approx(full, rel=4.0)  # the same region as the full ladder's pick
+    assert full / 5.0 <= short <= full * 5.0  # within one step of the full ladder's pick
     monkeypatch.setattr(wp, "_CV_MAX_SMOOTHING", 1.0)
     assert wp.cross_validated_smoothing(src, dst, 700.0) == 1.0  # the cap holds

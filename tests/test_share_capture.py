@@ -125,18 +125,18 @@ def test_seam_end_boxes_are_the_inspectors_crop_around_free_ends_near_a_seam():
     )
     seams = find_seams(rows, secs)
     assert seams == [(1200.0, 0, 1)]  # midway between 1175 and 1225, as the inspector finds
-    exact = seam_end_boxes(rows, secs, [1200.0], PX, widen_A=0.0)
+    exact = seam_end_boxes(rows, [1200.0], PX, widen_A=0.0)
     # the inspector's crop: centre rounded, ±1000 Å across, ±1500 Å in depth, hi + 1
     assert [(tuple(lo), tuple(hi)) for lo, hi in exact] == [
         ((-24, 0, 80), (97, 81, 161)),
         ((-8, 40, 160), (113, 121, 241)),
     ]
-    widened = seam_end_boxes(rows, secs, [1200.0], PX)  # +250 Å for the seam smoothing
+    widened = seam_end_boxes(rows, [1200.0], PX)  # +250 Å for the seam smoothing
     assert [(tuple(lo), tuple(hi)) for lo, hi in widened] == [
         ((-34, -10, 70), (107, 91, 171)),
         ((-18, 30, 150), (123, 131, 251)),
     ]
-    by_seam = seam_end_boxes(rows, secs, [1200.0], PX, by_seam=True)
+    by_seam = seam_end_boxes(rows, [1200.0], PX, by_seam=True)
     assert list(by_seam) == [0] and len(by_seam[0]) == 2
 
 

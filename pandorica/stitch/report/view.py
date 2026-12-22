@@ -382,9 +382,8 @@ def _verdict(journal, record: dict | None) -> dict | None:
 
 
 def _rescue_item(r: dict) -> dict:
-    """One pose rescue in the run's own checks (records before the shift vote have no
-    ``source``)."""
-    source, shift = r.get("source", "MT"), r.get("shift_um")
+    """One pose rescue in the run's own checks."""
+    source, shift = r["source"], r["shift_um"]
     if shift is None:
         return {
             "bold": f"{r['label']} turned by {r['mt_deg']:+.1f}°",

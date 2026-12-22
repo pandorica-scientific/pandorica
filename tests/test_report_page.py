@@ -122,8 +122,8 @@ def test_a_flagged_rotation_the_microtubules_confirmed_is_checked_not_to_check()
 @pytest.mark.parametrize(
     "rescue, bold, rest",
     [
-        (  # a record from before the shift vote
-            {},
+        (
+            {"source": "MT", "shift_um": None},
             "sec10 → sec11 turned by -0.7°",
             "the microtubules' rotation matched 84%",
         ),

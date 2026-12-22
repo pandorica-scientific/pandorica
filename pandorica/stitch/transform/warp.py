@@ -304,8 +304,8 @@ class WarpSettings:
 # choice, so a run repeats exactly) and the folds.
 _CV_SMOOTHINGS = (0.0, 1.0, 5.0, 20.0, 100.0, 500.0)
 # When the last candidate wins, the search goes on in steps of _CV_STEP while the held-out miss
-# still falls (500 is a ceiling most stacks reach), up to _CV_MAX_SMOOTHING, where the fit is
-# all but affine.
+# still falls (500 is a ceiling most stacks reach), to at most _CV_MAX_SMOOTHING (so 312,500,
+# 500 × 5⁴), where the fit is all but affine.
 _CV_STEP = 5.0
 _CV_MAX_SMOOTHING = 1e6
 _CV_MAX_PAIRS = 800
@@ -324,10 +324,11 @@ def cross_validated_smoothing(
     fitted on all folds but one predicts the displacement of the pairs of that fold; the
     candidate with the lowest median miss over all folds wins (ties: the smaller). When the last
     candidate wins, larger ones (:data:`_CV_STEP` times each) are tried while the miss still falls,
-    up to :data:`_CV_MAX_SMOOTHING`. The guard is
-    not involved: this picks how closely the field should follow its pairs, and the guard may
-    still raise it. A candidate that cannot be fitted on a fold (too few or collinear pairs)
-    misses by infinity; when every candidate does, the answer is the first, 0.
+    up to :data:`_CV_MAX_SMOOTHING`. The guard is not involved: this picks how closely the field
+    should follow its pairs. The guard's ladder then starts here (:func:`ladder_from`), so it
+    can raise the smoothing only from a choice below 100; from 100 up, a field the guard refuses
+    is softened or refused. A candidate that cannot be fitted on a fold (too few or collinear
+    pairs) misses by infinity; when every candidate does, the answer is the first, 0.
 
     :param rho: the length scale of the fit (default: median nearest-neighbour spacing).
     """

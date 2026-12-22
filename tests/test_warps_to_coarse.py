@@ -418,14 +418,7 @@ def test_every_warp_uses_the_run_s_settings(monkeypatch, stage):
 
     monkeypatch.setattr(core, "_warp_cut", spy)
     if stage == "stitch with a rescue":
-        # The fixture's stretched pose is at the edge of a rescue: with the neighbourhood chosen
-        # by leaving one out (D29, 1.17.0) it is good enough to keep and the scale check fixes
-        # it instead; with the fixed 2,000 Å (and shrink 2) it needs the rescue this stage is
-        # about.
-        from pandorica.stitch.matching import matcher
-
-        monkeypatch.setattr(matcher, "_choose_neighbourhood", lambda make, *a: (make(2000.0), 2.0))
-        coords, bad = _overfit_stretch()
+        coords, _gt, bad = _shifted_in_angstrom()  # a pose µm off: the stitch rescues it
         assert stitch_sections(coords, coarse_poses=bad, workers=1, **_RUN_WARP).rescues
     elif stage == "stitch with a stretch":
         # The scale check scores rotation alone with a fresh warp, and keeps the stretch.
@@ -508,11 +501,10 @@ def _shifted_in_angstrom(seed=3):
 def test_shift_vote_finds_a_planted_shift():
     rng = np.random.default_rng(0)
     ref = rng.uniform(-10000.0, 10000.0, size=(80, 2))
-    shift = np.array([3000.0, -2000.0])
+    shift = np.array([3040.0, -2060.0])  # inside a bin, away from its edges
     got, ratio = core._shift_vote(ref, ref - shift)
     # The peak's 3 x 3 block holds the votes' bin, so the shift is within a bin and a half: the
-    # tie between blocks falls to the other ends' scattered votes (and this shift lies on a bin
-    # edge, where the bin taken depends on the machine's rounding).
+    # tie between blocks falls to the other ends' scattered votes.
     assert np.all(np.abs(got - shift) <= 1.5 * core._VOTE_BIN_A)
     assert ratio >= core._VOTE_MIN_PEAK
 
@@ -656,7 +648,9 @@ def test_rescue_falls_back_to_the_seed(monkeypatch):
         core.global_rotation_search(ref, mov, core.geo.endpoint_rho(ref), use_cpd=True).angle,
         mov,
     )
-    assert fit.rel == seed and fit.aniso is None and fit.joined >= 0.0
+    it = core._warp_cut(ref, mov, seed, cut)
+    assert fit.rel == seed and fit.aniso is None
+    assert (fit.joined, fit.joins) == (float(it.qc.match_fraction), len(it.id_pairs))
 
 
 def test_scale_check_skips_a_cut_the_vote_moved():

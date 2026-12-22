@@ -198,8 +198,8 @@ def stitch_sections(
             # Scale-gate: drop an image-coarse scale the MTs reject (rotation-only matches
             # clearly better). The affine refine can overfit a both-axes stretch that the
             # pose rescue above never catches — such an interface still matches above the
-            # gate, it just warps the volume corner. Runs on the (possibly rescued) chain;
-            # the two passes target disjoint interfaces.
+            # gate, it just warps the volume corner. Runs on the (possibly rescued) chain,
+            # leaving out the cuts whose shift the rescue's vote moved.
             # Reuse the first pass's full-pose match for the scale-gate (the score it would
             # otherwise re-register); force a fresh score on any rescued interface, whose rel
             # changed so the first-pass match no longer describes it.

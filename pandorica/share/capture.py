@@ -641,7 +641,6 @@ def find_seams(stitched_rows, section_of_row) -> list[tuple[float, int, int]]:
 
 def seam_end_boxes(
     stitched_rows,
-    section_of_row,
     seams_z,
     px: float,
     *,
@@ -662,7 +661,6 @@ def seam_end_boxes(
 
     :param stitched_rows: ``[n, 4]`` rows ``id, x, y, z`` (Å) of the stitched graph, voxel
         ``(0, 0, 0)`` at the origin.
-    :param section_of_row: the section of each row (unused but for the caller's seams).
     :param seams_z: z (Å) of each seam (:func:`find_seams`).
     :return: ``[(lo, hi)]`` voxels ``z, y, x``, seam by seam; with ``by_seam`` a dict seam
         index -> its boxes.
@@ -1241,9 +1239,7 @@ class ShareHooks:
                     PlannedBox(1, i, i, tuple(map(int, lo)), tuple(map(int, hi)), names[i])
                 )
         seams = find_seams(merged_rows, section_of_row)
-        found = seam_end_boxes(
-            merged_rows, section_of_row, [z for z, _, _ in seams], px, by_seam=True
-        )
+        found = seam_end_boxes(merged_rows, [z for z, _, _ in seams], px, by_seam=True)
         for j, seam_boxes in found.items():
             _, a, b = seams[j]
             label = f"the cut between {names[a]} and {names[b]}"

@@ -317,6 +317,25 @@ def test_amira_graph_moved_into_its_volume_index_frame(tmp_path, origin):
     assert len(moved) == (1 if (x0 or y0) else 0)
 
 
+def test_amira_graph_drawn_from_the_first_voxel_is_read_as_drawn(tmp_path):
+    # A graph made for a copy of the volume without its BoundingBox origin lies wholly outside
+    # the volume as Amira places it; it is read as drawn, with a note, not cut away.
+    _move_bounding_box(_am(tmp_path / "sec01.am"), 1000.0, -500.0)
+    _graph(tmp_path / "sec01_spatialGraph.am", MT)
+    ds = load_dataset(str(tmp_path))
+    np.testing.assert_allclose(ds.sections[0].coords, MT, atol=1e-6)
+    assert ds.sections[0].outside_volume is None and ds.warnings == []
+    assert any("drawn from the first voxel" in n for n in ds.notes)
+
+
+def test_a_graph_mostly_outside_its_amira_volume_is_warned_about(tmp_path):
+    _am(tmp_path / "sec01.am")
+    _graph(tmp_path / "sec01_spatialGraph.am", MT + np.array([0.0, 5000.0, 5000.0, 0.0]))
+    ds = load_dataset(str(tmp_path))
+    assert ds.sections[0].outside_volume.removed == 2
+    assert any("is it the graph of that volume" in w for w in ds.warnings)
+
+
 def test_cli_exposes_new_options():
     from click.testing import CliRunner
 

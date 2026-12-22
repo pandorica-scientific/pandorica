@@ -123,8 +123,8 @@ class CutSettings:
 
     ``soften`` lets the cut's final warp pass by following the few joins that break it less
     closely when the smoothing ladder refuses it (see :func:`.warp.fit_guarded_warp`). It is
-    on for the warps that are exported, and off where a cut is only scored (the rotation
-    rescue and the scale check read the joins, not the warp).
+    on for the warps that are exported, and off where a cut is only scored (the pose rescue
+    and the scale check read the joins, not the warp).
 
     ``face_fit`` fits the cut's final warp where each joined microtubule crosses the faces, with
     a smoothing chosen by cross-validation of the joins (see :func:`_final_warp`). Like
@@ -148,7 +148,6 @@ class SeedFit(NamedTuple):
     seed: Pose
     ref_xy: np.ndarray
     mov_xy: np.ndarray  # under the seed
-    confidence: dict
     rel: Pose  # mov-local -> ref-local
 
 
@@ -231,7 +230,7 @@ def _evaluate_seed(seed, ref_eps, mov_eps, rho, match: MatchSettings) -> SeedFit
     b_local = apply_pose(invert_pose(seed), mxc)
     ang, tx, ty, sc = fit_rigid_transform_2d(rx, b_local, allow_scale=False)
     rel = make_pose(ang, tx, ty, sc)
-    return SeedFit(cf["match_fraction"], seed, rx, mxc, cf, rel)
+    return SeedFit(cf["match_fraction"], seed, rx, mxc, rel)
 
 
 def _failed_interface(reason: str) -> InterfaceResult:
@@ -1018,9 +1017,9 @@ def _rescue_relative(
     search; the full gated sweep is left out — it is prohibitively slow on a
     thousand-endpoint bundle and the match gate already rejects a bad estimate.)
 
-    A seed that matches too few ends for the rigid fit is returned itself (``seeded``), with
-    its decided joins: its rotation can still be right when only its shift is far off, which
-    the shift vote of :func:`_rescue_cut` can find.
+    A seed that matches too few ends for the rigid fit is returned itself, with its decided
+    joins: its rotation can still be right when only its shift is far off, which the shift vote
+    of :func:`_rescue_cut` can find.
     """
     if len(ref_eps) < 3 or len(mov_eps) < 3:
         return None
@@ -1043,26 +1042,20 @@ def _rescue_relative(
     joined, joins = float(dense.qc.match_fraction), len(dense.id_pairs)
     pairs = dense.id_pairs
     if len(pairs) >= _RESCUE_ANISO_MIN_PAIRS:
-        ref_row = {int(i): k for k, i in enumerate(ref_eps.ids)}
+        ref_row = {int(i): k for k, i in enumerate(ref_eps.ids)}  # the pairs' ids are these ends'
         mov_row = {int(i): k for k, i in enumerate(mov_eps.ids)}
-        both = [
-            (ref_row[int(ri)], mov_row[int(mi)])
-            for ri, mi, _ in pairs
-            if int(ri) in ref_row and int(mi) in mov_row
-        ]
-        pr = ref_eps.xy[[a for a, _ in both]].reshape(-1, 2)
-        pm = mov_eps.xy[[b for _, b in both]].reshape(-1, 2)
-        if len(pr) >= _RESCUE_ANISO_MIN_PAIRS:
-            lin, t = fit_affine_2d(pr, pm)  # mov-local -> ref-local
-            sv = np.linalg.svd(lin, compute_uv=False)
-            m_cur = float(dense.confidence.get("match_fraction_search", mf))
-            if sv[1] > 1e-9 and stretch_predicts_better(pr, pm):
-                rel_aff = pose_from_matrix(lin, t)
-                it_aff = _warp_cut(ref_eps, mov_eps, rel_aff, cut)
-                m_aff = float(it_aff.confidence.get("match_fraction_search", 0.0))
-                if m_aff >= m_cur:
-                    rel, aniso = rel_aff, (float(sv[0]), float(sv[1]))
-                    joined, joins = float(it_aff.qc.match_fraction), len(it_aff.id_pairs)
+        pr = ref_eps.xy[[ref_row[int(ri)] for ri, _, _ in pairs]].reshape(-1, 2)
+        pm = mov_eps.xy[[mov_row[int(mi)] for _, mi, _ in pairs]].reshape(-1, 2)
+        lin, t = fit_affine_2d(pr, pm)  # mov-local -> ref-local
+        sv = np.linalg.svd(lin, compute_uv=False)
+        m_cur = float(dense.confidence.get("match_fraction_search", mf))
+        if sv[1] > 1e-9 and stretch_predicts_better(pr, pm):
+            rel_aff = pose_from_matrix(lin, t)
+            it_aff = _warp_cut(ref_eps, mov_eps, rel_aff, cut)
+            m_aff = float(it_aff.confidence.get("match_fraction_search", 0.0))
+            if m_aff >= m_cur:
+                rel, aniso = rel_aff, (float(sv[0]), float(sv[1]))
+                joined, joins = float(it_aff.qc.match_fraction), len(it_aff.id_pairs)
     return RescueFit(rel, aniso, joined, joins)
 
 
@@ -1156,7 +1149,9 @@ def _rescue_cut(
     Candidates, in order: the microtubule pose (:func:`_rescue_relative`, with its seed when the
     rigid fit finds too few matches), the image pose moved by the vote, the microtubule pose
     moved by the vote. A vote candidate is tried only when the vote's peak is
-    :data:`_VOTE_MIN_PEAK` times its background and lies more than one bin from zero. Each is
+    :data:`_VOTE_MIN_PEAK` times its background and lies more than one bin from zero: a cheap
+    first filter, which two unrelated faces also pass (the highest of 90,000 bins stands well
+    above their median by chance), so what decides is the margins below. Each is
     scored by its decided joins (:func:`_warp_cut`, as the main pass decides them). The best
     (the earlier on ties) among those that beat the image pose by :data:`_RESCUE_MARGIN`, have
     :data:`_RESCUE_MIN_JOINS` joins and, for a vote candidate, beat the pose it was moved from by
@@ -1407,11 +1402,12 @@ def gate_coarse_scale(
     carries a non-trivial scale (singular-value deviation > ``min_sv_dev``), this scores
     the MT match under the full image pose vs rotation-only; when rotation-only clears
     ``match_gate`` AND beats the full pose by ``scale_margin`` it drops the scale to
-    rotation-only (translation kept) and re-accumulates the absolute chain. A genuine
+    rotation-only (turned about the moving centroid, its shift found again by the matching, as
+    :func:`_scale_scores` scores it) and re-accumulates the absolute chain. A genuine
     aniso — which makes the FULL pose match better — is left untouched, so the gate can
     never make an interface worse. This is the SCALE analogue of
-    :func:`rescue_coarse_poses` (which replaces a wrong pose); the two target disjoint
-    interfaces (rescue: match below gate; gate: rotation-only beats a committed scale).
+    :func:`rescue_coarse_poses` (which replaces a wrong pose); a cut whose shift the
+    rescue's vote moved is not checked again (``skip``).
 
     :param full_match_fractions: optional per-interface ``match_fraction_search`` from the first
         :func:`register_warps_to_coarse` pass, reused as the full-pose score (``None`` per

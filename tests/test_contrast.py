@@ -98,10 +98,19 @@ def test_the_flip_mirrors_every_value_about_its_pivot_in_its_own_type():
         (np.float32, 250.0, 260.0, 255),  # 8-bit values stored as decimals
         (np.int16, 3000, -0.6, -1),  # the type's own min + max
         (np.int16, 3000, 0.2, 0),
+        (np.float16, 900.0, 4000.0, 1023),  # half precision holds no larger mirror exactly
+        (np.float16, 30000.0, 65000.0, 0),
     ],
 )
 def test_the_mirror_is_an_exact_one_nearest_the_stack_s_level(dtype, largest, level, want):
     assert mirror_constant(dtype, largest, level) == want
+
+
+def test_a_half_precision_flip_stays_finite():
+    f = np.array([-65504.0, 0.0, 1000.0], np.float16)
+    flipped = flip_values(f, 1023.0)
+    assert flipped.dtype == np.float16
+    assert flipped.tolist() == [65504.0, 1023.0, 23.0]  # kept in the type's range
 
 
 def test_padding_from_before_the_inversion_reads_as_no_data_again():
