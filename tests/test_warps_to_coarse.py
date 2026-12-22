@@ -418,6 +418,13 @@ def test_every_warp_uses_the_run_s_settings(monkeypatch, stage):
 
     monkeypatch.setattr(core, "_warp_cut", spy)
     if stage == "stitch with a rescue":
+        # The fixture's stretched pose is at the edge of a rescue: with the neighbourhood chosen
+        # by leaving one out (D29, 1.17.0) it is good enough to keep and the scale check fixes
+        # it instead; with the fixed 2,000 Å (and shrink 2) it needs the rescue this stage is
+        # about.
+        from pandorica.stitch.matching import matcher
+
+        monkeypatch.setattr(matcher, "_choose_neighbourhood", lambda make, *a: (make(2000.0), 2.0))
         coords, bad = _overfit_stretch()
         assert stitch_sections(coords, coarse_poses=bad, workers=1, **_RUN_WARP).rescues
     elif stage == "stitch with a stretch":
@@ -568,15 +575,30 @@ def test_rescue_needs_a_clear_margin_over_the_image_pose():
 
 
 def test_rescue_tries_a_cut_whose_joins_failed():
-    # The single pass matched well but the decided joins collapsed: with the vote the cut is
-    # tried; without it (the rescue before) it is not.
-    coords, gt, bad = _shifted_in_angstrom()
+    # The single pass matched well but the decided joins collapsed: the cut is tried.
+    coords, _gt, bad = _shifted_in_angstrom()
     _, rescues = core.rescue_coarse_poses(
         coords, bad, [0.9], joined_fractions=[0.0], search_kwargs={"use_cpd": True}
     )
     assert [r.k for r in rescues] == [0]
+
+
+def test_rescue_tries_a_cut_the_image_step_guessed():
+    # Where too few image patches agreed, the image pose is a guess, and a wrong one need not
+    # collapse the match (an evenly spread stack decided half its ends as joins 78° off): the cut
+    # is tried whatever its match, and the microtubules' pose adopted by the usual rule.
+    gt = _coarse_chain(2)
+    coords = _stack(gt, m=40, seed=7)
+    bad = [gt[0], compose_poses(gt[1], make_pose(90.0))]
+    kw = {"joined_fractions": [0.5], "match_gate": 0.3, "search_kwargs": {"use_cpd": True}}
+    _, rescues = core.rescue_coarse_poses(coords, bad, [0.6], **kw)
+    assert rescues == []  # above the gate: not tried
+    fixed, rescues = core.rescue_coarse_poses(coords, bad, [0.6], also_try=[0], **kw)
+    assert [r.k for r in rescues] == [0] and rescues[0].source == "MT"
+    assert abs(fixed[1].angle - gt[1].angle) < 5.0
+    # a good image pose tried the same way is kept: nothing beats it by the margin
     _, rescues = core.rescue_coarse_poses(
-        coords, bad, [0.9], joined_fractions=[0.0], vote=False, search_kwargs={"use_cpd": True}
+        coords, gt, [1.0], also_try=[0], **kw | {"joined_fractions": [1.0]}
     )
     assert rescues == []
 
@@ -586,7 +608,7 @@ def _trial(monkeypatch, image_joined, mt_joined, mt_joins, vote_joined, vote_joi
     the vote always moves the image pose by 2 µm."""
     coords, _, bad = _shifted_in_angstrom()
     rel = compose_poses(invert_pose(bad[0]), bad[1])
-    fit = core.RescueFit(rel, 0.5, float(rel.angle), None, mt_joined, mt_joins)
+    fit = core.RescueFit(rel, None, mt_joined, mt_joins)
     monkeypatch.setattr(core, "_rescue_relative", lambda *a, **k: fit)
     calls = iter([(np.array([20000.0, 0.0]), 9.0), (None, 0.0)])
     monkeypatch.setattr(core, "_shift_vote", lambda *a: next(calls))
@@ -619,16 +641,19 @@ def test_rescue_adoption_rules(monkeypatch, scores, adopted):
 
 
 def test_rescue_falls_back_to_the_seed(monkeypatch):
-    # The rigid fit finds too few matches: with the fallback the search's seed itself is the
-    # candidate, scored by its decided joins; without it there is no candidate.
+    # The rigid fit finds too few matches: the search's seed itself is the candidate, scored by
+    # its decided joins.
     coords, _, _ = _shifted_in_angstrom()
     monkeypatch.setattr(core, "_evaluate_seed", lambda *a, **k: None)
     ref = face_endpoints(coords[0], "top", with_trace=True)
     mov = face_endpoints(coords[1], "bottom", with_trace=True)
     cut = core.CutSettings()
-    assert core._rescue_relative(ref, mov, {"use_cpd": True}, cut) is None
-    fit = core._rescue_relative(ref, mov, {"use_cpd": True}, cut, seed_fallback=True)
-    assert fit.seeded and fit.match_fraction == 0.0 and fit.joined >= 0.0
+    fit = core._rescue_relative(ref, mov, {"use_cpd": True}, cut)
+    seed = core._centroid_rotation_seed(
+        core.global_rotation_search(ref, mov, core.geo.endpoint_rho(ref), use_cpd=True).angle,
+        mov,
+    )
+    assert fit.rel == seed and fit.aniso is None and fit.joined >= 0.0
 
 
 def test_scale_check_skips_a_cut_the_vote_moved():
@@ -667,17 +692,30 @@ def test_cut_vertical_jog_drops_only_vertical_local_outlier():
     assert len(core._cut_vertical_jog(id_pairs, pos + disp, pos, dirs, dirs, 1.0, 0.0, k=6)) == 16
 
 
-def test_evaluate_seed_fit_false_keeps_seed_as_rel():
-    gt = _coarse_chain(2)
-    coords = _stack(gt, m=16, seed=4)
-    rel = compose_poses(invert_pose(gt[0]), gt[1])
-    ref_eps = face_endpoints(coords[0], "top")
-    mov_eps = face_endpoints(coords[1], "bottom")
-    rho = geo.endpoint_rho(ref_eps)
-    out = core._evaluate_seed(rel, ref_eps, mov_eps, rho, False, MatchSettings(), fit=False)
-    assert out is not None
-    for key in ("Angle", "Tx", "Ty", "Scale"):
-        assert getattr(out.rel, key.lower()) == pytest.approx(getattr(rel, key.lower()), abs=1e-9)
+def test_cut_vertical_jog_limit_from_the_fitted_spread():
+    # By default the limit is the decision's own offset model (a 2-D Student-t tail at 0.001 of
+    # the fitted spread at the pair's depth), never below 2 spacings; a number pins it.
+    pos = np.array([[x, y] for x in range(4) for y in range(4)], float) * 300.0
+    id_pairs = [(i, i, 0.1) for i in range(16)]
+    vert = np.tile([0.05, 0.05], (16, 1))
+    disp = np.zeros((16, 2))
+    disp[5] = [0.0, 800.0]  # an 800 Å jog
+    rho = 300.0
+    c = core._t_radius(core._JOG_ALPHA, 4.0)
+    assert c == pytest.approx(np.sqrt(4.0 * (1e-3**-0.5 - 1.0)))
+
+    def cut(spread, jog=None):
+        return core._cut_vertical_jog(
+            id_pairs, pos + disp, pos, vert, vert, rho, jog, k=6, spread=spread
+        )
+
+    assert len(cut(np.full(16, 50.0))) == 15  # 800 Å > c x 50 Å: cut
+    assert len(cut(np.full(16, 100.0))) == 16  # 800 Å < c x 100 Å: kept
+    assert len(cut(np.full(16, 100.0), jog=2.0)) == 15  # pinned at 2 spacings (600 Å): cut
+    assert len(cut(np.full(16, 50.0), jog=0.0)) == 16  # off
+    assert len(cut(None)) == 15  # no fitted spread: 2 spacings
+    disp[5] = [0.0, 500.0]  # 500 Å: above c x 20 Å, below 2 spacings
+    assert len(cut(np.full(16, 20.0))) == 16  # the fitted limit is never below 2 spacings
 
 
 def test_pose_maps_directions_through_its_linear_part_as_unit_vectors():
@@ -989,3 +1027,32 @@ def test_graph_only_warp_is_the_warp_of_the_decided_joins():
     assert len(it.id_pairs) == 60
     assert it.warp.accepted
     assert apart.max() < 0.1 * geo.endpoint_rho(ref_eps)
+
+
+# --------------------------------------------------------------------------- #
+# a stretch is kept only where it predicts held-out joins (D13, 1.17.0)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    "lin, want",
+    [
+        (np.eye(2), False),  # no stretch
+        (np.diag([1.04, 0.97]), True),  # an uneven stretch
+        (np.diag([0.97, 0.97]), True),  # an even shrink, against rotation + shift
+    ],
+)
+def test_stretch_predicts_better_compares_with_the_fit_used_otherwise(lin, want):
+    from pandorica.stitch.matching.mt_transform import stretch_predicts_better
+
+    rng = np.random.default_rng(5)
+    mov = rng.uniform(0.0, 50000.0, (60, 2))
+    c, s = np.cos(0.03), np.sin(0.03)
+    ref = mov @ (np.array([[c, -s], [s, c]]) @ lin).T + (900.0, -400.0)
+    ref = ref + rng.normal(0.0, 60.0, ref.shape)
+    assert stretch_predicts_better(ref, mov) is want
+
+
+def test_stretch_predicts_better_needs_four_pairs_a_fold():
+    from pandorica.stitch.matching.mt_transform import stretch_predicts_better
+
+    mov = np.random.default_rng(0).uniform(0.0, 100.0, (11, 2))
+    assert not stretch_predicts_better(mov @ np.diag([1.2, 0.8]).T, mov)

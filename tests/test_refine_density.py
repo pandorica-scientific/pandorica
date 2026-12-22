@@ -170,7 +170,7 @@ def _stack_rows(n_sec):
 def _run(n_sec, volume, density=True):
     merged, rows, faces, chained = _stack_rows(n_sec)
     probe = dn.Probe(volume, (0.0, 0.0, 0.0), VOXEL_A, S) if density else None
-    return en.refine_merged(merged, rows, faces, chained, S, 1e9, False, density=probe)
+    return en.refine_merged(merged, rows, faces, chained, S, 1e9, density=probe)
 
 
 @pytest.fixture(scope="module")
@@ -219,12 +219,12 @@ def test_a_gap_join_with_no_visible_density_stays_straight_and_is_flagged():
 
 def test_without_a_volume_the_end_steps_are_as_before():
     merged, rows, faces, chained = _stack_rows(3)
-    out, _, report, _ = en.refine_merged(merged, rows, faces, chained, S, 1e9, False)
+    out, _, report, _ = en.refine_merged(merged, rows, faces, chained, S, 1e9)
     assert report.gap_joins == [[0, 0, 1, 2, 0, 0]]
     assert len(out) == len(merged) and report.gap_density == []
     assert report.density == {"skipped": "no volume"}
     _, _, report2, _ = en.refine_merged(
-        merged, rows, faces, chained, S, 1e9, False, density_skipped="no volume written"
+        merged, rows, faces, chained, S, 1e9, density_skipped="no volume written"
     )
     assert report2.density == {"skipped": "no volume written"}
 
@@ -235,10 +235,8 @@ def test_traced_rows_are_the_same_with_and_without_the_density_step():
     merged = merged.copy()
     merged[::7, 1] += 40.0  # jerks for the smoothing to take out
     probe = dn.Probe(_stack_volume(3, a_in_gap_x=XA + 60.0), (0.0, 0.0, 0.0), VOXEL_A, S)
-    out0, info0, rep0, _ = en.refine_merged(merged, rows, faces, chained, S, None, True)
-    out1, info1, rep1, _ = en.refine_merged(
-        merged, rows, faces, chained, S, None, True, density=probe
-    )
+    out0, info0, rep0, _ = en.refine_merged(merged, rows, faces, chained, S, None)
+    out1, info1, rep1, _ = en.refine_merged(merged, rows, faces, chained, S, None, density=probe)
     assert rep0.smoothed_points > 0 and rep1.smoothed_points == rep0.smoothed_points
     traced = (info1.flags & en.FLAG_GAP_PATH) == 0
     assert np.array_equal(out1[traced], out0)
@@ -248,9 +246,7 @@ def test_traced_rows_are_the_same_with_and_without_the_density_step():
 def test_a_join_whose_sections_were_not_all_imaged_is_not_measured():
     probe = dn.Probe(_stack_volume(3, a_in_gap_x=XA), (0.0, 0.0, 0.0), VOXEL_A, S, sections={0, 2})
     merged, rows, faces, chained = _stack_rows(3)
-    _, info, report, _ = en.refine_merged(
-        merged, rows, faces, chained, S, 1e9, False, density=probe
-    )
+    _, info, report, _ = en.refine_merged(merged, rows, faces, chained, S, 1e9, density=probe)
     assert report.gap_density == [{"join": [0, 0, 1, 2, 0, 0], "measured": False}]
     assert not np.any(info.flags & (en.FLAG_GAP_PATH | en.FLAG_GAP_WEAK))
 
@@ -586,7 +582,7 @@ def test_the_end_steps_list_every_crop_their_density_step_reads():
     merged, rows, faces, chained = _stack_rows(3)
     data = _stack_volume(3, a_in_gap_x=XA + 60.0).data
     vol = _CountingVolume(data)
-    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9, False)
+    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9)
     crops = run.density_crops(dn.Probe(vol, (0.0, 0.0, 0.0), VOXEL_A, S))
     out, info, report, removed = run.finish(dn.Probe(vol, (0.0, 0.0, 0.0), VOXEL_A, S))
     assert report.gap_density and report.gap_density[0]["moved"]
@@ -598,7 +594,6 @@ def test_the_end_steps_list_every_crop_their_density_step_reads():
         chained,
         S,
         1e9,
-        False,
         density=dn.Probe(ArrayVolume(data), (0.0, 0.0, 0.0), VOXEL_A, S),
     )
     assert np.array_equal(out, ref[0]) and np.array_equal(info.flags, ref[1].flags)
@@ -607,7 +602,7 @@ def test_the_end_steps_list_every_crop_their_density_step_reads():
 
 def test_no_crops_without_a_join_across_a_missing_section():
     merged, rows, faces, chained = _stack_rows(2)  # A in section 0 only: nothing to join
-    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9, False)
+    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9)
     probe = dn.Probe(_stack_volume(2), (0.0, 0.0, 0.0), VOXEL_A, S)
     assert run.density_crops(probe) == []
 

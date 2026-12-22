@@ -1,4 +1,4 @@
-"""Graph points outside their volume are cut on loading (item 9, 1.16.0): the tomogram has no
+"""Graph points outside their volume are cut on loading (1.17.0): the tomogram has no
 data there, so anything drawn there is an artifact of the tracing."""
 
 import json
@@ -52,8 +52,13 @@ def test_a_two_point_line_through_the_volume_is_kept_inside():
 
 
 def test_a_microtubule_wholly_outside_is_removed_and_the_others_keep_their_ids():
-    c = np.vstack([_mt(0, (10, 10, 10), (20, 20, 100)), _mt(1, (10, 10, 230), (90, 10, 260)),
-                   _mt(2, (30, 30, 50), (40, 40, 60))])
+    c = np.vstack(
+        [
+            _mt(0, (10, 10, 10), (20, 20, 100)),
+            _mt(1, (10, 10, 230), (90, 10, 260)),
+            _mt(2, (30, 30, 50), (40, 40, 60)),
+        ]
+    )
     out, cut = clip_to_volume(c, LO, HI, PX)
     assert sorted(set(out[:, 0])) == [0, 2]
     assert np.array_equal(out, c[[0, 1, 4, 5]])  # rows and order kept
@@ -63,8 +68,16 @@ def test_a_microtubule_wholly_outside_is_removed_and_the_others_keep_their_ids()
 def _dip(back):
     """A microtubule along the top face that strays out over x 400..600 and comes back for
     ``back`` Å."""
-    return _mt(0, (0, 500, 190), (200, 500, 195), (400, 500, 198), (450, 500, 215),
-               (550, 500, 215), (600, 500, 198), (600 + back, 500, 196))
+    return _mt(
+        0,
+        (0, 500, 190),
+        (200, 500, 195),
+        (400, 500, 198),
+        (450, 500, 215),
+        (550, 500, 215),
+        (600, 500, 198),
+        (600 + back, 500, 196),
+    )
 
 
 def test_a_long_part_after_a_stretch_outside_is_joined_back_along_the_face():
@@ -86,8 +99,12 @@ def test_a_short_part_after_a_stretch_outside_is_left_out():
 
 
 def test_overshoot_strokes_are_measured_from_the_face():
-    c = np.vstack([_mt(0, (100, 100, 100), (100, 100, 230), (100, 100, 330)),
-                   _mt(1, (300, 300, -60), (300, 300, 50))])
+    c = np.vstack(
+        [
+            _mt(0, (100, 100, 100), (100, 100, 230), (100, 100, 330)),
+            _mt(1, (300, 300, -60), (300, 300, 50)),
+        ]
+    )
     assert sorted(overshoot_strokes(c, LO, HI)) == pytest.approx([60.0, 130.0])
 
 

@@ -303,6 +303,11 @@ class WarpSettings:
 # (:func:`cross_validated_smoothing`): the candidates, the most pairs used (a fixed random
 # choice, so a run repeats exactly) and the folds.
 _CV_SMOOTHINGS = (0.0, 1.0, 5.0, 20.0, 100.0, 500.0)
+# When the last candidate wins, the search goes on in steps of _CV_STEP while the held-out miss
+# still falls (500 is a ceiling most stacks reach), up to _CV_MAX_SMOOTHING, where the fit is
+# all but affine.
+_CV_STEP = 5.0
+_CV_MAX_SMOOTHING = 1e6
 _CV_MAX_PAIRS = 800
 _CV_FOLDS = 3
 _CV_SEED = 0
@@ -317,7 +322,9 @@ def cross_validated_smoothing(
     At most :data:`_CV_MAX_PAIRS` pairs, chosen at random with a fixed seed, are split into
     :data:`_CV_FOLDS` folds. For each candidate of :data:`_CV_SMOOTHINGS`, a thin-plate spline
     fitted on all folds but one predicts the displacement of the pairs of that fold; the
-    candidate with the lowest median miss over all folds wins (ties: the smaller). The guard is
+    candidate with the lowest median miss over all folds wins (ties: the smaller). When the last
+    candidate wins, larger ones (:data:`_CV_STEP` times each) are tried while the miss still falls,
+    up to :data:`_CV_MAX_SMOOTHING`. The guard is
     not involved: this picks how closely the field should follow its pairs, and the guard may
     still raise it. A candidate that cannot be fitted on a fold (too few or collinear pairs)
     misses by infinity; when every candidate does, the answer is the first, 0.
@@ -334,8 +341,8 @@ def cross_validated_smoothing(
     srcn = (src[pick] - src[pick].mean(0)) / scale
     dispn = (dst[pick] - src[pick]) / scale
     fold = np.arange(len(pick)) % _CV_FOLDS
-    best, best_miss = _CV_SMOOTHINGS[0], np.inf
-    for s in _CV_SMOOTHINGS:
+
+    def held_out_miss(s: float) -> float:
         misses = []
         for f in range(_CV_FOLDS):
             train, test = fold != f, fold == f
@@ -344,10 +351,19 @@ def cross_validated_smoothing(
                     srcn[train], dispn[train], kernel="thin_plate_spline", smoothing=s
                 )
             except (np.linalg.LinAlgError, ValueError):
-                misses = []
-                break
+                return np.inf
             misses.append(np.linalg.norm(rbf(srcn[test]) - dispn[test], axis=1))
-        miss = float(np.median(np.concatenate(misses))) if misses else np.inf
+        return float(np.median(np.concatenate(misses)))
+
+    best, best_miss = _CV_SMOOTHINGS[0], np.inf
+    for s in _CV_SMOOTHINGS:
+        miss = held_out_miss(s)
+        if miss < best_miss:
+            best, best_miss = s, miss
+    s = _CV_SMOOTHINGS[-1]
+    while best == s and s * _CV_STEP <= _CV_MAX_SMOOTHING:
+        s *= _CV_STEP
+        miss = held_out_miss(s)
         if miss < best_miss:
             best, best_miss = s, miss
     return float(best)

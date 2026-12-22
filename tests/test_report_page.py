@@ -74,8 +74,7 @@ def _record(weak=0, drawn=0, refused_at=None, names=NAMES):
             "start": {"copies": [], "short": [], "overlaps": [], "break_joins": [],
                       "smoothed_points": 66, "threshold_A": 30.0},
             "end": {"break_joins": [[0, 1, 0, 2, 1]] * 2, "gap_joins": [[0]] * (weak + drawn),
-                    "gap_density": gaps, "short": [], "overlaps": [], "smoothed_points": 445,
-                    "whole_chains": False},
+                    "gap_density": gaps, "short": [], "overlaps": [], "smoothed_points": 445},
         },
     }  # fmt: skip
 

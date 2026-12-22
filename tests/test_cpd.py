@@ -41,22 +41,6 @@ def test_robust_to_outliers():
     assert rms < 2.0  # recovers the true transform despite ~40-50% decoys
 
 
-def test_recovers_scale():
-    X = _cloud(3)
-    Y = (X @ rotation_matrix(10.0).T) * 0.8 + np.array([1.0, 1.0])  # scale 0.8 in mov→...
-    res = cpd.cpd_rigid(X, Y, w=0.0, allow_scale=True)
-    aligned = res.transform(Y)
-    rms = np.sqrt(((aligned - X) ** 2).sum(1).mean())
-    assert rms < 1e-2
-
-
-def test_no_scale_keeps_unit():
-    X = _cloud(4)
-    Y = X @ rotation_matrix(30.0).T
-    res = cpd.cpd_rigid(X, Y, w=0.0, allow_scale=False)
-    assert res.s == pytest.approx(1.0, abs=1e-9)
-
-
 @pytest.mark.parametrize("ang", [20.0, 90.0, -90.0, 150.0])
 def test_rotation_search_cold_start_large_angle(ang):
     # Multi-seed CPD recovers large/±90° rotations from a cold start (single-start
@@ -78,7 +62,6 @@ def test_rotation_search_robust_to_decoys():
     mov = np.vstack([base, rng.uniform(-50, 50, size=(30, 2))])
     est = cpd.cpd_rotation_search(ref, mov, w=0.5)
     assert abs(((est.angle - 35.0) + 180) % 360 - 180) < 4.0
-    assert est.n_confident >= 20  # the continuing subset is found as consensus
 
 
 def test_rotation_search_reports_high_basin_margin_when_unambiguous():

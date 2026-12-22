@@ -82,7 +82,7 @@ def test_ransac_affine_rejects_outliers():
     out = rng.random(60) < 0.3  # 30% gross outliers
     dst[out] += rng.uniform(-80, 80, (out.sum(), 2))
     conf = np.ones(60)
-    A_hat, _t_hat, inl, _ = ip._ransac_affine(src, dst, conf, tol=2.0)
+    A_hat, _t_hat, inl = ip._ransac_affine(src, dst, conf, tol=2.0)
     assert np.allclose(A_hat, A, atol=0.02)
     assert inl.sum() >= (~out).sum() - 2  # recovers ~all true inliers
     assert not inl[out].any()  # and excludes every planted outlier
@@ -105,7 +105,7 @@ def test_ransac_affine_is_seed_stable_at_a_low_inlier_share():
     dst[out] = src[out] + rng.uniform(-250.0, 250.0, (out.sum(), 2))
     conf = rng.uniform(4.0, 5.0, n)
     for seed in range(10):
-        A_hat, _, inl, _ = ip._ransac_affine(src, dst, conf, tol=32.0, seed=seed)
+        A_hat, _, inl = ip._ransac_affine(src, dst, conf, tol=32.0, seed=seed)
         sv = np.sort(np.linalg.svd(A_hat, compute_uv=False))
         assert np.allclose(sv, [0.97, 1.03], atol=0.01), (seed, sv)
         assert inl[~out].sum() >= 24, seed

@@ -668,7 +668,7 @@ def test_the_export_writes_the_same_bytes_with_and_without_share(tmp_path, demo,
     assert geometry.dtype == "|u1" and geometry.device == "cpu"
     assert geometry.names == ["sec01", "sec02", "sec03"]
     poses_px = [st.pose_to_pixel(p, PX) for p in demo_poses()]
-    hc, wc, offset = st._corner_bbox(poses_px, 256, 256)
+    hc, wc, offset = st._corner_bbox(poses_px, [(256, 256)] * len(poses_px))
     assert (geometry.hc, geometry.wc) == (hc, wc) and list(geometry.offset) == list(offset)
     for k, pose in enumerate(poses_px):
         frame = pose.shifted(float(offset[0]), float(offset[1]))
@@ -787,7 +787,7 @@ def test_watch_volume_uses_the_crops_it_is_given():
     from tests.test_refine_density import S, _stack_rows
 
     merged, rows, faces, chained = _stack_rows(3)
-    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9, False)
+    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9)
 
     class Crops:
         shape, dtype, read_back = (150, 40, 80), np.dtype(np.uint8), 0

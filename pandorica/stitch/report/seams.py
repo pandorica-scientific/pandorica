@@ -108,6 +108,8 @@ class _Face:
         a = np.asarray(sl)[: h * shrink, : w * shrink]
         if a.dtype.type not in _NATIVE:
             a = a.astype(np.float32)
+        if np.issubdtype(a.dtype, np.floating) and not np.isfinite(a).all():
+            a = np.where(np.isfinite(a), a, a.dtype.type(0))  # not finite: no data, as 0 is
         small = cv2.resize(a, size, interpolation=cv2.INTER_AREA)
         # 255 where every pixel of the block has data.
         has = cv2.resize(cv2.compare(a, 0, cv2.CMP_NE), size, interpolation=cv2.INTER_AREA) == 255

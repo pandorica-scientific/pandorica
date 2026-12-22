@@ -193,7 +193,7 @@ def test_break_joins_at_the_end_follow_the_start_rule():
         row=np.arange(63),
         flags=np.zeros(63, dtype=int),
     )
-    out, info, report, _ = en.refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9, False)
+    out, info, report, _ = en.refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9)
     assert report.break_joins == [[0, 1, 0, 2, 0], [0, 0, 1, 1, 1]]
     assert set(out[:, 0].tolist()) == {0.0}
     assert np.all(np.diff(out[:, 1]) > 0)
@@ -246,7 +246,7 @@ def test_a_chain_along_a_gap_join_step_is_never_removed():
     )
     faces = {0: (0.0, 2000.0), 1: (2000.0, 4000.0), 2: (4000.0, 6000.0)}
     out, _, report, removed = en.refine_merged(
-        np.vstack([low, high, mid]), rows, faces, [False, False], S, 1e9, False
+        np.vstack([low, high, mid]), rows, faces, [False, False], S, 1e9
     )
     assert report.overlaps == [] and removed == []
     assert len(out) == 53
@@ -324,7 +324,7 @@ def test_of_two_short_chains_side_by_side_the_shorter_goes():
         row=np.arange(10),
         flags=np.zeros(10, dtype=int),
     )
-    out, _, report, removed = en.refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9, False)
+    out, _, report, removed = en.refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9)
     assert [e["chain"] for e in report.short] == [1]
     assert report.short[0]["near_A"] == pytest.approx(100.0)
     assert [e["chain"] for e in report.short_kept] == [0]
@@ -455,12 +455,12 @@ def test_a_kink_near_a_joint_is_smoothed_and_flagged(tmp_path):
     assert record["refine"]["threshold_A"] == pytest.approx(30.0)
 
 
-def test_without_smoothing_at_the_start_whole_chains_are_smoothed(tmp_path):
+def test_without_the_start_steps_the_end_measures_the_threshold(tmp_path):
     ds, *_ = _kinked_chain()
     written = _export(ds, tmp_path / "out", [[(0, 0, 1.0)]], refine=S, refine_start=None)
     g = read_spatial_graph(written["graph"])
     moved = g.point_int_fields["Smoothed"] == 1
-    assert moved[_NEAR] and moved[_FAR]
+    assert moved[_NEAR] and not moved[_FAR]
     record = _record(tmp_path / "out")
     assert record["refine"]["threshold_A"] == pytest.approx(S.smooth_floor_A)
     assert record["refine"]["end"]["threshold_A"] == pytest.approx(S.smooth_floor_A)

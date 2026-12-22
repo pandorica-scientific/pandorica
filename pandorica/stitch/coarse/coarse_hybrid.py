@@ -5,7 +5,8 @@
 # See LICENSE for details.
 
 """
-Hybrid coarse rotation for the MT pose solve: one rotation per interface.
+Hybrid coarse rotation for the poses from the microtubules (no volumes): one rotation per
+interface.
 
 For each serial-section interface it runs the MT global rotation search
 (``rotation_search``). A confident estimate is accepted as-is. An ambiguous one (the two

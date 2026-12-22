@@ -10,16 +10,18 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
-    <summary><b>1.16.0 (2026-12-21)</b></summary>
+    <summary><b>1.17.0 (2026-12-22)</b></summary>
 
-Fixes from four external cases shared with `--share` (79 cuts), each checked on them and on the
-four test stacks.
+1.16.0 was not released: its changes, the fixes from four cases that users shared with
+`--share`, are part of 1.17.0. Each change was measured on its own on the four test stacks and
+the four shared cases (EXP-022).
 
-📊 The two sections' faces agree better than in 1.15.0 at 73 of the cases' 79 seams (worse at
-2) and at 12 of the test stacks' 22 (worse at 3). Curated stack: F1 0.940 → 0.943 (recall
-0.985 → 0.980, precision 0.900 → 0.908). Median gap between joined tips at the seam: curated
-153 → 112 Å, FemalePN 113 → 71 Å, Monopoles 210 → 197 Å, MaleMeiosis 100 → 151 Å (see known
-issues). Run times within 3% of 1.15.0.
+📊 Against 1.15.0: the two sections' faces agree better at 89 of the 101 seams of the four test
+stacks and the four shared cases, and worse at 5. Curated stack: F1 0.940 → 0.942. On 30 altered
+copies of a demo specimen with known poses and joins, the inputs that stopped 1.15.0 or stitched
+wrongly (sections of other sizes or pixel sizes, NaN values, Amira origins, voxels taller than
+wide, inverted contrast) now stitch right, apart from a small section followed by a much larger
+one, whose cut stays "not joined".
 
 * **🧵 Stitcher:**
   * *🔧 Changed*: **microtubule points outside their own volume are removed on loading**: the
@@ -43,6 +45,87 @@ issues). Run times within 3% of 1.15.0.
   * *🐛 Bugfixes*: the image checks undo a warp exactly, as the export does (they used a first
     approximation, off by up to 36 px on strongly warped faces); the band-pass filter no longer
     carries the jump to padding into the data; a check with no finite score keeps the warp.
+  * *🐛 Bugfixes*: the image matcher's texture test is relative to each face's own pixel noise,
+    not 5 raw grey values, so faces in 16-bit or floating-point grey values are matched as 8-bit
+    ones are (a face scaled to 0–1 got no match at all). Unchanged on 8-bit data. Sections of
+    different sizes no longer stop the run with "operands could not be broadcast together": when
+    the image step weighs a rotation against its 180° turn, it compared the turned face on its
+    own frame with the other section's face (reported on 1.15.0). Unchanged where the sections
+    are the same size.
+  * *🐛 Bugfixes*: **inputs unlike the test stacks**, found by stitching 30 altered copies of the
+    demo specimen whose true poses and joins are known. A section much smaller than the one before
+    it (binned, or cropped) no longer stops the run with an OpenCV error: a matching cell with no
+    pixels of that section is skipped. The stitched volume holds every section whole: its size
+    came from the first section's, so a larger later section was cut at the edge (where sections
+    differ in size it is now as large as they need, with a narrower empty border: in two shared
+    cases 6174 × 6611 → 5936 × 6366 and 7519 × 6800 → 7457 × 6772 pixels, nothing lost there). NaN
+    or infinite values in a floating-point volume are read as no data, as zero padding is: one NaN
+    pixel left the face with no match, and the cut was placed 78° off yet marked joined. An Amira
+    graph is moved by minus its volume's x, y origin on loading (the BoundingBox corner, away from
+    0 when the volume was cropped in Amira), with a note: the stitched graph lay off its volume by
+    that origin, and 1.15.0 joined no cut of a section with its own origin.
+  * *✨ New*: **one pixel size for the stack**: the pixel size most volumes share is the stack's
+    (a tie: the finest), and a volume of another pixel size, or with voxels that are not cubes
+    (Z spacing unlike X and Y), is read resampled to cubes of it as the slices are read, with a
+    note in the log; voxels that are not cubes also get a warning, giving the section's
+    thickness both ways beside its graph's and what to do (`--force-pixel-size`), since a wrong
+    Z spacing in a header stretches the section. An MRC axis the header leaves uncalibrated is
+    taken as X, with a note. A size counts as the same when the two put the volume's far edge
+    less than half a voxel apart. Graphs are in Å and stay as they are. Before, the first section's pixel
+    size was used for all, so a differing section was drawn at the wrong size, and a stretched Z
+    axis cut the graph at the volume's top. On the altered demo copies: a 30 Å middle section in
+    a 25 Å stack, its output against the truth 0.00 → 0.98 (correlation); a 25.5 Å one, pose
+    error 174 → 11 Å and 0.09 → 0.97; a 2× binned one, −0.01 → 0.99; an Amira volume with Z
+    stretched by 1.3, 149 microtubules no longer cut. Every test stack and shared case has one
+    pixel size and cubic voxels: unchanged.
+  * *✨ New*: **a section stored with inverted contrast is found and read flipped**: the grey
+    values of the faces the image step reads have a long tail on the dense side (dark where dense
+    matter is dark: all 210 faces of the test stacks and shared cases, asymmetry −0.37 to −0.16).
+    A section whose faces lean the other way than most sections' is flipped only when the images
+    agree better so at its cuts, with a warning. A value v is read as c − v, which undoes an
+    inversion made the same way exactly (no value clipped, padding 0 again): c is one of the
+    constants files are inverted with (0, 255, 4095, 65535 and the other bit-depth maxima, at
+    least the section's largest value), the one that brings the section nearest the other
+    sections' grey level. Mirrored about the type's range instead, 12-bit values in a 16-bit
+    file inverted as 4095 − v came back near white. `stitch_record.json` names the flipped
+    sections, with c, and the resampled ones; a shared case keeps a flipped section's planes as
+    the file holds them and its stitched-volume parts as the stitch read them. On the demo copy with an inverted middle section: the first cut
+    was placed 176° off yet marked joined (0 of 149 joins right); now 149 of 149, and its output
+    matches the normal copy's (0.98). No microtubule profile is used.
+  * *🔗 Joins*: a near-vertical join is cut from chaining when its sideways jog is beyond what
+    the join decision's own fitted offset spread at its depth allows (chance below 0.001), and
+    never less than 2 spacings (the fixed limit before; the jog is measured before the warp,
+    the spread after it). `cut_vertical_jog_rho` now defaults to `None` (this rule); a number
+    fixes the limit, `0` turns it off. Stacks without volumes now use this rule too. The record's join fit adds `offset_sd` and
+    `offset_growth`. Unchanged on the four test stacks.
+  * *🔗 Joins*: the join decision's neighbourhood (how far other joins' shared shift reaches, and
+    how strongly it is shrunk) is chosen at each cut as the one that best predicts each
+    candidate's offset from the others' (leave one out), not a fixed 2,000 Å and 2. Over the test
+    stacks and the four shared cases, 16 seams agree better and 10 worse (mean +0.0009); the
+    curated stack keeps 1,199 of its 1,201 correct joins.
+  * *🌀 Warp*: the smoothing of a cut's exported warp, chosen by how well it predicts held-out
+    joins, is no longer capped at 500: past it the search goes on while the prediction improves.
+    On the curated stack two seams agree better (07 → 08: 0.131 → 0.152).
+  * *🛟 Rescue*: a pose rescue tries a stretched fit only where a stretch predicts held-out joins
+    better than rotation and shift alone, not where the two stretch factors differ by a fixed
+    share. Unchanged on the four test stacks and the four shared cases.
+  * *🛟 Rescue*: a cut where too few image patches agreed for the image step to trust its pose
+    is always tried by the pose rescue, whatever its match: a wrong pose need not collapse the
+    match (on the demo specimen a rotation 78° off still decided half its ends as joins, 1 of
+    149 right). The log's "the microtubules check it next" now holds. No cut of the four test
+    stacks or the four shared cases is one (the fewest agreeing patches there is 13%, the limit
+    12%).
+  * *🗑️ Removed*: the `allow_scale` and `lambda_scale` settings of `run_stitch` (a scale per
+    section in the pose solve, off by default and never used). Poses are rigid. A bundle that
+    names them still replays: the replay drops a setting it does not know, with a note. Also
+    old rules behind switches nothing turned on: the rotation-only pose rescue
+    (`rescue_vote=False`), smoothing whole chains at the end (`SMOOTH_AT_START = False`), the
+    fixed join neighbourhood (`decide_joins(neighbour_width_A=...)`), the fixed stretch gate of
+    the rescue, and the least-squares pose solve of stacks without volumes (it returned the
+    chained poses unchanged); and code nothing used: the scale option of the rotation search,
+    four helpers and six unused return values. `--use-gpu` is a plain on/off flag, on by default
+    (`--use-gpu` and no flag already did the same); a bundle from an older version that records
+    `use_gpu = None` replays with it on, with a note.
 * *⚠️ Known issues*: removing the points outside the volume raises the tip gap on MaleMeiosis
   (132 → 151 Å before and after that change alone) and on the curated stack (98 → 112 Å), and
   loses 6 of the curated stack's true joins while dropping 19 predictions. Not yet explained.

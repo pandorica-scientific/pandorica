@@ -5,7 +5,7 @@
 # See LICENSE for details.
 
 """
-Tests for the final microtubule warp fitted at the faces (1.16.0): the joined tips moved to
+Tests for the final microtubule warp fitted at the faces (1.17.0): the joined tips moved to
 their faces along their microtubule (``core._joins_at_faces``), the smoothing chosen by
 cross-validation (``warp.cross_validated_smoothing``) and the fit that uses both
 (``core._final_warp``).
@@ -46,7 +46,7 @@ def test_tips_go_back_to_where_they_cross_the_faces():
 
 
 def test_share_is_fitted_and_directions_may_point_down():
-    ref, mov, d, zr, zm, face = _slanted_joins(share=0.6, seed=1)
+    ref, mov, d, zr, zm, _face = _slanted_joins(share=0.6, seed=1)
     # the reference end's direction points down: it is turned up before the slope is taken
     src, dst, share, _ = core._joins_at_faces(ref, mov, -d, d, zr, zm)
     assert share == pytest.approx(0.6, abs=1e-6)
@@ -129,7 +129,7 @@ def test_final_warp_at_the_faces_leaves_a_well_placed_cut_alone():
     )
     assert info["warp_face_share"] == pytest.approx(1.0, abs=1e-6)
     assert info["warp_face_share_fit"] == pytest.approx(1.0, abs=1e-6)
-    assert info["warp_smoothing_cv"] in wp._CV_SMOOTHINGS
+    assert 0.0 <= info["warp_smoothing_cv"] <= wp._CV_MAX_SMOOTHING
     assert warp.accepted
     assert np.abs(warp.displacement(face)).max() < 1.0  # Å
     old, _ = core._final_warp(
@@ -196,7 +196,7 @@ def test_a_run_passes_the_warp_the_image_refused_to_the_fill_and_the_export_left
     from types import SimpleNamespace
 
     from pandorica.stitch import cli as stitch_cli
-    from pandorica.stitch import image_pose
+    from pandorica.stitch import contrast, image_pose
     from pandorica.stitch.image_warp import FillOutcome, FillResult, WarpCheck, fill_settings
     from pandorica.stitch.pipeline.core import InterfaceResult, StitchResult
     from pandorica.stitch.pipeline.qc import InterfaceQC
@@ -204,15 +204,17 @@ def test_a_run_passes_the_warp_the_image_refused_to_the_fill_and_the_export_left
     from pandorica.stitch.transform.solver import IDENTITY
     from tests.test_cli_refine import _line, _memory_stack
 
-    _memory_stack(
-        tmp_path, monkeypatch, [_line(i, 300.0) for i in range(3)], with_volumes=True
-    )
+    _memory_stack(tmp_path, monkeypatch, [_line(i, 300.0) for i in range(3)], with_volumes=True)
     src = np.random.default_rng(9).uniform(0, 10000, (40, 2))
     warp = replace(wp.fit_guarded_warp(src, src + 30.0), softened=2)
     ifaces = [
         InterfaceResult(
-            IDENTITY, IDENTITY, warp, InterfaceQC(True, True, 0.8, 0.4, 12.0),
-            {"warp_face_share": 0.9, "warp_smoothing_cv": 20.0}, [(0, 0, 0.1)],
+            IDENTITY,
+            IDENTITY,
+            warp,
+            InterfaceQC(True, True, 0.8, 0.4, 12.0),
+            {"warp_face_share": 0.9, "warp_smoothing_cv": 20.0},
+            [(0, 0, 0.1)],
         )
         for _ in range(2)
     ]
@@ -239,6 +241,7 @@ def test_a_run_passes_the_warp_the_image_refused_to_the_fill_and_the_export_left
         raise _Stop
 
     monkeypatch.setattr(image_pose, "image_only_poses", lambda *a, **k: [IDENTITY] * 3)
+    monkeypatch.setattr(contrast, "check_contrast", lambda *a, **k: None)  # no volume files
     monkeypatch.setattr(stitch_cli, "stitch_sections", lambda *a, **k: result)
     monkeypatch.setattr(stitch_cli.imgwarp, "read_faces", lambda ds, **k: faces)
     monkeypatch.setattr(
@@ -262,3 +265,18 @@ def test_a_run_passes_the_warp_the_image_refused_to_the_fill_and_the_export_left
     text = "\n".join(lines)
     assert "warp left out (the faces agree better without it)" in text
     assert "microtubule warp left out at 1 cut(s)" in text
+
+
+def test_cross_validation_goes_past_its_last_candidate_while_the_miss_falls(monkeypatch):
+    # D21 (1.17.0): with a ladder that stops too low, the search goes on in steps of 5 while
+    # held-out pairs are predicted better, and stops at the first step that does not help.
+    rng = np.random.default_rng(1)
+    src = rng.uniform(0, 20000, (300, 2))
+    dst = src + np.array([30.0, -20.0]) + rng.normal(0, 4000.0, src.shape)  # no field, noise
+    full = wp.cross_validated_smoothing(src, dst, 700.0)
+    monkeypatch.setattr(wp, "_CV_SMOOTHINGS", (0.0, 1.0))
+    short = wp.cross_validated_smoothing(src, dst, 700.0)
+    assert short > 1.0 and short in {1.0 * 5.0**k for k in range(1, 9)}
+    assert short == pytest.approx(full, rel=4.0)  # the same region as the full ladder's pick
+    monkeypatch.setattr(wp, "_CV_MAX_SMOOTHING", 1.0)
+    assert wp.cross_validated_smoothing(src, dst, 700.0) == 1.0  # the cap holds

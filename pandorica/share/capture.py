@@ -175,7 +175,16 @@ class ReadRecorder:
     :param warn: called with the one warning when sharing fails.
 
     ``phase`` is ``"image"`` (planes are stored) or ``"export"`` (planes go to ``taps``, each
-    with ``planes(section, downscale, ks, planes)``, and are not stored). ``headers`` holds the
+    with ``planes(section, downscale, ks, planes)``, and are not stored). A section in
+    ``resampled`` is read on another grid than its file's (``Section.resample``): its planes
+    are stored, as the replay resamples them again, but the export's taps, which follow the
+    stitch's grid, do not get them. A section in ``flipped`` (name: pivot) is read with its
+    contrast mirrored (``Section.contrast_pivot``): the planes the image steps read are stored
+    as the file holds them (the replay finds the flip again from them), while the export's
+    planes reach the taps flipped, as the stitch reads them. So the bundle's full-resolution
+    boxes of such a section hold flipped values: they are read through
+    :func:`~pandorica.share.stitched.bundle_source`, never through the section's own view.
+    ``headers`` holds the
     header attributes of each file at its first open; ``seconds`` the time spent opening and
     storing (the taps count their own).
     """
@@ -187,6 +196,8 @@ class ReadRecorder:
         self.warn = warn
         self.phase = "image"
         self.taps: list = []
+        self.resampled: set[str] = set()
+        self.flipped: dict[str, float] = {}
         self.headers: dict[str, dict] = {}
         self.failed = False
         self.seconds = 0.0
@@ -232,6 +243,12 @@ class ReadRecorder:
         section = self.section(path)
         d = int(downscale)
         if self.phase == "export":
+            if section in self.resampled:
+                return
+            if section in self.flipped:
+                from pandorica.stitch.contrast import flip_values
+
+                planes = flip_values(planes, self.flipped[section])
             for tap in self.taps:
                 tap.planes(section, d, ks, planes)
             return

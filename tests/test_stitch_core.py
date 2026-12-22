@@ -80,8 +80,6 @@ def test_zmax_face_picks_correct_end():
     vol[0] = 5  # low-Z slice (bottom)
     assert geo.zmax_face(vol, "top", n_slices=2).max() == 9
     assert geo.zmax_face(vol, "bottom", n_slices=2).max() == 5
-    # invert_z swaps the two ends
-    assert geo.zmax_face(vol, "top", n_slices=2, invert_z=True).max() == 5
 
 
 # --------------------------------------------------------------------------- #
@@ -292,6 +290,70 @@ def test_rotation_search_recovers_angle():
     assert abs(((found - (-25.0)) + 180) % 360 - 180) < 2.0
 
 
+@pytest.mark.parametrize("cut", [(0, 7), (5, 0), (0, -7), (-5, -4)])
+def test_rotation_search_takes_sections_of_another_size(cut):
+    # Sections need not be the same size: the moving face is compared on the fixed face's frame
+    # (1.15.0 stopped with "operands could not be broadcast together" when they differed).
+    # ``cut``: rows and columns taken from (positive) or added to (negative) the moving face.
+    fixed = np.zeros((200, 200), np.float32)
+    fixed[60:140, 80:120] = 200.0
+    fixed[60:80, 80:160] = 200.0
+    moving = ip._rotate_face(fixed, 25.0, np.array([100.0, 100.0]))
+    dy, dx = cut
+    if dy >= 0 and dx >= 0:
+        moving = moving[: 200 - dy, : 200 - dx]
+    else:
+        moving = np.pad(moving, ((0, -dy), (0, -dx)))
+    found = ip.rotation_search(fixed, moving, metric="ncc")
+    assert abs(((found - (-25.0)) + 180) % 360 - 180) < 2.0
+
+
+@pytest.mark.parametrize("size", [(300, 300), (600, 280), (280, 600)])
+def test_image_pose_takes_a_much_smaller_moving_face(size):
+    # A moving face smaller than the fixed one by more than a window and its search (a binned
+    # section, or a narrow one): the cells sit on the fixed face, and one with no pixels of the
+    # moving face is skipped (before 1.17.0 its empty template stopped the run in OpenCV).
+    from scipy.ndimage import gaussian_filter
+
+    rng = np.random.default_rng(4)
+    fixed = gaussian_filter(rng.normal(size=(600, 600)), 3.0).astype(np.float32)
+    fixed = (fixed - fixed.min()) / np.ptp(fixed) * 200.0 + 20.0
+    h, w = size
+    moving = fixed[:h, :w].copy()  # the same specimen, cut smaller: the true pose is identity
+    center = np.array([w / 2.0, h / 2.0])
+    kw = {"metric": "ncc", "grid": 8, "search": 64, "tol": 12.0, "workers": 1, "half": 64}
+    out = ip._match_rigid(fixed, moving, 0.0, center, **kw)
+    assert out["ncell"] > 0 and out["agree"] > 0.8
+    assert abs(out["rot"]) < 0.5 and np.hypot(*out["shift"]) < 1.0
+    aff = ip._affine_refine(fixed, moving, 0.0, center, metric="ncc", grid=8, search=64, workers=1)
+    assert aff is None or np.hypot(*aff[1]) < 1.0
+
+
+def test_canvas_holds_every_section_whole():
+    # The stitched canvas spans every section's own frame: before 1.17.0 it took the first
+    # section's size for all, and a larger later section was cut at the canvas edge.
+    poses = [IDENTITY, IDENTITY.shifted(5.0, -3.0)]
+    hc, wc, offset = st._corner_bbox(poses, [(100, 120), (140, 90)])
+    assert (hc, wc) == (140, 120) and list(offset) == [0.0, 3.0]  # y -3..137, x 0..120
+    hc, wc, _ = st._corner_bbox(poses, [(100, 120), (100, 120)])
+    assert (hc, wc) == (103, 125)  # one size for all: as before
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_face_slab_reads_values_that_are_not_finite_as_no_data(bad):
+    vol = np.arange(4 * 5 * 6, dtype=np.float32).reshape(4, 5, 6) + 1.0
+    vol[0, 2, 3] = bad
+    vol[-1, 0, 0] = bad
+    bottom = geo.face_slab(vol, "bottom", 2)
+    assert np.isfinite(bottom).all() and bottom[0, 2, 3] == 0.0
+    np.testing.assert_array_equal(
+        np.delete(bottom.ravel(), 2 * 6 + 3), np.delete(vol[:2].ravel(), 2 * 6 + 3)
+    )
+    assert geo.zmax_face(vol, "top", 2)[0, 0] == vol[-2, 0, 0]  # 0 under the slab's max
+    ints = np.zeros((4, 5, 6), np.uint8)
+    assert geo.face_slab(ints, "bottom", 2).dtype == np.uint8  # whole numbers: read as they are
+
+
 def test_fit_rigid_recovers_transform_and_honours_weights():
     # Closed-form weighted 2-D rigid (Kabsch): dst = R(theta)*src + t exactly.
     rng = np.random.default_rng(2)
@@ -431,6 +493,47 @@ def test_block_match_recovers_known_shift():
     assert len(src) > 0
     shift = (dst - src).mean(0)  # should recover (+6, -4)
     assert np.allclose(shift, [6.0, -4.0], atol=1.0)
+
+
+@pytest.mark.parametrize("scale", [1.0 / 255.0, 257.0])  # floating point near 0-1; 16-bit
+def test_block_match_texture_test_ignores_the_grey_value_range(scale):
+    # The texture test is relative to the face's own noise: the same faces in another grey
+    # range give the same matches. (A fixed 5 grey levels kept no cell of a 0-1 face.)
+    rng = np.random.default_rng(2)
+    fixed = (np.kron(rng.standard_normal((32, 32)), np.ones((8, 8))) * 30 + 128).astype(np.float32)
+    fixed += rng.normal(0, 4, fixed.shape).astype(np.float32)
+    moving = np.roll(fixed, shift=(4, -6), axis=(0, 1))
+    want = block_match(fixed, moving, grid=6, half=24, search=12)
+    got = block_match(fixed * scale, moving * scale, grid=6, half=24, search=12)
+    assert len(want[0]) > 0
+    assert np.array_equal(got[0], want[0]) and np.allclose(got[1], want[1], atol=0.05)
+
+
+def test_block_match_skips_flat_windows():
+    # A window flatter than a share of the face's noise (here: a blank strip with almost no
+    # noise) is not matched; textured windows are.
+    rng = np.random.default_rng(3)
+    fixed = (np.kron(rng.standard_normal((32, 32)), np.ones((8, 8))) * 30 + 128).astype(np.float32)
+    fixed += rng.normal(0, 4, fixed.shape).astype(np.float32)
+    fixed[:, :64] = 128.0 + rng.normal(0, 0.05, (256, 64)).astype(np.float32)  # blank strip
+    moving = np.roll(fixed, shift=(3, 3), axis=(0, 1))
+    kw = {"grid": 6, "half": 24, "search": 10, "min_peakiness": -1e9}  # the texture test alone
+    src = block_match(fixed, moving, **kw)[0]
+    assert len(src) > 0 and src[:, 0].min() >= 64 - 24  # no window inside the strip
+    assert block_match(fixed, moving, min_texture=0.0, **kw)[0][:, 0].min() < 64 - 24
+
+
+def test_face_noise_ignores_padding_and_scales_with_the_grey_values():
+    from pandorica.stitch.match import face_noise
+
+    rng = np.random.default_rng(4)
+    face = rng.normal(100, 10, (200, 200)).astype(np.float32)
+    padded = face.copy()
+    padded[:, 150:] = 0.0
+    n = face_noise(face)
+    assert n > 0 and face_noise(padded) == pytest.approx(n, rel=0.1)
+    assert face_noise(face * 3.0) == pytest.approx(3.0 * n, rel=1e-3)
+    assert face_noise(np.zeros((50, 50), np.float32)) == 0.0
 
 
 def test_mt_mask_excludes_matches():

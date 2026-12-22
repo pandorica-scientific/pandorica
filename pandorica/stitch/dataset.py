@@ -147,8 +147,15 @@ class Section:
     # keeps the volume header's, as for Amira.
     pixel_size_full: float | None = None
     # Where pixel_size_full came from: "header", "--pixel-size", "model" or
-    # "--force-pixel-size"; set on loading.
+    # "--force-pixel-size", or how the volume was resampled to it; set on loading.
     pixel_size_source: str | None = None
+    # ((x, y, z) Å of the file's voxels, (x, y, z) axes resampled) when the volume is read on
+    # cubes of the stack's pixel size (pixel_size_full; see _harmonise_voxels); None reads it
+    # as it is.
+    resample: tuple[tuple[float, float, float], tuple[bool, bool, bool]] | None = None
+    # When the volume is stored with the other contrast: each value v is read as
+    # contrast_pivot - v (pandorica.stitch.contrast.flip_values); None reads it as stored.
+    contrast_pivot: float | None = None
     _volume: np.ndarray | None = field(default=None, repr=False)
     # The track clean-up at the start of a stitch (--refine-tracks; see
     # pandorica.stitch.refine.start.refine_sections). All None when it did not run on this
@@ -165,7 +172,7 @@ class Section:
     refine_removed: list[tuple[int, np.ndarray, int]] | None = field(default=None, repr=False)
     # What loading cut from the graph because it lay outside the volume (see
     # :func:`clip_to_volume`); None when nothing did, or with no volume.
-    outside_volume: OutsideCut | None = field(default=None, repr=False)
+    outside_volume: "OutsideCut | None" = field(default=None, repr=False)
 
     def describe(self) -> str:
         """One line for the log: formats, pixel size and where it came from."""
@@ -227,6 +234,15 @@ class Section:
 
         vol = open_volume_file(self.image_path, downscale=downscale)
         self.origin = np.asarray(vol.origin, dtype=float)
+        if self.contrast_pivot is not None:
+            from pandorica.stitch.contrast import InvertedVolume
+
+            vol = InvertedVolume(vol, self.contrast_pivot)
+        if self.resample is not None:
+            from pandorica.io.resample import ResampledVolume
+
+            spacing, axes = self.resample
+            vol = ResampledVolume(vol, spacing, self.pixel_size_full, axes)
         px = self.pixel_size_full or vol.pixel_size
         if px:
             self.pixel_size = float(px) * downscale
@@ -248,6 +264,8 @@ class Dataset:
     sections: list[Section]
     # Messages for the log from loading (reader warnings, ignored options, unpaired files).
     notes: list[str] = field(default_factory=list)
+    # Messages from loading the run lists as warnings: things the user should check.
+    warnings: list[str] = field(default_factory=list)
     # The loading options (load_dataset's pixel_size, force_pixel_size, imod_objects), kept in
     # stitch_record.json so `pandorica score` reloads the stack the same way.
     load_options: dict[str, Any] = field(default_factory=lambda: dict(_NO_LOAD_OPTIONS))
@@ -315,36 +333,144 @@ def _open_header(
     return vol, float(own)
 
 
-def _origin_shift(idx: np.ndarray, vol, px: float) -> np.ndarray | None:
+def _same_size(s: float, ref: float, n: int) -> bool:
+    """Whether a voxel size ``s`` is ``ref`` for an axis of ``n`` voxels: the two put the
+    axis's far end less than half a voxel of ``ref`` apart."""
+    return abs(s - ref) * max(int(n) - 1, 1) < 0.5 * ref
+
+
+def _voxel_text(spacing) -> str:
+    sp = [float(v) for v in np.broadcast_to(np.asarray(spacing, dtype=float), (3,))]
+    if sp[1] == sp[0] and sp[2] == sp[0]:
+        return f"{sp[0]:g} Å"
+    return f"{sp[0]:g} × {sp[1]:g} × {sp[2]:g} Å (x, y, z)"
+
+
+def _voxel_spacing(vol, px, forced: bool, notes: list[str]) -> tuple[float, float, float] | None:
+    """``(x, y, z)`` Å of one full-resolution voxel of a volume whose pixel size is ``px``:
+    an MRC header's three spacings (scaled to ``px`` when ``--pixel-size`` replaced a close
+    one; an axis the header leaves uncalibrated is taken as ``px``, with a note), an Amira
+    BoundingBox's extent over each axis; cubes for a TIFF, an MRC without a calibration and
+    under ``--force-pixel-size``. An axis within half a voxel of ``px`` at its far end counts as
+    ``px`` (:func:`_same_size`). ``None`` without a volume or a pixel size."""
+    from pandorica.io._raw import is_placeholder
+    from pandorica.io.resample import full_dims
+
+    if vol is None or not px:
+        return None
+    px = float(px)
+    if forced:
+        return (px, px, px)
+    n = full_dims(vol)[::-1]  # x, y, z
+    if vol.format == "mrc":
+        sp = [float(v) for v in getattr(vol, "spacing", (px, px, px))]
+        if is_placeholder(sp[0]):
+            return (px, px, px)
+        own = [px * v / sp[0] if not is_placeholder(v) else px for v in sp]
+        bare = [axis for axis, v in zip("yz", sp[1:], strict=True) if is_placeholder(v)]
+        if bare:
+            notes.append(
+                f"{basename(vol.path)}: the header gives no {' or '.join(bare)} spacing; "
+                f"taken as x's ({px:g} Å)"
+            )
+    elif vol.format == "amira":
+        lo = np.asarray(getattr(vol, "origin", (0.0, 0.0, 0.0)), dtype=float)
+        hi = np.asarray(getattr(vol, "physical_size", lo), dtype=float)
+        own = [
+            float((hi[a] - lo[a]) / (n[a] - 1)) if a and n[a] > 1 and hi[a] > lo[a] else px
+            for a in range(3)
+        ]
+    else:
+        return (px, px, px)
+    return tuple(px if _same_size(v, px, k) else v for v, k in zip(own, n, strict=True))
+
+
+def common_pixel_size(sizes) -> tuple[float, int]:
+    """The stack's pixel size: the one most volumes share (``sizes``: each volume's pixel size
+    and its largest number of voxels along x or y), counting a size within half a voxel of it
+    at the far end (:func:`_same_size`) as the same; on a tie the finest. Also how many
+    volumes share it."""
+    cands = sorted({float(p) for p, _ in sizes})
+    count = {c: sum(_same_size(p, c, n) for p, n in sizes) for c in cands}
+    best = max(cands, key=lambda c: (count[c], -c))
+    return best, count[best]
+
+
+def _harmonise_voxels(sections: list, grids: list, notes: list[str], warns: list[str]) -> None:
+    """Put every volume of the stack on cubes of one pixel size (:func:`common_pixel_size`):
+    a section whose voxels differ from it along an axis (by half a voxel or more at the
+    axis's far end) is read resampled (:class:`~pandorica.io.resample.ResampledVolume`), its
+    ``pixel_size_full`` the stack's, with a note. Graphs are in Å and stay as they are.
+    A section whose voxels are not cubes gets a warning instead: a wrong z spacing in a header
+    stretches it, so the warning sets its thickness beside its graph's and names
+    ``--force-pixel-size``.
+
+    :param grids: each section's ``((x, y, z) Å a voxel, (Z, Y, X) voxels)``, or ``None``.
+    """
+    have = [(s, g) for s, g in zip(sections, grids, strict=True) if g is not None]
+    if not have:
+        return
+    pc, shared = common_pixel_size([(sp[0], max(dims[1:])) for _, (sp, dims) in have])
+    for s, (sp, dims) in have:
+        axes = tuple(not _same_size(v, pc, k) for v, k in zip(sp, dims[::-1], strict=True))
+        if not any(axes):
+            continue
+        s.resample = (tuple(float(v) for v in sp), axes)
+        src = s.pixel_size_source or ("Amira header" if s.volume_format == "amira" else None)
+        s.pixel_size_source = f"resampled from {_voxel_text(sp)}" + (f", {src}" if src else "")
+        s.pixel_size_full = pc
+        name = basename(s.image_path)
+        if axes[0] or axes[1]:
+            notes.append(
+                f"{name}: {_voxel_text(sp)} voxels read resampled to {pc:g} Å, the pixel size "
+                f"of {shared} of the stack's {len(have)} volumes"
+            )
+        nz = dims[0]
+        if not _same_size(sp[2], sp[0], nz):  # its own voxels are not cubes
+            z = s.coords[:, 3] if len(s.coords) else np.empty(0)
+            span = f"; its graph spans {np.ptp(z):.0f} Å in z" if len(z) else ""
+            fix = (
+                f"run with --force-pixel-size {pc:g}"
+                if not (axes[0] or axes[1])
+                else "correct it in the header"
+            )
+            warns.append(
+                f"{name}: voxels of {_voxel_text(sp)} (not cubes) read resampled to {pc:g} Å "
+                f"cubes, so the section is {nz * sp[2]:.0f} Å thick ({nz * sp[0]:.0f} Å with "
+                f"cubes){span}. If the header's z spacing is wrong, {fix}"
+            )
+
+
+def _origin_shift(idx: np.ndarray, vol, spacing) -> np.ndarray | None:
     """The volume's header origin (Å, either sign) when moving the graph by it makes every
     point fit the volume, else ``None``. Amira places an MRC at its header origin, so a graph
-    traced there is offset by it from the index frame."""
+    traced there is offset by it from the index frame. ``spacing``: Å a voxel, x y z."""
     from pandorica.io.volume import points_outside
 
     origin = np.asarray(getattr(vol, "imod_origin", (0.0, 0.0, 0.0)), dtype=float)
-    if not np.any(np.abs(origin) > 0.01 * px):
+    if not np.any(np.abs(origin) > 0.01 * spacing):
         return None
     for shift in (origin, -origin):
-        n_out, n_beyond, _ = points_outside(idx - shift / px, vol.dims)
+        n_out, n_beyond = points_outside(idx - shift / spacing, vol.dims)
         if n_out == 0 and n_beyond == 0:
             return shift
     return None
 
 
-def _check_inside(
-    coords: np.ndarray, vol, px: float, img: str, coord: str, notes: list[str]
-) -> None:
+def _check_inside(coords: np.ndarray, vol, spacing, img: str, coord: str, notes: list[str]) -> None:
     """Stop when an Å graph does not lie in its volume's index frame (see
     :func:`pandorica.io.volume.points_outside`), naming the header origin when the graph
-    fits once moved by it. Points just past the faces are cut by :func:`clip_to_volume`."""
+    fits once moved by it. Points just past the faces are cut by :func:`clip_to_volume`.
+    ``spacing``: Å a voxel, x y z (:func:`_voxel_spacing`)."""
     from pandorica.io.volume import points_outside
 
     if not len(coords):
         return
     nz, ny, nx = vol.dims
-    idx = coords[:, 1:4] / px
-    n_out, n_beyond, _ = points_outside(idx, vol.dims)
-    shift = _origin_shift(idx, vol, px) if (n_out or n_beyond) else None
+    spacing = np.asarray(spacing, dtype=float)
+    idx = coords[:, 1:4] / spacing
+    n_out, n_beyond = points_outside(idx, vol.dims)
+    shift = _origin_shift(idx, vol, spacing) if (n_out or n_beyond) else None
     if shift is not None:
         raise ValueError(
             f"{basename(coord)}: the graph fits {basename(img)} only when moved by the "
@@ -356,7 +482,8 @@ def _check_inside(
     if n_out:
         raise ValueError(
             f"{basename(coord)}: {n_out} of {len(coords)} points lie outside "
-            f"{basename(img)} ({nx} x {ny} x {nz} voxels of {px:g} Å, placed from 0); the graph "
+            f"{basename(img)} ({nx} x {ny} x {nz} voxels of {_voxel_text(spacing)}, placed from "
+            "0); the graph "
             "must be drawn in the volume's index frame"
         )
 
@@ -385,14 +512,20 @@ class OutsideCut:
     def note(self, graph: str) -> str:
         parts = []
         if self.cut:
-            parts.append(f"{self.cut} microtubule{'s' if self.cut != 1 else ''} cut where they "
-                         "cross its faces")
+            parts.append(
+                f"{self.cut} microtubule{'s' if self.cut != 1 else ''} cut where they "
+                "cross its faces"
+            )
         if self.rejoined:
-            parts.append(f"{self.rejoined} that left it and came back for at least "
-                         f"{self.rejoin_min:.0f} Å joined back along its face")
+            parts.append(
+                f"{self.rejoined} that left it and came back for at least "
+                f"{self.rejoin_min:.0f} Å joined back along its face"
+            )
         if self.dropped:
-            parts.append(f"{self.dropped} part{'s' if self.dropped != 1 else ''} shorter than "
-                         f"{self.rejoin_min:.0f} Å after a stretch outside left out")
+            parts.append(
+                f"{self.dropped} part{'s' if self.dropped != 1 else ''} shorter than "
+                f"{self.rejoin_min:.0f} Å after a stretch outside left out"
+            )
         if self.removed:
             parts.append(f"{self.removed} wholly outside removed")
         return (
@@ -412,13 +545,16 @@ class OutsideCut:
         }
 
 
-def volume_box(vol, px: float) -> tuple[np.ndarray, np.ndarray]:
+def volume_box(vol, px) -> tuple[np.ndarray, np.ndarray]:
     """The volume's outer faces ``(lo, hi)`` in Å, x y z, in its graph's frame: half a voxel
     past the outermost voxel centres, the first of which sits at the volume's origin (Amira:
-    the BoundingBox corner; MRC and TIFF: 0)."""
-    dims = getattr(vol, "dims", None) or getattr(vol, "full_shape", None) or vol.shape
-    nz, ny, nx = (int(n) for n in dims)
+    the BoundingBox corner; MRC and TIFF: 0). ``px``: Å a voxel, one number or x y z."""
+    from pandorica.io.resample import full_dims
+
+    nz, ny, nx = full_dims(vol)
     origin = np.asarray(getattr(vol, "origin", (0.0, 0.0, 0.0)), dtype=float)
+    if np.ndim(px):
+        px = np.asarray(px, dtype=float)
     lo = origin - px / 2
     hi = origin + (np.array([nx, ny, nz], dtype=float) - 1) * px + px / 2
     return lo, hi
@@ -492,7 +628,9 @@ def _span(p: np.ndarray, s: float, e: float, lo, hi) -> np.ndarray:
     """The line from position ``s`` to ``e``: its two ends and the points between, each put
     inside the box (a stretch outside between two pieces is laid on the face)."""
     mid = np.arange(int(np.floor(s)) + 1, int(np.ceil(e)))
-    line = np.concatenate([_at(p, s, lo, hi)[None, :], np.clip(p[mid], lo, hi), _at(p, e, lo, hi)[None, :]])
+    line = np.concatenate(
+        [_at(p, s, lo, hi)[None, :], np.clip(p[mid], lo, hi), _at(p, e, lo, hi)[None, :]]
+    )
     keep = np.r_[True, np.linalg.norm(np.diff(line, axis=0), axis=1) > 1e-6]
     return line[keep]
 
@@ -594,41 +732,62 @@ def clip_to_volume(
         blocks.append(block)
     new = np.concatenate(blocks) if blocks else np.empty((0, coords.shape[1]), coords.dtype)
     return new, OutsideCut(
-        int(n_cut), int(n_removed), int(n_rejoined), int(n_dropped), int(n_points),
-        float(slices), float(rejoin_min),
+        int(n_cut),
+        int(n_removed),
+        int(n_rejoined),
+        int(n_dropped),
+        int(n_points),
+        float(slices),
+        float(rejoin_min),
     )
 
 
-def _section_box(img, vol, px_full, force_pixel_size):
-    """The volume's faces (:func:`volume_box`) and pixel size, or ``None`` (no volume, or none
-    known); an Amira volume is opened for its header."""
-    if img is None:
+def _section_box(vol, spacing):
+    """The volume's faces (:func:`volume_box`), its pixel size and its voxel spacing (x y z),
+    or ``None`` (no volume, or no pixel size known)."""
+    if vol is None or spacing is None:
         return None
-    if vol is None:
-        from pandorica.io.volume import open_volume_file
-
-        vol = open_volume_file(img)  # the header only
-    px = force_pixel_size or px_full or getattr(vol, "pixel_size", None)
-    if not px:
-        return None
-    lo, hi = volume_box(vol, float(px))
-    return lo, hi, float(px)
+    sp = np.asarray(spacing, dtype=float)
+    lo, hi = volume_box(vol, sp if np.any(sp != sp[0]) else float(sp[0]))
+    return lo, hi, float(sp[0]), sp
 
 
 def _clip_sections(sections: list, boxes: list, notes: list[str]) -> None:
     """Cut every section's graph to its volume (:func:`clip_to_volume`), with one joining-back
     length for the stack, from all its overshoot strokes."""
     strokes = []
-    for s, box in zip(sections, boxes):
+    for s, box in zip(sections, boxes, strict=True):
         if box is not None:
             strokes += overshoot_strokes(s.coords, box[0], box[1])
     rejoin_min = rejoin_length(strokes)
-    for s, box in zip(sections, boxes):
+    for s, box in zip(sections, boxes, strict=True):
         if box is None:
             continue
-        s.coords, s.outside_volume = clip_to_volume(s.coords, *box, rejoin_min=rejoin_min)
+        s.coords, s.outside_volume = clip_to_volume(
+            s.coords, box[0], box[1], box[2], rejoin_min=rejoin_min
+        )
         if s.outside_volume is not None:
             notes.append(s.outside_volume.note(basename(s.coord_path or s.name)))
+        _to_index_frame(s, box, notes)
+
+
+def _to_index_frame(s, box, notes: list[str]) -> None:
+    """Move an Amira section's graph by minus its volume's x, y origin (the BoundingBox corner),
+    in place, so that it is in the volume's index frame as an MRC or TIFF section's graph is:
+    every later step places the volume from its first voxel and the graph by its own x, y. Z is
+    kept (the export takes the volume's Z origin off itself). A volume cropped in Amira keeps its
+    place in the graph's frame through this origin."""
+    if s.volume_format != "amira" or not len(s.coords):
+        return
+    xy0 = box[0][:2] + box[3][:2] / 2.0  # the first voxel's centre (Å)
+    if not np.any(np.abs(xy0) > 1e-6 * box[2]):
+        return
+    s.coords = s.coords.copy()
+    s.coords[:, 1:3] -= xy0
+    notes.append(
+        f"{basename(s.coord_path or s.name)}: moved by ({-xy0[0]:g}, {-xy0[1]:g}) Å in x, y, the "
+        f"volume's BoundingBox origin, so that it sits on {basename(s.image_path)}"
+    )
 
 
 def _imod_points(
@@ -640,10 +799,12 @@ def _imod_points(
     imod_objects,
     notes: list[str],
     force_pixel_size: float | None = None,
+    spacing=None,
 ) -> tuple[np.ndarray, float, str | None]:
     """An IMOD model's microtubules in Å, checked against its volume; the pixel size and
     where it came from (``None`` with a volume: the volume's). The checks compare the files'
-    own values; ``force_pixel_size`` changes only the conversion to Å."""
+    own values; ``force_pixel_size`` changes only the conversion to Å. With a volume, its
+    voxel ``spacing`` (x, y, z; :func:`_voxel_spacing`) converts each axis."""
     from pandorica.io.imod import (
         check_model_frame,
         check_model_on_volume,
@@ -673,7 +834,8 @@ def _imod_points(
             px, source = own, "model"
         else:
             raise ValueError(f"{name}: no pixel size in the model; pass --pixel-size (Å)")
-    coords = model_points_A(model, px, imod_objects)
+    scale = np.asarray(spacing, dtype=float) if (vol is not None and spacing is not None) else px
+    coords = model_points_A(model, scale, imod_objects)
     if not len(coords):
         notes.append(
             f"{name}: no microtubules (no open contours with two or more points"
@@ -726,6 +888,8 @@ def load_dataset(
         raise ValueError(f"--force-pixel-size must be positive, got {force_pixel_size!r}")
     if pixel_size is not None and force_pixel_size is not None:
         raise ValueError("--pixel-size and --force-pixel-size: use one of them")
+    from pandorica.io.resample import full_dims
+
     image_paths, coord_paths = sort_tomogram_files(folder)
     if not image_paths and not coord_paths:
         _raise_no_sections(folder)
@@ -771,19 +935,24 @@ def load_dataset(
     names = _derive_names([_stem(coord or img, i) for i, (img, coord) in enumerate(pairs)])
     sections: list[Section] = []
     boxes: list = []  # each section's volume faces and pixel size, or None
+    grids: list = []  # each section's voxel spacing (x, y, z) and size (Z, Y, X), or None
     load_errors: list[str] = []
     for i, (img, coord) in enumerate(pairs):
         vfmt = volume_format(img) if img is not None else None
         gfmt = _graph_format(coord) if coord is not None else None
-        vol = px_full = px_source = None
+        vol = px_full = px_source = head = None
         if vfmt in ("mrc", "tiff"):
             vol, px_full = _open_header(img, pixel_size, notes, force_pixel_size)
             px_source = "--pixel-size" if pixel_size is not None else "header"
-        elif vfmt == "amira" and force_pixel_size is not None:
+            head = vol
+        elif vfmt == "amira":
             from pandorica.io.volume import open_volume_file
 
-            own = open_volume_file(img).pixel_size  # the header only
-            _note_replaced(notes, basename(img), "header", own, force_pixel_size)
+            head = open_volume_file(img)  # the header only
+            if force_pixel_size is not None:
+                _note_replaced(notes, basename(img), "header", head.pixel_size, force_pixel_size)
+        own_px = force_pixel_size or px_full or getattr(head, "pixel_size", None)
+        spacing = _voxel_spacing(head, own_px, force_pixel_size is not None, notes)
         coords = np.empty((0, 4))
         if gfmt == "amira":
             try:
@@ -794,7 +963,7 @@ def load_dataset(
             if c is not None and len(c):
                 coords = np.asarray(c, dtype=float)
             if vol is not None:
-                _check_inside(coords, vol, px_full, img, coord, notes)
+                _check_inside(coords, vol, spacing, img, coord, notes)
                 if vfmt == "tiff":
                     notes.append(
                         f"{basename(coord)}: an Amira graph on a TIFF stack; the TIFF is read "
@@ -809,10 +978,11 @@ def load_dataset(
                     "on another image); pair the model with the MRC it was drawn on"
                 )
             coords, px_full, src = _imod_points(
-                coord, img, vol, px_full, pixel_size, imod_objects, notes, force_pixel_size
+                coord, img, vol, px_full, pixel_size, imod_objects, notes, force_pixel_size, spacing
             )
             px_source = src or px_source
-        boxes.append(_section_box(img, vol, px_full, force_pixel_size) if len(coords) else None)
+        boxes.append(_section_box(head, spacing) if len(coords) else None)
+        grids.append(None if spacing is None else (spacing, full_dims(head)))
         if force_pixel_size is not None:
             px_full, px_source = float(force_pixel_size), "--force-pixel-size"
         sections.append(
@@ -830,6 +1000,8 @@ def load_dataset(
         )
 
     _clip_sections(sections, boxes, notes)
+    warns: list[str] = []
+    _harmonise_voxels(sections, grids, notes, warns)
 
     # Files were found but none yielded usable content (no image volume and no
     # parseable microtubule graph) — explain and suggest the expected layout.
@@ -845,6 +1017,7 @@ def load_dataset(
         folder=folder,
         sections=sections,
         notes=notes,
+        warnings=warns,
         load_options=load_options,
         load_errors=load_errors,
     )

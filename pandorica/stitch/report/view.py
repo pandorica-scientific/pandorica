@@ -560,8 +560,9 @@ def _graph(journal, seams, record: dict | None) -> dict | None:
             after.append(f"{plural(n_gap, 'join')} across a skipped section: {', '.join(bits)}")
         else:
             after.append("No joins across a skipped section")
-        where = "along whole chains" if en.get("whole_chains") else "near the joints"
-        after.append(f"{plural(int(en.get('smoothed_points', 0)), 'point')} smoothed {where}")
+        after.append(
+            f"{plural(int(en.get('smoothed_points', 0)), 'point')} smoothed near the joints"
+        )
         n_short, n_over = len(en.get("short", [])), len(en.get("overlaps", []))
         if n_short or n_over:
             after.append(

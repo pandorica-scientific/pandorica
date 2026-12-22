@@ -82,33 +82,35 @@ def pose_to_pixel(pose: Pose, pixel_size: float) -> Pose:
     return pose.to_pixel(pixel_size if pixel_size else 1.0)
 
 
-def face_slab(
-    volume: np.ndarray, face: str, n_slices: int = 10, invert_z: bool = False
-) -> np.ndarray:
+def face_slab(volume: np.ndarray, face: str, n_slices: int = 10) -> np.ndarray:
     """
     The ``n_slices`` boundary slices of a ``[Z, Y, X]`` volume at ``face``.
 
     With the Z-up convention (array index increasing with Z) the **top** face is the
     high-Z end (last slices) and the **bottom** face the low-Z end (first slices).
-    ``invert_z`` swaps the two ends for stacks stored high-Z-first.
 
     ``volume`` may be any array-like with ``shape`` and Z slicing, such as a
     :class:`pandorica.io.amira.LazyAmiraVolume`: only the face slices are read.
+
+    A float volume's values that are not finite (NaN, ±inf: masked by some processing tools)
+    come back as 0, what the image steps read as no data, like the padding of a turned face.
 
     :return: ``[n, Y, X]`` with ``1 <= n <= Z``.
     """
     if not hasattr(volume, "shape"):
         volume = np.asarray(volume)
     n = max(1, min(int(n_slices), volume.shape[0]))
-    take_high = (face == "top") == (not invert_z)
-    return np.asarray(volume[-n:] if take_high else volume[:n])
+    slab = np.asarray(volume[-n:] if face == "top" else volume[:n])
+    if np.issubdtype(slab.dtype, np.floating):
+        bad = ~np.isfinite(slab)
+        if bad.any():
+            slab = np.where(bad, slab.dtype.type(0), slab)
+    return slab
 
 
-def zmax_face(
-    volume: np.ndarray, face: str, n_slices: int = 10, invert_z: bool = False
-) -> np.ndarray:
+def zmax_face(volume: np.ndarray, face: str, n_slices: int = 10) -> np.ndarray:
     """``[Y, X]`` maximum-intensity projection of :func:`face_slab`."""
-    return face_slab(volume, face, n_slices, invert_z).max(axis=0)
+    return face_slab(volume, face, n_slices).max(axis=0)
 
 
 def centroid_pose(

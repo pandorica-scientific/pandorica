@@ -15,8 +15,8 @@ serial-section stitcher, operating on spatial graphs
         boundary ends → stage 1, warp search (search matcher + guarded TPS bootstrap)
         → stage 2, join decision (continuation model) → final warp → QC
     graph-only path:  coarse (spline-PCA + oriented ICP) → search match → relative rigid
-        fit → the same two stages from the posed ends → final warp → QC → global pose
-        refinement (with priors)
+        fit → the same two stages from the posed ends → final warp → QC → the poses chained
+        from section 0
 
 There is one warp at any time: every warp, in the search, in the decision and for the
 export, is fitted from the ends as the pose left them, onto the partners of the moment
@@ -49,6 +49,7 @@ from scipy.spatial import cKDTree
 from pandorica.stitch import geometry as geo
 from pandorica.stitch.matching.cross_guard import guard_crossings
 from pandorica.stitch.matching.matcher import (
+    _T_DOF,
     MatchResult,
     MatchSettings,
     decide_joins,
@@ -64,7 +65,6 @@ from pandorica.stitch.transform.warp import (
 from pandorica.stitch.pipeline.qc import (
     assess_interface,
     InterfaceQC,
-    tangent_discontinuity_deg,
 )
 from pandorica.stitch.transform.solver import (
     Pose,
@@ -72,12 +72,16 @@ from pandorica.stitch.transform.solver import (
     apply_pose,
     invert_pose,
     compose_poses,
-    global_pose_refine,
+    greedy_chain,
     make_pose,
     linear_part,
     pose_from_matrix,
 )
-from pandorica.stitch.matching.mt_transform import fit_affine_2d, fit_rigid_transform_2d
+from pandorica.stitch.matching.mt_transform import (
+    fit_affine_2d,
+    fit_rigid_transform_2d,
+    stretch_predicts_better,
+)
 from pandorica.stitch.coarse.rotation_search import global_rotation_search
 from pandorica.stitch.pipeline.parallel import SERIAL, CutPool
 from pandorica.stitch.refine.settings import RefineSettings
@@ -114,7 +118,8 @@ class StitchResult:
 class CutSettings:
     """The settings of one cut's microtubule stage: how far from the face an end may lie, the
     matcher, the warp, the interface check and the jog cut. The defaults are those of
-    :func:`register_warps_to_coarse`, except ``soften``.
+    :func:`register_warps_to_coarse`, except ``soften`` and ``face_fit``, which the warps that
+    are exported turn on.
 
     ``soften`` lets the cut's final warp pass by following the few joins that break it less
     closely when the smoothing ladder refuses it (see :func:`.warp.fit_guarded_warp`). It is
@@ -131,7 +136,7 @@ class CutSettings:
     warp: WarpSettings = field(default_factory=WarpSettings)
     qc_min_match_fraction: float = 0.3
     qc_max_shift_incoherence_rho: float = 2.5
-    cut_vertical_jog_rho: float = 2.0
+    cut_vertical_jog_rho: float | None = None
     soften: bool = False
     face_fit: bool = False
 
@@ -139,8 +144,6 @@ class CutSettings:
 class SeedFit(NamedTuple):
     """How well the moving ends match under one coarse seed (see :func:`_evaluate_seed`)."""
 
-    score: float  # post-rigid residual (ρ) plus the tangent break / 45°
-    residual: float
     match_fraction: float
     seed: Pose
     ref_xy: np.ndarray
@@ -163,18 +166,13 @@ class JoinSearch(NamedTuple):
 class RescueFit(NamedTuple):
     """A relative pose re-estimated from the microtubules (see :func:`_rescue_relative`).
 
-    ``match_fraction`` is the match the rescue was judged by before the shift vote (the single
-    pass, or the search fraction when the stretch was recovered); ``joined`` and ``joins`` are
-    the decided-join fraction and count of the cut under ``rel``; ``seeded`` is True when the
-    rigid fit found too few matches and ``rel`` is the rotation search's seed itself."""
+    ``joined`` and ``joins`` are the decided-join fraction and count of the cut under ``rel``
+    (the rotation search's seed itself when the rigid fit found too few matches)."""
 
     rel: Pose
-    match_fraction: float
-    mt_angle: float
     aniso: tuple[float, float] | None  # recovered (sx, sy), or None
     joined: float = 0.0
     joins: int = 0
-    seeded: bool = False
 
 
 class Rescue(NamedTuple):
@@ -183,8 +181,7 @@ class Rescue(NamedTuple):
     ``source`` is ``"MT"`` (the microtubules' rotation), ``"image + shift"`` (the image pose
     with the shift the end-offset vote found) or ``"MT + shift"``; ``shift`` is the vote's move
     ``(dx, dy)`` in Å, or ``None``. ``image_match`` and ``new_match`` are the decided-join
-    fractions under the image pose and the new pose (with ``vote=False``, the rescue's old
-    signals: single-pass match, or search fraction with a recovered stretch)."""
+    fractions under the image pose and the new pose."""
 
     k: int
     image_angle: float
@@ -218,23 +215,13 @@ def _centroid_rotation_seed(angle, mov_eps, ref_eps=None) -> Pose:
     return geo.centroid_pose(float(angle), *shift, mc)
 
 
-def _evaluate_seed(
-    seed, ref_eps, mov_eps, rho, allow_scale, match: MatchSettings, fit=True
-) -> SeedFit | None:
+def _evaluate_seed(seed, ref_eps, mov_eps, rho, match: MatchSettings) -> SeedFit | None:
     """
-    Match under a coarse ``seed`` and return its quality + relative transform.
+    Match under a coarse ``seed`` and return the match + relative transform.
 
-    Returns a :class:`SeedFit`: the score (post-rigid residual + MT-tangent break), the
-    residual (ρ), the match fraction, the matched points, and the recovered relative rigid
-    ``rel`` (mov-local → ref-local). ``None`` if too few matches.
-
-    ``fit`` (default ``True``) re-fits a rigid/similarity ``rel`` from the MT
-    correspondences. Pass ``fit=False`` to keep the supplied ``seed`` *as* the
-    committed relative pose — used by the image-coarse path, where ``seed`` is
-    the per-interface image pose (translation + rotation + anisotropic scale in
-    its L-matrix) and the MT residual belongs in the warp, not in a re-fit rigid
-    (fitting one from MT endpoints overfits the spatially-varying baking field —
-    see project_coarse_fine_architecture).
+    Returns a :class:`SeedFit`: the match fraction, the matched points, and the rigid ``rel``
+    (mov-local → ref-local) re-fitted from the microtubule correspondences. ``None`` if too
+    few matches.
     """
     mov_c = mov_eps.moved(seed)
     found = match.match(ref_eps, mov_c, rho)
@@ -242,16 +229,9 @@ def _evaluate_seed(
     if len(rx) < 3:
         return None
     b_local = apply_pose(invert_pose(seed), mxc)
-    if fit:
-        ang, tx, ty, sc = fit_rigid_transform_2d(rx, b_local, allow_scale=allow_scale)
-        rel = make_pose(ang, tx, ty, sc)
-    else:
-        rel = seed
-    residual = float(np.sqrt(((apply_pose(rel, b_local) - rx) ** 2).sum(1).mean()) / rho)
-    # mov_c's directions already carry the seed; rotate by what rel adds on top of it.
-    rot = make_pose(rel.angle - seed.angle)
-    tang = tangent_discontinuity_deg(_dirs_for(rx, ref_eps), apply_pose(rot, _dirs_for(mxc, mov_c)))
-    return SeedFit(residual + tang / 45.0, residual, cf["match_fraction"], seed, rx, mxc, cf, rel)
+    ang, tx, ty, sc = fit_rigid_transform_2d(rx, b_local, allow_scale=False)
+    rel = make_pose(ang, tx, ty, sc)
+    return SeedFit(cf["match_fraction"], seed, rx, mxc, cf, rel)
 
 
 def _failed_interface(reason: str) -> InterfaceResult:
@@ -296,9 +276,34 @@ def _warpless_interface(rel: Pose) -> InterfaceResult:
 # split_chains cannot judge whether they continue — it judges by direction. A wrong such match
 # is two different MTs joined by a lateral jog. We catch those by POSITION instead.
 _CUT_VERTICAL_MIN_XY = 0.2
+# With the join decision's fitted offset spread, a jog is too large where the decision's own
+# offset model (2-D Student-t, _T_DOF degrees of freedom, its spread at the pair's depth) gives it
+# a chance below _JOG_ALPHA. The jog is measured before the warp and the spread after it, so
+# where the faces' residual bends within a few spacings a fitted limit alone cuts true joins:
+# the limit is never below _JOG_RHO_MIN spacings, which is also the limit without a fit.
+_JOG_ALPHA = 1e-3
+_JOG_RHO_MIN = 2.0
 
 
-def _cut_vertical_jog(id_pairs, mov_xy, ref_xy, mov_dirs, ref_dirs, rho, jog_rho, k=8):
+def _t_radius(alpha: float, nu: float) -> float:
+    """The radius a 2-D Student-t offset of unit scale and ``nu`` degrees of freedom exceeds
+    with chance ``alpha``: ``P(|r| > c) = (1 + c^2 / nu)^(-nu / 2)``."""
+    return float(np.sqrt(nu * (alpha ** (-2.0 / nu) - 1.0)))
+
+
+def _pair_spread(conf, id_pairs, ref_eps: FaceEnds, mov_eps: FaceEnds) -> np.ndarray | None:
+    """The join decision's fitted offset spread (Å) at each pair's depth, for
+    :func:`_cut_vertical_jog`; ``None`` without a fit or without pairs."""
+    if "offset_sd" not in conf or "offset_growth" not in conf or not len(id_pairs):
+        return None
+    depth = (
+        ref_eps.zgap[ref_eps.index_of([ip[0] for ip in id_pairs])]
+        + mov_eps.zgap[mov_eps.index_of([ip[1] for ip in id_pairs])]
+    )
+    return np.sqrt(conf["offset_sd"] ** 2 + (conf["offset_growth"] * depth) ** 2)
+
+
+def _cut_vertical_jog(id_pairs, mov_xy, ref_xy, mov_dirs, ref_dirs, rho, jog_rho, k=8, spread=None):
     """Drop near-vertical matched pairs whose coarse displacement DISAGREES with its local
     neighbourhood by more than ``jog_rho`` × ρ — the split-blind wrong matches.
 
@@ -309,9 +314,15 @@ def _cut_vertical_jog(id_pairs, mov_xy, ref_xy, mov_dirs, ref_dirs, rho, jog_rho
     on healthy stacks). Only the deviation from the LOCAL consensus is specific to a bad match.
     Restricted to NEAR-VERTICAL pairs, which have no reliable in-plane tangent to judge them by.
     Conservative; ``jog_rho <= 0`` disables it.
+
+    ``jog_rho`` ``None`` sets the limit per pair from ``spread`` (Å, one per pair: the join
+    decision's fitted offset spread at the pair's depth), at :func:`_t_radius` ``(_JOG_ALPHA,
+    _T_DOF)`` times it but at least :data:`_JOG_RHO_MIN` spacings, or at those spacings without
+    it; a number pins it at that many spacings.
     """
     n = len(id_pairs)
-    if jog_rho <= 0 or n < k + 2 or len(mov_xy) != n or len(ref_xy) != n:
+    off = jog_rho is not None and jog_rho <= 0
+    if off or n < k + 2 or len(mov_xy) != n or len(ref_xy) != n:
         return id_pairs
     ref = np.asarray(ref_xy, float)
     disp = (np.asarray(mov_xy, float) - ref) / max(rho, 1e-9)
@@ -321,20 +332,25 @@ def _cut_vertical_jog(id_pairs, mov_xy, ref_xy, mov_dirs, ref_dirs, rho, jog_rho
     )
     sv = np.linalg.norm(np.asarray(mov_dirs, float), axis=1) if len(mov_dirs) == n else np.ones(n)
     dv = np.linalg.norm(np.asarray(ref_dirs, float), axis=1) if len(ref_dirs) == n else np.ones(n)
-    drop = ((sv < _CUT_VERTICAL_MIN_XY) | (dv < _CUT_VERTICAL_MIN_XY)) & (resid > jog_rho)
+    if jog_rho is not None:
+        limit = jog_rho
+    elif spread is not None and len(spread) == n:
+        fitted = _t_radius(_JOG_ALPHA, _T_DOF) * np.asarray(spread, float) / max(rho, 1e-9)
+        limit = np.maximum(fitted, _JOG_RHO_MIN)
+    else:
+        limit = _JOG_RHO_MIN
+    drop = ((sv < _CUT_VERTICAL_MIN_XY) | (dv < _CUT_VERTICAL_MIN_XY)) & (resid > limit)
     return [ip for ip, d in zip(id_pairs, drop, strict=True) if not d]
 
 
 def register_section_stack(
     coords_list,
     coarse_angles: list[float],
-    allow_scale: bool = False,
-    lambda_scale: float = 1.0,
     face_zone_A: float = FACE_ZONE_A,
     warp_eps: float = 0.05,
     warp_omega_max: float = 1.0,
     warp_tangent_weight: float = 0.0,
-    cut_vertical_jog_rho: float = 2.0,
+    cut_vertical_jog_rho: float | None = None,
     warp_grid_n: int = 48,
     warp_pad: float = 0.1,
     qc_min_match_fraction: float = 0.3,
@@ -342,8 +358,6 @@ def register_section_stack(
     progress: Callable[[int, int], None] | None = None,
     pool: CutPool = SERIAL,
     section_names: Sequence[str] | None = None,
-    warp_soften: bool = True,
-    warp_face_fit: bool = True,
     **match_kwargs,
 ) -> StitchResult:
     """
@@ -354,7 +368,6 @@ def register_section_stack(
     :param coarse_angles: per-interface coarse rotations (deg, length
         ``len(coords_list)-1``; see :func:`.coarse_hybrid.hybrid_coarse`). The matcher is
         seeded with that rotation; the identity seed is the fallback when it fails to match.
-    :param allow_scale / lambda_scale: passed to the global solve.
     :param face_zone_A: an end counts as a boundary end within this distance of the
         face, in Å (see :func:`mt_endpoints.face_endpoints`).
     :param progress: optional ``(k, n_interfaces)`` callback fired as interface ``k`` is
@@ -363,10 +376,6 @@ def register_section_stack(
         the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that register the cuts (see :func:`.parallel.cut_pool`); by
         default every cut is registered in this process.
-    :param warp_soften: let a warp the smoothing ladder refuses pass by following the few joins
-        that break it less closely (see :attr:`CutSettings.soften`).
-    :param warp_face_fit: fit the exported warp where the joined microtubules cross the faces,
-        with a smoothing chosen by cross-validation (see :attr:`CutSettings.face_fit`).
     :param match_kwargs: settings of :class:`.MatchSettings` (the thresholds of
         :func:`matcher.match_sections`).
     :return: a ``StitchResult`` with absolute poses, per-interface records, and an
@@ -384,8 +393,8 @@ def register_section_stack(
         qc_min_match_fraction=qc_min_match_fraction,
         qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
         cut_vertical_jog_rho=cut_vertical_jog_rho,
-        soften=warp_soften,
-        face_fit=warp_face_fit,
+        soften=True,
+        face_fit=True,
     )
     # Convention: top face of section k ↔ bottom face of section k+1. The ends carry their
     # traces for the crossing guard in the join decision.
@@ -394,7 +403,6 @@ def register_section_stack(
             face_endpoints(coords_list[k], "top", face_zone_A, with_trace=True),
             face_endpoints(coords_list[k + 1], "bottom", face_zone_A, with_trace=True),
             coarse_angles[k],
-            allow_scale,
             cut,
         )
         for k in range(n - 1)
@@ -406,15 +414,7 @@ def register_section_stack(
         done=(lambda k: progress(k, n - 1)) if progress is not None else None,
     )
     results = [c.interface for c in cuts]
-    solver_interfaces = [c.solver_pairs for c in cuts]
-    weights = [c.weight for c in cuts]
-
-    poses = global_pose_refine(
-        solver_interfaces,
-        allow_scale=allow_scale,
-        lambda_scale=lambda_scale,
-        weights=weights,
-    )
+    poses = greedy_chain([c.solver_pairs for c in cuts])
     accepted = all(r.qc.accepted for r in results)
     return StitchResult(poses=poses, interfaces=results, accepted=accepted)
 
@@ -429,17 +429,15 @@ _GUARD = RefineSettings()
 
 
 class RegisteredCut(NamedTuple):
-    """One cut of :func:`register_section_stack`: its record, the matched points for the
-    global solve (reference points, moving points in their own section's frame) and the
-    cut's weight in that solve."""
+    """One cut of :func:`register_section_stack`: its record and the matched points for the
+    pose chain (reference points, moving points in their own section's frame)."""
 
     interface: InterfaceResult
     solver_pairs: tuple[np.ndarray, np.ndarray]
-    weight: float
 
 
 def _failed_cut(reason: str) -> RegisteredCut:
-    return RegisteredCut(_failed_interface(reason), (np.empty((0, 2)), np.empty((0, 2))), 0.0)
+    return RegisteredCut(_failed_interface(reason), (np.empty((0, 2)), np.empty((0, 2))))
 
 
 def check_section_names(section_names: Sequence[str] | None, n: int) -> None:
@@ -455,7 +453,7 @@ def _cut_label(k: int, names: Sequence[str] | None = None) -> str:
 
 
 def _register_cut(
-    ref_eps: FaceEnds, mov_eps: FaceEnds, coarse_angle: float, allow_scale: bool, cut: CutSettings
+    ref_eps: FaceEnds, mov_eps: FaceEnds, coarse_angle: float, cut: CutSettings
 ) -> RegisteredCut:
     """One cut of :func:`register_section_stack`: seed, match and fit the relative pose, find
     the joins and fit the warp on them."""
@@ -478,11 +476,11 @@ def _register_cut(
         _centroid_rotation_seed(coarse_angle, mov_eps),
         _centroid_rotation_seed(coarse_angle, mov_eps, ref_eps),
     ):
-        ev = _evaluate_seed(seed, ref_eps, mov_eps, rho_k, allow_scale, cut.match)
+        ev = _evaluate_seed(seed, ref_eps, mov_eps, rho_k, cut.match)
         if ev and (best is None or ev.match_fraction > best.match_fraction):
             best = ev
     if best is None or best.match_fraction < 0.3:
-        ident = _evaluate_seed(IDENTITY, ref_eps, mov_eps, rho_k, allow_scale, cut.match)
+        ident = _evaluate_seed(IDENTITY, ref_eps, mov_eps, rho_k, cut.match)
         if ident and (best is None or ident.match_fraction > best.match_fraction):
             best = ident
 
@@ -490,16 +488,13 @@ def _register_cut(
         return _failed_cut("too few matches")
 
     coarse_pose = best.seed
-    ref_xy, mov_xy_c, conf, rel = best.ref_xy, best.mov_xy, best.confidence, best.rel
+    ref_xy, mov_xy_c, rel = best.ref_xy, best.mov_xy, best.rel
     if len(ref_xy) < 2:
         return _failed_cut("too few matches")
 
     # Matched moving points back to section k+1 local coordinates.
     B = apply_pose(invert_pose(coarse_pose), mov_xy_c)
     A = ref_xy
-    # Confidence weight: a low-match / incoherent interface should not impose
-    # its (possibly ambiguous) transform as strongly in the global solve.
-    weight = conf.get("match_fraction", 0.0) ** 2
 
     ref_dirs = _dirs_for(ref_xy, ref_eps)
     mov_rel = mov_eps.moved(rel)
@@ -562,10 +557,9 @@ def _register_cut(
         j_ref_dirs,
         rho_k,
         cut.cut_vertical_jog_rho,
+        spread=_pair_spread(j_conf, id_pairs, ref_eps, mov_rel),
     )
-    return RegisteredCut(
-        InterfaceResult(coarse_pose, rel, warp, qc, j_conf, cut_pairs), (A, B), weight
-    )
+    return RegisteredCut(InterfaceResult(coarse_pose, rel, warp, qc, j_conf, cut_pairs), (A, B))
 
 
 def _apply_warp_to_eps(ends: FaceEnds, warp) -> FaceEnds:
@@ -703,12 +697,10 @@ def register_warps_to_coarse(
     qc_min_match_fraction: float = 0.3,
     qc_max_shift_incoherence_rho: float = 2.5,
     warp_tangent_weight: float = 0.0,
-    cut_vertical_jog_rho: float = 2.0,
+    cut_vertical_jog_rho: float | None = None,
     progress: Callable[[int, int], None] | None = None,
     pool: CutPool = SERIAL,
     section_names: Sequence[str] | None = None,
-    warp_soften: bool = True,
-    warp_face_fit: bool = True,
     **match_kwargs,
 ) -> StitchResult:
     """
@@ -742,10 +734,6 @@ def register_warps_to_coarse(
         the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that warp the cuts (see :func:`.parallel.cut_pool`); by default
         every cut is warped in this process.
-    :param warp_soften: let a warp the smoothing ladder refuses pass by following the few joins
-        that break it less closely (see :attr:`CutSettings.soften`).
-    :param warp_face_fit: fit the exported warp where the joined microtubules cross the faces,
-        with a smoothing chosen by cross-validation (see :attr:`CutSettings.face_fit`).
     :param match_kwargs: settings of :class:`.MatchSettings` (the thresholds of
         :func:`matcher.match_sections`).
     :return: a ``StitchResult`` whose ``poses`` are ``coarse_poses`` unchanged and
@@ -765,8 +753,8 @@ def register_warps_to_coarse(
         qc_min_match_fraction=qc_min_match_fraction,
         qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
         cut_vertical_jog_rho=cut_vertical_jog_rho,
-        soften=warp_soften,
-        face_fit=warp_face_fit,
+        soften=True,
+        face_fit=True,
     )
     results = warp_cuts(coords_list, coarse_poses, range(n - 1), cut, pool, progress, section_names)
     accepted = all(r.qc.accepted for r in results)
@@ -891,8 +879,8 @@ def _final_warp(
 
     ``ref_end`` and ``mov_end`` are the joined ends in the order of ``ref_xy`` and ``mov_xy``
     (the moving ends posed as ``mov_xy`` is). Without ``cut.face_fit``, or with fewer than 4
-    joins (the fit is the identity then), it is the fit of 1.15.0, on the raw tips with the
-    default smoothing ladder, and nothing is recorded. With it, the
+    joins (the fit is the identity then), it is fitted on the raw tips with the default
+    smoothing ladder, and nothing is recorded. With it, the
     tips are first moved to their faces (:func:`_joins_at_faces`) and the ladder starts at the
     smoothing that predicts held-out joins best (:func:`.warp.cross_validated_smoothing`).
     """
@@ -984,7 +972,14 @@ def _warp_cut(ref_eps: FaceEnds, mov_eps: FaceEnds, rel: Pose, cut: CutSettings)
     # Cut split-blind wrong matches: near-vertical pairs with a large residual lateral jog
     # (split_chains can't judge them by direction). Conservative — only the genuine outliers.
     id_pairs = _cut_vertical_jog(
-        id_pairs, mov_xy_c, ref_xy, mov_dirs, ref_dirs, rho, cut.cut_vertical_jog_rho
+        id_pairs,
+        mov_xy_c,
+        ref_xy,
+        mov_dirs,
+        ref_dirs,
+        rho,
+        cut.cut_vertical_jog_rho,
+        spread=_pair_spread(conf, id_pairs, ref_eps, mov_c0),
     )
     return InterfaceResult(rel, rel, warp, qc, conf, id_pairs)
 
@@ -992,12 +987,12 @@ def _warp_cut(ref_eps: FaceEnds, mov_eps: FaceEnds, rel: Pose, cut: CutSettings)
 # Anisotropy recovery in the MT rescue. When the image coarse FAILED on an interface (so it
 # never fit that interface's per-axis stretch — unlike every interface where the image
 # committed aniso=(sx,sy)), the dense MTs are the only remaining source. If the MTs show a
-# residual stretch above this gate, recover an anisotropic affine from the correspondences and
-# adopt it (the symmetric inverse of gate_coarse_scale, which DROPS a bad image scale). Gated
-# high so a healthy residual never trips it: where the image already applied its aniso the
-# residual is ~unit (ratio ~1.01 on Monopoles); only a genuine missed stretch (rescued
-# sec01->sec02, ratio ~1.10, closes ~72% of the boundary gap) clears it.
-_RESCUE_ANISO_GATE = 0.05
+# residual stretch, recover an anisotropic affine from the correspondences and adopt it (the
+# symmetric inverse of gate_coarse_scale, which DROPS a bad image scale). The stretch is tried
+# only where the joins themselves show it: the affine predicts held-out joins better than
+# rotation and shift (stretch_predicts_better). Where the image already applied its aniso the
+# residual is ~unit (ratio ~1.01 on Monopoles); a genuine missed stretch (Monopoles
+# sec01->sec02, ratio ~1.10, closes ~72% of the boundary gap) passes. At least this many pairs:
 _RESCUE_ANISO_MIN_PAIRS = 12
 
 
@@ -1006,7 +1001,6 @@ def _rescue_relative(
     mov_eps: FaceEnds,
     search_kwargs,
     cut: CutSettings,
-    seed_fallback: bool = False,
 ) -> RescueFit | None:
     """Re-estimate one interface's relative pose from the MTs (rotation search +
     rigid fit, then optional anisotropy recovery), to rescue an interface where the
@@ -1024,37 +1018,27 @@ def _rescue_relative(
     search; the full gated sweep is left out — it is prohibitively slow on a
     thousand-endpoint bundle and the match gate already rejects a bad estimate.)
 
-    With ``seed_fallback`` a seed that matches too few ends for the rigid fit is returned
-    itself (``seeded``), with its decided joins: its rotation can still be right when only its
-    shift is far off, which the shift vote of :func:`_rescue_cut` can find.
+    A seed that matches too few ends for the rigid fit is returned itself (``seeded``), with
+    its decided joins: its rotation can still be right when only its shift is far off, which
+    the shift vote of :func:`_rescue_cut` can find.
     """
     if len(ref_eps) < 3 or len(mov_eps) < 3:
         return None
     rho = geo.endpoint_rho(ref_eps)
     est = global_rotation_search(ref_eps, mov_eps, rho, **(search_kwargs or {"use_cpd": True}))
     seed = _centroid_rotation_seed(est.angle, mov_eps)
-    best = _evaluate_seed(seed, ref_eps, mov_eps, rho, False, cut.match, fit=True)
+    best = _evaluate_seed(seed, ref_eps, mov_eps, rho, cut.match)
     if best is None:
-        if not seed_fallback:
-            return None
         it = _warp_cut(ref_eps, mov_eps, seed, cut)
-        return RescueFit(
-            seed,
-            0.0,
-            float(est.angle),
-            None,
-            float(it.qc.match_fraction),
-            len(it.id_pairs),
-            seeded=True,
-        )
+        return RescueFit(seed, None, float(it.qc.match_fraction), len(it.id_pairs))
     rel, mf, aniso = best.rel, float(best.match_fraction), None
     # Recover this interface's anisotropy from the MTs (the image coarse failed, so it never
     # could). The stretch lives in the PERIPHERAL MTs, which only match once the warp bootstrap
     # pulls them in — the single-pass rescue match is the central, near-aligned subset and
     # under-reads the aniso (sec01->sec02: 1.02 single-pass vs 1.10 dense). So fit the affine on
-    # the DENSE register_warps_to_coarse correspondences, and adopt it only when the stretch is
-    # genuine (> gate) AND it does not hurt the (bootstrapped) match — a spurious affine
-    # overfitting the spatially-varying field would not hold its match when re-applied.
+    # the DENSE register_warps_to_coarse correspondences, and adopt it only when the stretch
+    # predicts held-out joins better AND it does not hurt the (bootstrapped) match — a spurious
+    # affine overfitting the spatially-varying field would not hold its match when re-applied.
     dense = _warp_cut(ref_eps, mov_eps, rel, cut)
     joined, joins = float(dense.qc.match_fraction), len(dense.id_pairs)
     pairs = dense.id_pairs
@@ -1072,14 +1056,14 @@ def _rescue_relative(
             lin, t = fit_affine_2d(pr, pm)  # mov-local -> ref-local
             sv = np.linalg.svd(lin, compute_uv=False)
             m_cur = float(dense.confidence.get("match_fraction_search", mf))
-            if sv[1] > 1e-9 and sv[0] / sv[1] - 1.0 > _RESCUE_ANISO_GATE:
+            if sv[1] > 1e-9 and stretch_predicts_better(pr, pm):
                 rel_aff = pose_from_matrix(lin, t)
                 it_aff = _warp_cut(ref_eps, mov_eps, rel_aff, cut)
                 m_aff = float(it_aff.confidence.get("match_fraction_search", 0.0))
                 if m_aff >= m_cur:
-                    rel, mf, aniso = rel_aff, m_aff, (float(sv[0]), float(sv[1]))
+                    rel, aniso = rel_aff, (float(sv[0]), float(sv[1]))
                     joined, joins = float(it_aff.qc.match_fraction), len(it_aff.id_pairs)
-    return RescueFit(rel, mf, float(est.angle), aniso, joined, joins)
+    return RescueFit(rel, aniso, joined, joins)
 
 
 # The shift vote of the pose rescue (see _shift_vote): offsets out to this distance, in bins of
@@ -1150,12 +1134,10 @@ def _shift_vote(
 
 
 class RescueTrial(NamedTuple):
-    """What :func:`_rescue_cut` tried at one cut: the image pose's decided joins, every
-    candidate's ``(source, decided joins)`` in order, and the one to adopt as ``(source, rel,
-    joined, shift, aniso)``, or ``None``."""
+    """What :func:`_rescue_cut` found at one cut: the image pose's decided joins and the
+    candidate to adopt as ``(source, rel, joined, shift, aniso)``, or ``None``."""
 
     image_joined: float
-    tried: list[tuple[str, float]]
     adopt: tuple[str, Pose, float, tuple[float, float] | None, tuple | None] | None
 
 
@@ -1186,7 +1168,7 @@ def _rescue_cut(
     # (source, rel, joined, joins, base joined, shift, aniso)
     cands = []
     bases = [("image", image_rel, image_joined, None)]
-    fit = _rescue_relative(ref_eps, mov_eps, search_kwargs, cut, seed_fallback=True)
+    fit = _rescue_relative(ref_eps, mov_eps, search_kwargs, cut)
     if fit is not None:
         cands.append(("MT", fit.rel, fit.joined, fit.joins, None, None, fit.aniso))
         bases.append(("MT", fit.rel, fit.joined, fit.aniso))
@@ -1207,7 +1189,6 @@ def _rescue_cut(
                 aniso,
             )
         )
-    tried = [(c[0], c[2]) for c in cands]
     ok = [
         c
         for c in cands
@@ -1216,9 +1197,9 @@ def _rescue_cut(
         and (c[4] is None or c[2] + _MARGIN_SLACK >= c[4] + _VOTE_MARGIN)
     ]
     if not ok:
-        return RescueTrial(image_joined, tried, None)
+        return RescueTrial(image_joined, None)
     best = max(ok, key=lambda c: c[2])  # the first of equals
-    return RescueTrial(image_joined, tried, (best[0], best[1], best[2], best[5], best[6]))
+    return RescueTrial(image_joined, (best[0], best[1], best[2], best[5], best[6]))
 
 
 def rescue_coarse_poses(
@@ -1227,18 +1208,18 @@ def rescue_coarse_poses(
     match_fractions,
     *,
     joined_fractions=None,
-    vote: bool = True,
     face_zone_A: float = FACE_ZONE_A,
     match_gate: float = 0.3,
     search_kwargs=None,
     warp_eps: float = 0.05,
     warp_omega_max: float = 1.0,
     warp_tangent_weight: float = 0.0,
-    cut_vertical_jog_rho: float = 2.0,
+    cut_vertical_jog_rho: float | None = None,
     warp_grid_n: int = 48,
     warp_pad: float = 0.1,
     pool: CutPool = SERIAL,
     section_names: Sequence[str] | None = None,
+    also_try: Sequence[int] = (),
     **match_kwargs,
 ):
     """Rescue interfaces where the image coarse pose failed, using the MTs.
@@ -1248,8 +1229,8 @@ def rescue_coarse_poses(
     no nuclear contour to cross-check) it can commit a grossly wrong rotation or shift. The MT
     match is the detector: *a wrong pose collapses the match*.
 
-    With ``vote`` (the default) a cut is tried where its single-pass match (``match_fractions``)
-    or its decided joins (``joined_fractions``) are below ``match_gate``. The candidates are the
+    A cut is tried where its single-pass match (``match_fractions``) or its decided joins
+    (``joined_fractions``) are below ``match_gate``. The candidates are the
     microtubules' rotation (rotation search + rigid fit) and the image and microtubule poses with
     their shift moved to where most ends agree (:func:`_shift_vote`): the rotation search turns
     the moving ends about their own centre, so at a change of grid its shift can be µm off,
@@ -1258,14 +1239,10 @@ def rescue_coarse_poses(
     ``match_gate``: on faces where nothing continues the whole search reaches at most 0.03, so
     the margin is far above chance; whether the cut is *joined* is still decided by the gate.
 
-    With ``vote=False`` the rescue is the one before: tried where the single-pass match is below
-    the gate, the microtubules' rotation only, adopted when its match clears the gate and beats
-    the image's.
-
     :param match_fractions: per-interface MT match fraction from a first
         :func:`register_warps_to_coarse` pass (length ``n-1``).
     :param joined_fractions: per-interface decided-join fraction (``qc.match_fraction``) of the
-        same pass; with ``vote``, ``None`` scores the image pose of each tried cut afresh.
+        same pass; ``None`` scores the image pose of each tried cut afresh.
     :param search_kwargs: forwarded to :func:`global_rotation_search` (e.g.
         ``{"use_cpd": True, ...}`` for the decoy-robust multi-seed search).
     :param warp_eps / warp_omega_max / warp_tangent_weight / cut_vertical_jog_rho / warp_grid_n /
@@ -1275,6 +1252,10 @@ def rescue_coarse_poses(
         the log names it (``"a->b"``); by default it is named by its index.
     :param pool: the processes that re-estimate the interfaces (see
         :func:`.parallel.cut_pool`); by default all run in this process.
+    :param also_try: cuts tried whatever their match: those where the image step found too few
+        agreeing patches to trust its pose. A wrong pose need not collapse the match: on a
+        stack of evenly spread, straight microtubules a rotation 78° off still decides half its
+        ends as joins, above the gate. A candidate is adopted by the same rule as anywhere.
     :return: ``(poses, rescues)`` — the corrected absolute pose chain (unchanged
         where nothing was rescued) and a list of :class:`Rescue`.
     """
@@ -1290,16 +1271,18 @@ def rescue_coarse_poses(
         cut_vertical_jog_rho=cut_vertical_jog_rho,
     )
     m = min(n - 1, len(match_fractions))
-    if vote and joined_fractions is not None and len(joined_fractions) != len(match_fractions):
+    if joined_fractions is not None and len(joined_fractions) != len(match_fractions):
         raise ValueError(
             f"joined_fractions has {len(joined_fractions)} entries, match_fractions "
             f"{len(match_fractions)}"
         )
+    also = {int(k) for k in also_try}
     low = [
         k
         for k in range(m)
-        if not match_fractions[k] >= match_gate
-        or (vote and joined_fractions is not None and not joined_fractions[k] >= match_gate)
+        if k in also
+        or not match_fractions[k] >= match_gate
+        or (joined_fractions is not None and not joined_fractions[k] >= match_gate)
     ]
     # The ends carry their traces: the stretch recovery fits on the guarded joins.
     faces = [
@@ -1311,55 +1294,35 @@ def rescue_coarse_poses(
     ]
     labels = [_cut_label(k, section_names) for k in low]
     rescues = []
-    if vote:
-        tasks = [
-            (
-                ref,
-                mov,
-                rels[k],
-                None if joined_fractions is None else float(joined_fractions[k]),
-                search_kwargs,
-                cut,
+    tasks = [
+        (
+            ref,
+            mov,
+            rels[k],
+            None if joined_fractions is None else float(joined_fractions[k]),
+            search_kwargs,
+            cut,
+        )
+        for k, (ref, mov) in zip(low, faces, strict=True)
+    ]
+    trials = pool.map(_rescue_cut, tasks, labels=labels)
+    for k, trial in zip(low, trials, strict=True):
+        if trial.adopt is None:
+            continue
+        source, rel, joined, shift, aniso = trial.adopt
+        rescues.append(
+            Rescue(
+                k,
+                float(rels[k].angle),
+                float(rel.angle),
+                trial.image_joined,
+                float(joined),
+                aniso,
+                source,
+                shift,
             )
-            for k, (ref, mov) in zip(low, faces, strict=True)
-        ]
-        trials = pool.map(_rescue_cut, tasks, labels=labels)
-        for k, trial in zip(low, trials, strict=True):
-            if trial.adopt is None:
-                continue
-            source, rel, joined, shift, aniso = trial.adopt
-            rescues.append(
-                Rescue(
-                    k,
-                    float(rels[k].angle),
-                    float(rel.angle),
-                    trial.image_joined,
-                    float(joined),
-                    aniso,
-                    source,
-                    shift,
-                )
-            )
-            rels[k] = rel
-    else:
-        tasks = [(ref, mov, search_kwargs, cut) for ref, mov in faces]
-        fits = pool.map(_rescue_relative, tasks, labels=labels)
-        for k, fit in zip(low, fits, strict=True):
-            if fit is None:
-                continue
-            if fit.match_fraction >= match_gate and fit.match_fraction > match_fractions[k]:
-                img_ang = float(rels[k].angle)
-                rels[k] = fit.rel
-                rescues.append(
-                    Rescue(
-                        k,
-                        img_ang,
-                        fit.mt_angle,
-                        float(match_fractions[k]),
-                        fit.match_fraction,
-                        fit.aniso,
-                    )
-                )
+        )
+        rels[k] = rel
     if not rescues:
         return list(coarse_poses), []
     new_poses = [coarse_poses[0]]
@@ -1424,7 +1387,7 @@ def gate_coarse_scale(
     warp_eps: float = 0.05,
     warp_omega_max: float = 1.0,
     warp_tangent_weight: float = 0.0,
-    cut_vertical_jog_rho: float = 2.0,
+    cut_vertical_jog_rho: float | None = None,
     warp_grid_n: int = 48,
     warp_pad: float = 0.1,
     pool: CutPool = SERIAL,
@@ -1446,7 +1409,7 @@ def gate_coarse_scale(
     rotation-only (translation kept) and re-accumulates the absolute chain. A genuine
     aniso — which makes the FULL pose match better — is left untouched, so the gate can
     never make an interface worse. This is the SCALE analogue of
-    :func:`rescue_coarse_poses` (which rescues a wrong rotation); the two target disjoint
+    :func:`rescue_coarse_poses` (which replaces a wrong pose); the two target disjoint
     interfaces (rescue: match below gate; gate: rotation-only beats a committed scale).
 
     :param full_match_fractions: optional per-interface ``match_fraction_search`` from the first

@@ -526,7 +526,9 @@ def test_record_keeps_the_fill_s_keep_rule(tmp_path):
         _section(1, _piece(0, (0, 0, 1000), (0, 0, 0))),
         _section(2, _piece(0, (0, 0, 1000), (0, 0, 0))),
     )
-    detail = iw.FillDetail(30, 2, ((0.10, 0.11), (0.10, 0.112)), 0.003, null_z=(0.5, -0.2, 0.1, 0.0))
+    detail = iw.FillDetail(
+        30, 2, ((0.10, 0.11), (0.10, 0.112)), 0.003, null_z=(0.5, -0.2, 0.1, 0.0)
+    )
     path = write_stitch_record(
         str(tmp_path / "r.json"),
         ds,

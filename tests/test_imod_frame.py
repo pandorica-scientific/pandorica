@@ -174,7 +174,7 @@ def test_model_pixel_size_placeholder():
     assert model_pixel_size_A(_model("on_tif.mod")) is None  # 1.0 Å from an uncalibrated image
 
 
-def test_z_overshoot_not_refused(tmp_path):  # cut on loading (item 9), not noted here
+def test_z_overshoot_not_refused(tmp_path):  # cut on loading, not noted here
     # Graphs traced past a trimmed volume's faces (curated data: 2-11 slices of ~80).
     c = np.array([[0, 100.0, 100.0, 50.0], [0, 110.0, 100.0, 140.0]])  # z index 14 of 12 slices
     p = str(tmp_path / "out.mod")

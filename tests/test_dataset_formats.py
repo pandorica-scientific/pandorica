@@ -287,6 +287,36 @@ def test_amira_stack_loads_as_before(tmp_path):
     assert graph_output_format(ds) == "amira"
 
 
+def _move_bounding_box(path, x0, y0, z0=0.0):
+    """Place an Amira volume written from 0 at ``(x0, y0, z0)`` Å, as Amira's crop does."""
+    raw = Path(path).read_bytes()
+    i = raw.index(b"BoundingBox ")
+    j = raw.index(b",", i)
+    f = [float(v) for v in raw[i:j].split()[1:]]
+    box = (
+        f"BoundingBox {x0 + f[0]:g} {x0 + f[1]:g} {y0 + f[2]:g} {y0 + f[3]:g}"
+        f" {z0 + f[4]:g} {z0 + f[5]:g}"
+    )
+    Path(path).write_bytes(raw[:i] + box.encode() + raw[j:])
+
+
+@pytest.mark.parametrize(
+    "origin", [(1000.0, -500.0, 0.0), (1000.0, -500.0, 20.0), (0.0, 0.0, 20.0)]
+)
+def test_amira_graph_moved_into_its_volume_index_frame(tmp_path, origin):
+    # An Amira graph sits in the frame its volume's BoundingBox places the volume in; every later
+    # step places the volume from its first voxel, so the load moves the graph by minus the x, y
+    # origin (before 1.17.0: the stitched graph lay off its volume by the origin). Z is kept.
+    x0, y0, z0 = origin
+    _move_bounding_box(_am(tmp_path / "sec01.am"), x0, y0, z0)
+    _graph(tmp_path / "sec01_spatialGraph.am", MT + np.array([0.0, x0, y0, z0]))
+    ds = load_dataset(str(tmp_path))
+    want = MT + np.array([0.0, 0.0, 0.0, z0])
+    np.testing.assert_allclose(ds.sections[0].coords, want, atol=1e-6)
+    moved = [n for n in ds.notes if "BoundingBox origin" in n]
+    assert len(moved) == (1 if (x0 or y0) else 0)
+
+
 def test_cli_exposes_new_options():
     from click.testing import CliRunner
 
@@ -296,7 +326,7 @@ def test_cli_exposes_new_options():
     assert "--pixel-size" in out and "--imod-objects" in out and "--force-pixel-size" in out
 
 
-def test_amira_graph_z_overshoot_cut(tmp_path):  # item 9: cut, not kept
+def test_amira_graph_z_overshoot_cut(tmp_path):  # cut on loading, not kept
     _mrc(tmp_path / "sec01.mrc")
     over = MT.copy()
     over[0, 3] = 65.0  # 6.5 slices: one beyond the last slice (5), within a quarter
@@ -373,7 +403,7 @@ def test_amira_graph_offset_by_mrc_origin_refused(tmp_path):  # review Important
         load_dataset(str(tmp_path))
 
 
-def test_amira_graph_overshoot_with_mrc_origin_cut_to_the_volume(tmp_path):  # item 9
+def test_amira_graph_overshoot_with_mrc_origin_cut_to_the_volume(tmp_path):  # cut on loading
     _deep_mrc(tmp_path / "sec01.mrc", 50.0)
     g = np.array([[0, 100.0, 100.0, -30.0], [0, 110.0, 100.0, 420.0]])  # index -3..42: both faces
     _graph(tmp_path / "sec01_spatialGraph.am", g)

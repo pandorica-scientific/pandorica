@@ -37,7 +37,6 @@ from pandorica.stitch.coarse.cpd import cpd_rotation_search, _consensus
 _FLIP_RATIO_MIN = 1.3  # peak/180°-lag below this ⇒ 180° (sign) ambiguous
 _ANISOTROPY_MAX = 12.0  # PCA λmax/λmin above this ⇒ near-collinear (bundle)
 _ANGULAR_UNIFORMITY_MAX = 0.85  # axial resultant above this ⇒ strongly oriented
-_MARGIN_MIN = 1.5  # peak/2nd-basin below this ⇒ weakly determined
 _MATCH_MIN = 0.3  # absolute matched-fraction floor
 
 
@@ -81,8 +80,7 @@ def _rot_consensus(mov_xy, ref_xy, angle_deg, mc, rc, tol):
     """Rotation-only consensus inliers at ``angle_deg`` (centroid-aligned)."""
     R = rotation_matrix(angle_deg)
     mapped = (mov_xy - mc) @ R.T + rc
-    n, _ = _consensus(mapped, ref_xy, tol)
-    return n
+    return _consensus(mapped, ref_xy, tol)
 
 
 # A CPD basin margin below this (best residual vs the next rotation basin) means a

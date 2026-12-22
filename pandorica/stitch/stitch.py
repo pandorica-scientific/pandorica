@@ -471,10 +471,17 @@ def _warp_window(
     return sl, coords
 
 
-def _corner_bbox(poses_px: Sequence[Pose], h: int, w: int) -> tuple[int, int, np.ndarray]:
-    """Common output canvas (Hc, Wc) and pixel offset for pixel-poses over an (h, w) frame."""
-    corners = np.array([[0, 0], [w, 0], [0, h], [w, h]], dtype=float)  # (x, y)
-    pts = np.vstack([apply_pose(p, corners) for p in poses_px])
+def _corner_bbox(
+    poses_px: Sequence[Pose], hw: Sequence[tuple[int, int]]
+) -> tuple[int, int, np.ndarray]:
+    """Common output canvas (Hc, Wc) and pixel offset for pixel-poses, each over its own
+    ``(h, w)`` frame (``hw[i]`` for ``poses_px[i]``): sections need not be the same size."""
+    pts = np.vstack(
+        [
+            apply_pose(p, np.array([[0, 0], [w, 0], [0, h], [w, h]], dtype=float))  # (x, y)
+            for p, (h, w) in zip(poses_px, hw, strict=True)
+        ]
+    )
     mn, mx = pts.min(0), pts.max(0)
     wc = int(np.ceil(mx[0] - mn[0]))
     hc = int(np.ceil(mx[1] - mn[1]))
@@ -586,8 +593,7 @@ def export_stitched(
         the log mention it.
     :param refine_start: what the start steps changed (:func:`.refine.start.refine_sections`),
         for the record and the log. Its jerk threshold is used at the seams; without one (no
-        smoothing at the start) the threshold is measured on the chains and whole chains are
-        smoothed.
+        smoothing at the start) the threshold is measured on the chains.
     :param interface_guard: optional ``[n-1]`` actions of the crossing guard, one dict (or
         ``None``) per interface, written to the record where the guard acted.
     :param log: receives the export's log lines as they happen (one line a call); the export
@@ -638,12 +644,12 @@ def export_stitched(
     makedirs(output_dir, exist_ok=True)
     n = len(dataset.sections)
     assert n == len(poses), f"poses ({len(poses)}) must match sections ({n})"
-    assert interface_join_fit is None or len(interface_join_fit) == n - 1, (
-        f"interface_join_fit ({len(interface_join_fit)}) must match interfaces ({n - 1})"
-    )
-    assert interface_guard is None or len(interface_guard) == n - 1, (
-        f"interface_guard ({len(interface_guard)}) must match interfaces ({n - 1})"
-    )
+    assert (
+        interface_join_fit is None or len(interface_join_fit) == n - 1
+    ), f"interface_join_fit ({len(interface_join_fit)}) must match interfaces ({n - 1})"
+    assert (
+        interface_guard is None or len(interface_guard) == n - 1
+    ), f"interface_guard ({len(interface_guard)}) must match interfaces ({n - 1})"
     # The export's own lines: to ``log`` as they happen, or kept for its own stitch_log.txt.
     own_lines: list[str] = []
 
@@ -771,7 +777,9 @@ def export_stitched(
     on_slices = [False] * n  # section i's volume is written: the graph follows its slices
     vol_path = None  # the stitched volume's file, when one is written
     if write_volume and h is not None:
-        hc, wc, offset = _corner_bbox(poses_px, h, w)
+        # each section's own rows and columns; one without a volume spans the first volume's
+        own_hw = [section_hw[i] if section_hw[i][0] else (h, w) for i in range(n)]
+        hc, wc, offset = _corner_bbox(poses_px, own_hw)
         for line in (
             f"pixel size: {px:g}",
             f"canvas HxW: {hc} x {wc}",
@@ -797,7 +805,7 @@ def export_stitched(
                 effective_chunk = _accel.auto_gpu_chunk(
                     gpu_device,
                     out_hw=(hc, wc),
-                    in_hw=(h, w),
+                    in_hw=(max(f[0] for f in own_hw), max(f[1] for f in own_hw)),
                 )
                 free_bytes = _accel.device_free_bytes(gpu_device)
                 free_str = (
@@ -1217,7 +1225,6 @@ def export_stitched(
                     [bool(x) for x in interface_accepted],
                     refine,
                     threshold_A=start_threshold,
-                    smooth_all=start_threshold is None,
                     name_end=_end_namer(dataset),
                 )
                 # The boxes the density step will read are kept while the volume is written
@@ -1530,13 +1537,12 @@ def _refine_log(start: "StartReport | None", end, s: "RefineSettings") -> list[s
             f"smoothed points {start.smoothed_points}{t}"
         )
     if end is not None:
-        where = "whole chains" if end.whole_chains else "seams"
         t = "" if end.threshold_A is None else f", jerk threshold {end.threshold_A:.1f} Å"
         lines.append(
             f"refine end:   break joins {len(end.break_joins)}, gap joins {len(end.gap_joins)}, "
             f"short chains {len(end.short)} ({len(end.short_kept)} kept, no track within "
             f"{s.end_short_near_A:.0f} Å), overlaps {len(end.overlaps)}, "
-            f"smoothed points {end.smoothed_points} ({where}{t})"
+            f"smoothed points {end.smoothed_points} (seams{t})"
         )
         lines.append("refine density: " + _density_log(end))
         if end.removed_joins or end.removed_with_chain:
@@ -1649,6 +1655,11 @@ def write_stitch_record(
     noise ``z``, the scores of the fills fitted to scrambled matches ``null_z``, their mean
     ``centre``, the ``bar`` the fill had to pass and whether it was ``kept``.
 
+    Only when they apply: ``"outside_volume"`` (per section, the graph points cut on loading),
+    ``"resampled"`` (per section read on cubes of the stack's pixel size: its file's voxel size
+    ``voxel_A`` and the size read, ``to_A``) and ``"contrast_flipped"`` (per section read with
+    its contrast mirrored, the pivot: a value ``v`` read as ``pivot - v``).
+
     :return: ``path``.
     """
     n = len(dataset.sections)
@@ -1681,11 +1692,19 @@ def write_stitch_record(
         "load_options": dict(dataset.load_options),
         "interfaces": interfaces,
     }
-    outside = {
-        s.name: s.outside_volume.as_dict() for s in dataset.sections if s.outside_volume
-    }
+    outside = {s.name: s.outside_volume.as_dict() for s in dataset.sections if s.outside_volume}
     if outside:  # graph points outside their volume, cut on loading
         record["outside_volume"] = outside
+    resampled = {
+        s.name: {"voxel_A": [float(v) for v in s.resample[0]], "to_A": float(s.pixel_size_full)}
+        for s in dataset.sections
+        if s.resample is not None
+    }
+    if resampled:  # volumes read on cubes of the stack's pixel size
+        record["resampled"] = resampled
+    flipped = {s.name: s.contrast_pivot for s in dataset.sections if s.contrast_pivot is not None}
+    if flipped:  # volumes read with their contrast mirrored, value v as pivot - v
+        record["contrast_flipped"] = flipped
     if refine is not None:
         record["refine"] = _plain(refine)
     with open(path, "w") as f:

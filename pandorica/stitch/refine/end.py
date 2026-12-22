@@ -28,8 +28,7 @@ and in path order) with what each row came from (:class:`RowInfo`). In this orde
    with a row in every section it has rows in.
 5. **Seam smoothing.** The jerks within ``seam_smooth_A`` of arc length of a joint (a join
    between sections, a join inside a section or a join across a missing section) are pulled
-   back (:func:`~pandorica.stitch.refine.smooth.smooth_jerks`); or the jerks of whole chains,
-   when the sections were not smoothed before the joins.
+   back (:func:`~pandorica.stitch.refine.smooth.smooth_jerks`).
 6. **Density at the joins across a missing section** (with the stitched volume only). The
    straight step of each such join is scored against the mean cross-section of the traced
    microtubules (:mod:`~pandorica.stitch.refine.density`). Where the microtubule shows, the
@@ -137,9 +136,8 @@ class EndReport:
     (``near_A``), an overlap the chain it lies on (``on_chain``, ``on_pieces``).
     ``short_kept`` lists, the same way, the short chains kept because no chain came within
     ``end_short_near_A`` (``near_A`` ``None`` when no other chain is left).
-    ``smoothed_points`` counts the points moved; ``whole_chains`` is True when
-    whole chains were smoothed rather than the seams; ``threshold_A`` is the jerk threshold
-    used, in Å. ``gap_density`` has one entry per join in ``gap_joins``, in its order:
+    ``smoothed_points`` counts the points moved near the joints; ``threshold_A`` is the jerk
+    threshold used, in Å. ``gap_density`` has one entry per join in ``gap_joins``, in its order:
     ``{"join", "straight", "recentred", "moved", "weak", "slabs", "edge_slabs",
     "median_shift_A", "max_shift_A"}`` (scores are medians over the slabs; ``edge_slabs``
     counts the slabs whose path point lies at the search limit), or ``{"join", "measured":
@@ -157,7 +155,6 @@ class EndReport:
     short_kept: list[dict] = field(default_factory=list)
     overlaps: list[dict] = field(default_factory=list)
     smoothed_points: int = 0
-    whole_chains: bool = False
     threshold_A: float | None = None
     removed_joins: list[list[int]] = field(default_factory=list)
     gap_density: list[dict] = field(default_factory=list)
@@ -199,7 +196,6 @@ class EndReport:
             "short_kept": chains(self.short_kept),
             "overlaps": chains(self.overlaps),
             "smoothed_points": int(self.smoothed_points),
-            "whole_chains": bool(self.whole_chains),
             "threshold_A": None if self.threshold_A is None else float(self.threshold_A),
             "removed_joins": [[int(v) for v in j] for j in self.removed_joins],
             "gap_density": [_plain_density(e) for e in self.gap_density],
@@ -629,16 +625,14 @@ def _near_joints(p: np.ndarray, rows: RowInfo, reach_A: float) -> np.ndarray:
     return np.minimum(np.abs(arc - left), np.abs(arc - right)) <= reach_A
 
 
-def _smooth(
-    chains: _Chains, threshold: float, s: RefineSettings, whole: bool, report: EndReport
-) -> None:
-    """Step 5: pull back the jerks near the joints, or along whole chains when ``whole``."""
+def _smooth(chains: _Chains, threshold: float, s: RefineSettings, report: EndReport) -> None:
+    """Step 5: pull back the jerks near the joints."""
     rows = chains.rows
     for cid in sorted(chains.of):
         r = chains.of[cid]
         p = chains.xyz[r]
-        only = None if whole else _near_joints(p, rows.take(r), s.seam_smooth_A)
-        if only is not None and not only.any():
+        only = _near_joints(p, rows.take(r), s.seam_smooth_A)
+        if not only.any():
             continue
         new, moved = smooth_jerks(p, threshold, s, only=only)
         if moved.any():
@@ -760,7 +754,6 @@ def refine_merged(
     chained: Sequence[bool],
     s: RefineSettings,
     threshold_A: float | None,
-    smooth_all: bool,
     name_end: EndNamer | None = None,
     density: "Probe | None" = None,
     density_skipped: str | None = None,
@@ -778,7 +771,7 @@ def refine_merged(
         removed chains as ``(points [n, 3], their RowInfo, reason)``, in the order removed.
         The other parameters are those of :func:`prepare_merged`.
     """
-    run = prepare_merged(merged, rows, faces, chained, s, threshold_A, smooth_all, name_end)
+    run = prepare_merged(merged, rows, faces, chained, s, threshold_A, name_end)
     return run.finish(density, density_skipped)
 
 
@@ -789,7 +782,6 @@ def prepare_merged(
     chained: Sequence[bool],
     s: RefineSettings,
     threshold_A: float | None,
-    smooth_all: bool,
     name_end: EndNamer | None = None,
 ) -> "MergedRefine":
     """
@@ -805,8 +797,6 @@ def prepare_merged(
     :param s: the clean-up settings.
     :param threshold_A: the jerk threshold measured at the start, in Å; ``None`` measures it
         here, over the chains left after steps 1–4.
-    :param smooth_all: smooth whole chains (the sections were not smoothed before the joins)
-        rather than the points near joints.
     :param name_end: names a chain end ``(section, row) -> (original id, original end)``, with
         ``row`` the end's index in the section's coords; without it the end is named by the
         row's original piece and its place among the chain's rows of that section (right
@@ -820,7 +810,7 @@ def prepare_merged(
         np.array(rows.flags, dtype=np.int64),
     )
     chains = _Chains(np.array(merged[:, 1:4], dtype=float), rows, merged[:, 0].astype(np.int64))
-    report = EndReport(whole_chains=bool(smooth_all))
+    report = EndReport()
     removed: list[tuple[np.ndarray, RowInfo, int]] = []
 
     name = _namer(chains, name_end)
@@ -833,7 +823,7 @@ def prepare_merged(
     if threshold_A is None:
         threshold_A = jerk_threshold((chains.points(cid) for cid in sorted(chains.of)), s)
     report.threshold_A = float(threshold_A)
-    _smooth(chains, report.threshold_A, s, bool(smooth_all), report)
+    _smooth(chains, report.threshold_A, s, report)
     kept = {id(e) for e in report.gap_joins}
     gaps = [(e, a, b) for kind, e, (a, b) in made if kind == "gap" and id(e) in kept]
     return MergedRefine(chains, report, removed, gaps, s)

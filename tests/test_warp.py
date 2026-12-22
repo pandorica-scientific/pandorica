@@ -249,4 +249,3 @@ def test_refuses_a_fold_between_close_conflicting_correspondences():
     assert w.accepted, "a single outlier can be smoothed over"
     assert w.smoothing > 0.0, "the exact interpolant folds and must not be accepted"
     assert _fine_min_det_j(w, *box) > 0.0
-

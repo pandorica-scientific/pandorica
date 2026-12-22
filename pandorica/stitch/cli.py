@@ -8,7 +8,7 @@
 Headless, production entry point for the serial-section stitcher.
 
 ``run_stitch`` drives the full validated pipeline end-to-end with auto defaults —
-load → coarse (CPD) + MT match + guarded TPS warp + global solve → optional
+load → coarse pose + MT match + guarded TPS warp + pose chain → optional
 image-fill of MT-free regions → GPU/CPU volume warp + microtubule merge — and
 writes a stitched ``.am`` volume, merged ``*_spatialGraph.am``, a detailed log written
 as the run goes (settings used, per-interface transforms + QC, global poses, device,
@@ -156,7 +156,7 @@ def _ascii_volume_summary(sections):
 def _start_lines(report: StartReport, names: list[str]) -> list[str]:
     """One log line per start step of the track clean-up, with its count, in the order run."""
     if report.threshold_A is None:
-        smoothing = "after the stitch, on whole chains"
+        smoothing = "not run"
     else:
         smoothing = f"{report.smoothed_points} points moved (threshold {report.threshold_A:.1f} Å)"
     lines = [
@@ -535,16 +535,14 @@ def run_stitch(
     method: str = "ncc",
     warp_omega: float = 0.3,
     warp_tangent_weight: float = 0.4,
-    cut_vertical_jog_rho: float = 2.0,
+    cut_vertical_jog_rho: float | None = None,
     cpd_coarse: bool = True,
     refine_tracks: bool = True,
     downscale: int = 1,
-    use_gpu: bool | None = None,
+    use_gpu: bool = True,
     gpu_chunk: int | None = None,
     warp_coarse_px: int = 8,
     workers: int | None = None,
-    allow_scale: bool = False,
-    lambda_scale: float = 1.0,
     pixel_size: float | None = None,
     force_pixel_size: float | None = None,
     imod_objects: str | None = None,
@@ -571,10 +569,11 @@ def run_stitch(
         seam (minimises "stairs"), staying subordinate to the vorticity/detJ guard so it never
         forces a whirlpool nor smooths a wrong (near-vertical) match into a convincing fake.
     :param cut_vertical_jog_rho: cut a NEAR-VERTICAL matched pair from chaining when its
-        residual lateral jog (after coarse+warp) exceeds this many ρ (``0`` = off). Such pairs
-        have no reliable in-plane direction to judge them by; a large jog means two different
-        microtubules were joined. Conservative (``2.0``):
-        on a healthy stack no near-vertical pair clears it.
+        lateral jog (after the pose, before the warp) is too large. Such pairs have no reliable
+        in-plane direction to judge them by; a large jog means two different microtubules were
+        joined. ``None`` (default): too large is what the join decision's own fitted offset
+        spread, at the pair's depth, gives a chance below 0.001, and at least 2 ρ (on a healthy
+        stack no near-vertical pair clears it); a number: more than this many ρ; ``0``: off.
     :param cpd_coarse: CPD multi-seed coarse rotation search (decoy-/±90°-robust).
     :param refine_tracks: clean the microtubule tracks (on by default). Before the joins,
         each section graph loses exact copies, very short pieces and pieces lying on another
@@ -587,7 +586,8 @@ def run_stitch(
         stitch_record.json. Skipped unless every section has a graph. The crossing guard in
         the join decision runs either way.
     :param downscale: integer volume decimation (1 = full resolution).
-    :param use_gpu: GPU warp; ``None`` = auto (CUDA→MPS→CPU), ``False`` = force CPU.
+    :param use_gpu: warp on the first GPU found (CUDA, then Apple MPS, else the CPU); off
+        (``--no-use-gpu``) forces the CPU.
     :param gpu_chunk: Z-slice chunk for the GPU warp. ``None`` (default) sizes
         the chunk from free CUDA memory so peak per-chunk allocation stays
         under 50 % of free VRAM (clamped to [1, 64] slices). On MPS the query
@@ -599,15 +599,6 @@ def run_stitch(
         original per-pixel evaluation.
     :param workers: CPU workers (``None`` = cpu_count − 2): threads for the image coarse,
         processes that align and fill the interfaces side by side.
-    :param allow_scale: also estimate a per-section isotropic scale in the
-        Procrustes fit and the global solve. Default ``False`` keeps Scale=1.0
-        for every section (matches the prior behavior). Enable when you
-        actually need scale recovery — e.g. when ASCII-vs-binary readers or
-        section-thickness mismatch produce a per-section scale offset.
-    :param lambda_scale: weight of the scale→1 prior in the global solve
-        (only active with ``allow_scale=True``). Higher = pulled harder
-        toward 1; default ``1.0`` is a mild bias that suppresses greedy's
-        multiplicative scale drift while still letting the solve adapt.
     :param pixel_size: pixel size in Å for files that carry none: TIFF stacks, MRC files
         without a calibration (IMOD writes 1.0 Å then; anything below 2.5 Å counts as none),
         and IMOD models in pixels without a volume. A file with its own calibration that
@@ -666,7 +657,7 @@ def run_stitch(
     out = output_dir or join(input_dir, "stitched_output")
     if workers is None:
         workers = max(1, (_os.cpu_count() or 4) - 2)
-    device = "cpu" if use_gpu is False else accel.pick_device(True)
+    device = accel.pick_device(True) if use_gpu else "cpu"
     gpu_on = device != "cpu"
 
     # The run's own log, written line by line into the output folder (opened at once when the
@@ -777,8 +768,6 @@ def _run_stitch(
     downscale = args["downscale"]
     gpu_chunk = args["gpu_chunk"]
     warp_coarse_px = args["warp_coarse_px"]
-    allow_scale = args["allow_scale"]
-    lambda_scale = args["lambda_scale"]
     pixel_size = args["pixel_size"]
     force_pixel_size = args["force_pixel_size"]
     imod_objects = args["imod_objects"]
@@ -840,7 +829,11 @@ def _run_stitch(
         # "[image-pose] …" line is recorded via _dev / the log file.
         line, flagged = _pose_line(info, use_mt)
         _clean(line)
-        image_cuts[info["label"]] = {"rot": float(info["rot"]), "flagged": flagged}
+        image_cuts[info["label"]] = {
+            "rot": float(info["rot"]),
+            "flagged": flagged,
+            "trans_ok": bool(info.get("trans_ok", True)),
+        }
 
     def _explain(key):
         for line in _HINTS[key]:
@@ -887,6 +880,8 @@ def _run_stitch(
     ]
     for note in ds.notes:
         _say(f"  note: {note}")
+    for warning in ds.warnings:
+        journal.warn(warning)
     for error in ds.load_errors:
         name, _, why = error.partition(": ")
         journal.warn(f"{name} could not be read: {why}" if why else error)
@@ -919,6 +914,20 @@ def _run_stitch(
             "IMOD .mod: MT-based stitching) or a volume for every section (.am, .mrc, .rec, "
             ".tif: image-only stitching)."
         )
+    # A section stored with the other contrast (dense parts bright where the others have them
+    # dark) is read flipped, when the images agree (pandorica.stitch.contrast).
+    if has_vol:
+        from pandorica.stitch.contrast import check_contrast
+
+        contrast = check_contrast(ds, metric=method if method != "mi" else "ncc", workers=workers)
+        if contrast is not None:
+            for line in contrast.lines(ds.names):
+                (_say if contrast.suspects else _dev)(f"  {line}")
+            if contrast.flipped:
+                flipped = ", ".join(ds.names[k] for k in contrast.flipped)
+                journal.warn(f"{flipped}: stored with the stack's contrast inverted; read flipped")
+            if sharing is not None:
+                sharing.contrast_checked(ds)
     mode = "MT-based" if use_mt else "image-only"
     facts["mode"] = mode
     _say(f"  mode: {mode}\n")
@@ -937,8 +946,7 @@ def _run_stitch(
         journal.begin("clean-start", "Clean-up before the joins", header=False)
         t = time.perf_counter()
         refine = refine_settings.RefineSettings()
-        # Read at call time, so an experiment can switch where the smoothing runs.
-        refine_start = refine_sections(ds, refine, smooth=refine_settings.SMOOTH_AT_START)
+        refine_start = refine_sections(ds, refine, smooth=True)
         t_refine = time.perf_counter() - t
         _say("--- Track clean-up before the joins (--refine-tracks) ---")
         _explain("clean-up")
@@ -979,7 +987,7 @@ def _run_stitch(
                 # rotation, AND anisotropic scale — and that one pose is applied to the
                 # microtubules too; the MTs then only fit the fine residual warp on top of
                 # it (the spatially-varying baking deformation a single global affine
-                # cannot hold). The MT pose solve is the no-volume path below.
+                # cannot hold). Poses from the microtubules are the no-volume path below.
                 from pandorica.stitch.image_pose import image_only_poses
 
                 journal.begin("image-poses", "Rotation and shift from the images", header=False)
@@ -1006,6 +1014,13 @@ def _run_stitch(
                 _say("--- MT fine residual warp (relative to the image coarse; live) ---")
                 _explain("mt-warp")
                 _ts = time.perf_counter()
+                # Where too few image patches agreed, the image pose is a guess: the
+                # microtubules check it whatever its match (a wrong pose need not collapse it).
+                guessed = [
+                    k
+                    for k in range(len(ds.sections) - 1)
+                    if not image_cuts.get(ds.interface_label(k), {}).get("trans_ok", True)
+                ]
                 result = stitch_sections(
                     coords,
                     coarse_poses=coarse_poses,
@@ -1015,11 +1030,12 @@ def _run_stitch(
                     progress=_solve_progress,
                     pool=pool,
                     section_names=ds.names,
+                    rescue_cuts=guessed,
                 )
                 t_solve = time.perf_counter() - _ts
             else:
                 journal.begin("mt-warp", "Microtubule warp", header=False)
-                _say("--- No volumes: MT pose solve (coarse rotation -> register; live) ---")
+                _say("--- No volumes: microtubule poses (coarse rotation -> register; live) ---")
                 _explain("mt-solve")
                 _ts = time.perf_counter()
                 result = stitch_sections(
@@ -1028,8 +1044,6 @@ def _run_stitch(
                     warp_tangent_weight=warp_tangent_weight,
                     cut_vertical_jog_rho=cut_vertical_jog_rho,
                     cpd_coarse=cpd_coarse,
-                    allow_scale=allow_scale,
-                    lambda_scale=lambda_scale,
                     progress=_solve_progress,
                     pool=pool,
                     section_names=ds.names,
@@ -1046,7 +1060,10 @@ def _run_stitch(
                 result = refuse_warps(
                     result,
                     imgwarp.check_mt_warps(
-                        ds, stitch.result_poses(result), stitch.result_warps(result), faces,
+                        ds,
+                        stitch.result_poses(result),
+                        stitch.result_warps(result),
+                        faces,
                         pool=pool,
                     ),
                 )
@@ -1071,7 +1088,7 @@ def _run_stitch(
             chain_fit = [
                 {
                     key: float(iface.confidence[key])
-                    for key in ("along_ratio", "depth_slope")
+                    for key in ("along_ratio", "depth_slope", "offset_sd", "offset_growth")
                     if key in iface.confidence
                 }
                 for iface in result.base.interfaces

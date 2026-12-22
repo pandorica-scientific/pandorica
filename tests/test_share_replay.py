@@ -10,6 +10,7 @@ differs, cut by cut."""
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
@@ -390,6 +391,63 @@ def test_an_imod_stack_replays(tmp_path, share_demo):
         assert (tmp_path / "replay" / name).read_bytes() == (case.out / name).read_bytes()
 
 
+def _copy_stack(src: Path, dst: Path) -> Path:
+    dst.mkdir(parents=True)
+    for f in src.iterdir():
+        if not f.name.startswith("."):
+            shutil.copy(f, dst)
+    return dst
+
+
+def test_a_section_stored_inverted_is_flipped_shared_as_stored_and_replays(tmp_path, share_demo):
+    # the bundle holds the file's values and the replay finds the flip again (1.17.0)
+    from pandorica.io.mrc import LazyMrcVolume
+    from pandorica.share.capture import ExportGeometry
+    from pandorica.share.stitched import StitchedView, bundle_source
+    from tests.mrc_helpers import make_mrc
+
+    folder = _copy_stack(share_demo, tmp_path / "in")
+    v = LazyMrcVolume(str(folder / "sec02.mrc"))
+    nz, ny, nx = v.shape
+    px = v.pixel_size
+    make_mrc(folder / "sec02.mrc", 255 - np.asarray(v[:]), cell=(nx * px, ny * px, nz * px))
+    case = run_case(folder, tmp_path / "out", share=True)
+    record = case.record()
+    assert list(record["contrast_flipped"]) == ["sec02"]
+    assert all(iface["chained"] and iface["joins"] for iface in record["interfaces"])
+    with Bundle(case.bundle) as b:
+        # the stitched volume's blocks render from the bundle as written: the gap join's
+        # block crosses the flipped section, whose boxes the bundle holds as the stitch read
+        view = StitchedView(ExportGeometry.load(b), bundle_source(b))
+        blocks = b.manifest["density_blocks"]
+        assert blocks
+        for d in blocks:
+            lo = tuple(d["lo"])
+            hi = tuple(a + n for a, n in zip(lo, d["shape"], strict=True))
+            kept = np.load(io.BytesIO(b.read_bytes(d["name"])), allow_pickle=False)
+            step = np.abs(view.render(lo, hi).astype(int) - kept.astype(int))
+            assert step.max() <= 1, (lo, hi, int(step.max()))
+    result = replay(case.bundle, tmp_path / "replay", log=_quiet)
+    assert result["comparison"].same, result["comparison"].lines
+    _same_outputs(case.out, tmp_path / "replay")
+
+
+def test_a_section_of_another_pixel_size_is_resampled_and_replays(tmp_path, small):
+    from pandorica.io.mrc import LazyMrcVolume
+    from tests.mrc_helpers import make_mrc
+
+    folder = _copy_stack(small, tmp_path / "in")
+    v = LazyMrcVolume(str(folder / "sec02.mrc"))
+    nz, ny, nx = v.shape
+    px = v.pixel_size * 1.2
+    make_mrc(folder / "sec02.mrc", np.asarray(v[:]), cell=(nx * px, ny * px, nz * px))
+    case = run_case(folder, tmp_path / "out", share=True)
+    assert list(case.record()["resampled"]) == ["sec02"]
+    result = replay(case.bundle, tmp_path / "replay", log=_quiet)
+    assert result["comparison"].same, result["comparison"].lines
+    _same_outputs(case.out, tmp_path / "replay")
+
+
 def test_a_bundle_made_at_downscale_two_replays(tmp_path, small):
     case = run_case(small, tmp_path / "out", share=True, downscale=2)
     with Bundle(case.bundle) as b:
@@ -519,6 +577,18 @@ def test_a_setting_this_version_does_not_take_is_dropped_with_a_note(tmp_path, s
     note = "setting old_option = 3 dropped: this pandorica's run_stitch does not take it"
     assert comparison.notes == [note]
     assert f"  {note}" in (tmp_path / "out" / "replay_check.txt").read_text().splitlines()
+
+
+def test_an_old_use_gpu_none_replays_as_on_with_a_note(tmp_path, small_bundle):
+    # before 1.17.0 use_gpu took None, which meant what True means now
+    def old(m):
+        m["settings"]["use_gpu"] = None
+
+    bundle = _rewrite(small_bundle, tmp_path / "old.zip", manifest=old)
+    result = replay(bundle, tmp_path / "out", log=_quiet)
+    comparison = result["comparison"]
+    assert comparison.same, comparison.lines
+    assert "setting use_gpu = None read as True (its meaning)" in comparison.notes
 
 
 def test_a_stale_file_in_the_output_folder_does_not_change_the_verdict(tmp_path, small_bundle):

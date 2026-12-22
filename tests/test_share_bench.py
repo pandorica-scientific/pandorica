@@ -202,7 +202,9 @@ def test_the_table_fits_eighty_columns_with_no_ambiguous_header(tmp_path, small_
         assert header in text
     assert "now" not in text.replace("before → now", "")  # no column headed "now"
     assert len(re.findall(r"\b\d\.\d{3} → \d\.\d{3}\b", text)) == 9  # 3 rows x 3 scores
-    assert "18 → 18" in text
+    with Bundle(small_bundle) as b:  # the joins the bundle's run made at its first cut
+        n = len(json.loads(b.read_bytes("run/stitch_record.json"))["interfaces"][0]["joins"])
+    assert f"{n} → {n}" in text
     # the lacking bundle is a line of its own, not a row of empty cells
     (line,) = [x for x in lines if x.startswith("lacking:")]
     assert "needs data the bundle does not hold" in line

@@ -39,8 +39,9 @@ disagrees with its neighbours (:func:`.match.disagreeing_matches`) is dropped be
 **A fill is kept only when it helps where it was not fitted.** Block matching picks the shift
 that raises the faces' agreement at each match, so agreement there proves nothing. The kept
 matches are split like a chessboard by their grid cell; each half is fitted alone and scored on
-the pixels nearest to the other half's matches, and the fill is used only when both halves
-improve the agreement there (:func:`_held_out`).
+the pixels nearest to the other half's matches (:func:`_held_out_scorer`). The fill is used
+only when the mean gain of the two halves, divided by its noise, beats both a fixed bar and the
+same score of fills fitted to scrambled matches at the same cut (:attr:`FillDetail.bar`).
 
 **The fill is zero at the joins.** The export moves the upper face's ends by half the fill and
 the lower face's by minus half, each at its own position, so a joined pair stays joined only if
@@ -106,7 +107,7 @@ _MIN_HALF = 8
 _MIN_SEARCH = 8
 _MIN_MASK = 1
 
-# The held-out check (see _held_out): the faces are compared after a band-pass filter (a
+# The held-out check (see _held_out_scorer): the faces are compared after a band-pass filter (a
 # Gaussian of 1 face pixel minus one of 12), on a mask eroded by 4 pixels on every side that
 # must keep at least 500 pixels.
 _CHECK_SIGMAS = (1.0, 12.0)
@@ -250,8 +251,8 @@ class FillDetail:
     pixels the half was not fitted on, ``(without, with)`` its fill (``None`` where the half
     could not be scored: too few matches, refused by the guard, too few pixels). ``halves`` is
     empty where the check did not run. ``noise`` is the standard error of the mean gain of the
-    two halves (:func:`_held_out`), ``None`` where a half was not scored. ``null_z`` holds the
-    scores (gain / noise) of the fills fitted to scrambled matches at this cut (0 for one that
+    two halves (:func:`_held_out_scorer`), ``None`` where a half was not scored. ``null_z`` holds
+    the scores (gain / noise) of the fills fitted to scrambled matches at this cut (0 for one that
     could not be scored), empty where none were fitted."""
 
     kept: int
@@ -538,7 +539,7 @@ def _dedupe(src: np.ndarray, dst: np.ndarray, tol: float = 1.0):
     return src[idx], dst[idx]
 
 
-def _faces(dataset: Dataset, n_slices: int, proj_downscale: int, invert_z: bool):
+def _faces(dataset: Dataset, n_slices: int, proj_downscale: int):
     """Per-section (top_proj, bottom_proj, px_face); reads only each volume's face slices."""
     out = []
     ns = max(1, n_slices // max(proj_downscale, 1))
@@ -547,8 +548,8 @@ def _faces(dataset: Dataset, n_slices: int, proj_downscale: int, invert_z: bool)
             out.append((None, None, 1.0))
             continue
         vol = s.open_volume(downscale=proj_downscale)
-        top = np.asarray(geo.zmax_face(vol, "top", ns, invert_z), np.float32)
-        bot = np.asarray(geo.zmax_face(vol, "bottom", ns, invert_z), np.float32)
+        top = np.asarray(geo.zmax_face(vol, "top", ns), np.float32)
+        bot = np.asarray(geo.zmax_face(vol, "bottom", ns), np.float32)
         out.append((top, bot, s.pixel_size))
         s.drop_volume()
     return out
@@ -713,13 +714,6 @@ class _Nodes:
         return e.reshape(field.shape)
 
 
-def _field_on_pixels(warp, shape_hw, pxf: float, step: int = _CHECK_FIELD_STEP) -> np.ndarray:
-    """A warp's displacement (face pixels) at every pixel of a face, row by row: evaluated every
-    ``step`` pixels (and on the last row and column) and interpolated linearly between."""
-    nodes = _Nodes(shape_hw, step)
-    return nodes.lookup(nodes.field(warp, pxf), nodes.pixels)
-
-
 class _Undone:
     """The exact inverse of a face's displacement as a warp for :func:`.applier.make_inverse_map`,
     whose ``y - displacement(y)`` is then the point that lands on ``y``."""
@@ -732,14 +726,6 @@ class _Undone:
 
     def displacement(self, xy: np.ndarray) -> np.ndarray:
         return self._nodes.lookup(self._e, np.asarray(xy, dtype=float))
-
-
-def _ncc(a: np.ndarray, b: np.ndarray) -> float:
-    """Normalised cross-correlation of two equal-length pixel vectors (0 when either is flat)."""
-    a = a - a.mean()
-    b = b - b.mean()
-    den = float(np.sqrt((a * a).sum() * (b * b).sum()))
-    return float((a * b).sum() / den) if den > 0 else 0.0
 
 
 def _tile_sums(a: np.ndarray, b: np.ndarray, tile: np.ndarray) -> np.ndarray:
@@ -789,13 +775,6 @@ def _blocked_noise(fixed_bp, a_bp, b_bp, tile_sets, seed: int) -> float | None:
     if ses[0] is None:
         return None
     return max(se for se in ses if se is not None)
-
-
-def _held_out(
-    fixed, moving, pxf, rel, mt_warp, src, dst, pins_A, rho, cfg: "_FillCut"
-) -> tuple[tuple[tuple[float, float] | None, ...], float | None]:
-    """The held-out check of the fill of matches ``src -> dst`` (:func:`_held_out_scorer`)."""
-    return _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg)(dst)
 
 
 def _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_FillCut"):
@@ -848,9 +827,7 @@ def _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_
             if fill is None or not fill.accepted:
                 halves.append(None)
                 continue
-            moved_bp, moved_cover = align(
-                grid_px - nodes.undo(mt_field + nodes.field(fill, pxf))
-            )
+            moved_bp, moved_cover = align(grid_px - nodes.undo(mt_field + nodes.field(fill, pxf)))
             scored = binary_erosion(usable & moved_cover, erode) & (pixel_half != half)
             if scored.sum() < _CHECK_MIN_PX:
                 halves.append(None)
@@ -858,8 +835,11 @@ def _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_
             halves.append(_pair_ncc(fixed_bp[scored], still_bp[scored], moved_bp[scored]))
             noise.append(
                 _blocked_noise(
-                    fixed_bp[scored], still_bp[scored], moved_bp[scored],
-                    [t[scored] for t in tiles], _CHECK_SEED + half,
+                    fixed_bp[scored],
+                    still_bp[scored],
+                    moved_bp[scored],
+                    [t[scored] for t in tiles],
+                    _CHECK_SEED + half,
                 )
             )
         both = len(noise) == 2 and all(x is not None for x in noise)
@@ -913,7 +893,7 @@ def _aligner(moving, rel, pxf: float, shape_hw):
 
 def _check_mt_warp(fixed, moving, pxf, rel, mt_warp) -> WarpCheck | None:
     """The image check of a cut's microtubule warp: the faces' agreement (as in
-    :func:`_held_out`) aligned by the pose alone and by the pose and the warp, over the whole
+    :func:`_held_out_scorer`) aligned by the pose alone and by the pose and the warp, over the whole
     face, on the pixels both alignments cover with data, not padding on the fixed face, eroded
     by :data:`_CHECK_ERODE`; and the standard error of the difference (:func:`_blocked_noise`).
     ``None`` (no decision: the warp is kept) with fewer than :data:`_CHECK_MIN_PX` pixels or
@@ -948,7 +928,6 @@ def read_faces(
     *,
     n_slices: int | None = None,
     proj_downscale: int | None = None,
-    invert_z: bool = False,
 ) -> list:
     """Every section's two faces as the fill reads them (:func:`fill_settings` of the stack's
     pixel size, unless ``n_slices`` or ``proj_downscale`` is given): per section
@@ -956,7 +935,7 @@ def read_faces(
     serve :func:`check_mt_warps` and :func:`image_residual_warps` (its ``faces``)."""
     px, _ = stack_pixel_size(dataset)
     st = fill_settings(px, n_slices=n_slices, proj_downscale=proj_downscale)
-    return _faces(dataset, st.n_slices, st.proj_downscale, invert_z)
+    return _faces(dataset, st.n_slices, st.proj_downscale)
 
 
 def check_mt_warps(
@@ -1100,7 +1079,6 @@ def image_residual_warps(
     method: str = "ncc",
     n_slices: int | None = None,
     proj_downscale: int | None = None,
-    invert_z: bool = False,
     grid: int = 16,
     half: int | None = None,
     search: int | None = None,
@@ -1129,7 +1107,7 @@ def image_residual_warps(
     pinned to zero (``joins``), are fit to a guarded TPS whose length scale is the spacing of
     the matches. The fit is kept only when it improves the faces where it was not fitted by
     more than its own noise and more than fills fitted to scrambled matches at the same cut
-    (:func:`_held_out`, :attr:`FillDetail.passes`); otherwise the outcome is "not shown to
+    (:func:`_held_out_scorer`, :attr:`FillDetail.passes`); otherwise the outcome is "not shown to
     help". Too few matches (fewer
     than 4), or a face smaller than one window plus its search on both sides (``2 * (half +
     search)`` face pixels: a small field of view at fine pixels) → an identity warp that is
@@ -1161,8 +1139,8 @@ def image_residual_warps(
         fill is held at zero at both ends of each, so the export keeps the pair joined; a pair
         whose ends the fill does not find at the faces is skipped. ``None`` holds the fill at
         zero at every microtubule end of both faces.
-    :param faces: the faces already read by :func:`read_faces` with the same ``n_slices``,
-        ``proj_downscale`` and ``invert_z``; ``None`` reads them here.
+    :param faces: the faces already read by :func:`read_faces` with the same ``n_slices`` and
+        ``proj_downscale``; ``None`` reads them here.
     :return: a :class:`FillResult`: one ``GuardedWarp`` per interface (accepted only where
         the interface was filled), the settings used, what happened at each interface and what
         each measured.
@@ -1182,7 +1160,7 @@ def image_residual_warps(
     if joins is not None and len(joins) != n - 1:
         raise ValueError(f"joins has {len(joins)} entries; the stack has {n - 1} cuts")
     if faces is None:
-        faces = _faces(dataset, st.n_slices, st.proj_downscale, invert_z)
+        faces = _faces(dataset, st.n_slices, st.proj_downscale)
     # The faces are read once; each task gets its cut's two faces, its relative pose,
     # its microtubule warp and the microtubule ends at the two faces.
     cuts, tasks = [], []

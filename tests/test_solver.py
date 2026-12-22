@@ -5,13 +5,7 @@
 # See LICENSE for details.
 
 """
-Tests for global pose refinement with priors (``solver.py``).
-
-Key facts under no-loop / no-multigap constraints:
-  * the *unregularised* pose solve equals the greedy chain (the objective
-    decouples per interface) — locked in below as documentation;
-  * the **scale→1 prior** is what reduces drift: it kills greedy's
-    multiplicative scale drift.
+Tests for the pose algebra and the greedy pose chain (``solver.py``).
 """
 
 import numpy as np
@@ -30,7 +24,7 @@ def _rms(poses, interfaces):
     return float(np.sqrt(np.mean(np.concatenate(d) ** 2) * 2)) if d else 0.0
 
 
-def _build_chain(n=6, m=8, noise=0.0, scale_noise=0.0, seed=0):
+def _build_chain(n=6, m=8, noise=0.0, seed=0):
     """GT poses (constant step, unit scale) + matched interfaces (+ optional noise)."""
     rng = np.random.default_rng(seed)
     gt = [sv.IDENTITY]
@@ -44,9 +38,6 @@ def _build_chain(n=6, m=8, noise=0.0, scale_noise=0.0, seed=0):
         B = rng.uniform(-50, 50, size=(m, 2))
         glob = sv.apply_pose(gt[k + 1], B)
         A = sv.apply_pose(sv.invert_pose(gt[k]), glob)
-        if scale_noise > 0:  # inject a per-interface scale error (drives scale drift)
-            c = A.mean(0)
-            A = c + (1.0 + rng.normal(0, scale_noise)) * (A - c)
         if noise > 0:
             A = A + rng.normal(0, noise, A.shape)
         interfaces.append((A, B))
@@ -54,13 +45,11 @@ def _build_chain(n=6, m=8, noise=0.0, scale_noise=0.0, seed=0):
 
 
 # --------------------------------------------------------------------------- #
-# Clean data: recovered exactly (GT satisfies the priors)
+# Clean data: recovered exactly
 # --------------------------------------------------------------------------- #
 def test_noiseless_recovers_ground_truth():
-    # Prior off (default: rigid → scale prior inactive): the solve must fit clean
-    # data exactly, with no prior bias.
     gt, interfaces = _build_chain(noise=0.0)
-    poses = sv.global_pose_refine(interfaces)
+    poses = sv.greedy_chain(interfaces)
     assert _rms(poses, interfaces) < 1e-5
     assert poses[-1].angle == pytest.approx(gt[-1].angle, abs=1e-4)
     assert poses[-1].tx == pytest.approx(gt[-1].tx, abs=1e-3)
@@ -68,7 +57,7 @@ def test_noiseless_recovers_ground_truth():
 
 def test_gauge_anchor_is_identity():
     _, interfaces = _build_chain(noise=1.0)
-    assert sv.global_pose_refine(interfaces)[0] == sv.IDENTITY
+    assert sv.greedy_chain(interfaces)[0] == sv.IDENTITY
 
 
 def test_compose_and_apply_consistent():
@@ -143,24 +132,3 @@ def test_polar_view_is_rotation_and_sqrt_det():
     U, _s, Vt = np.linalg.svd(_L_ANISO)
     Rp = U @ Vt
     assert P.angle == pytest.approx(np.degrees(np.arctan2(Rp[1, 0], Rp[0, 0])))
-
-
-# --------------------------------------------------------------------------- #
-# The finding: unregularised pose solve == greedy (objective decouples)
-# --------------------------------------------------------------------------- #
-def test_unregularised_solve_equals_greedy():
-    _, interfaces = _build_chain(n=8, m=10, noise=2.0, seed=3)
-    greedy = sv.greedy_chain(interfaces)
-    refined = sv.global_pose_refine(interfaces, lambda_scale=0.0)
-    assert _rms(refined, interfaces) == pytest.approx(_rms(greedy, interfaces), rel=1e-4)
-
-
-# --------------------------------------------------------------------------- #
-# Priors reduce drift
-# --------------------------------------------------------------------------- #
-def test_scale_prior_controls_scale_drift():
-    _gt, interfaces = _build_chain(n=8, m=12, scale_noise=0.03, seed=1)
-    greedy = sv.greedy_chain(interfaces, allow_scale=True)
-    refined = sv.global_pose_refine(interfaces, allow_scale=True, lambda_scale=50.0)
-    # GT scale is 1 everywhere; greedy compounds the per-interface scale errors.
-    assert abs(refined[-1].scale - 1.0) < abs(greedy[-1].scale - 1.0)

@@ -9,9 +9,11 @@
 
 Analytical tools for electron microscopy.
 
-Status (2026-12-13): version 1.13.0 is measured against one curated ground truth, an expert-reviewed
-five-section Amira stitch: the stitcher finds 98% of its microtubule joins (F1 0.940, up from 0.787 in 1.5.0).
-Its track clean-up is checked against hand reviews of two more stacks (EXP-017).
+Status (2026-12-22): version 1.17.0 is measured against one curated ground truth, an expert-reviewed
+five-section Amira stitch: the stitcher finds 98% of its microtubule joins (1,199 of 1,226; F1 0.94).
+Its track clean-up is checked against hand reviews of two more stacks (EXP-017), and each change in
+1.17.0 against four cases users shared with `--share` and 30 altered copies of a demo specimen whose
+poses and joins are known (EXP-022).
 More curated stacks are needed before the numbers can be called general. A new version is published to
 PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every package with a
 GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado). Open: how to
@@ -22,8 +24,9 @@ credit the Bepler group's origin of the stitching work.
 - **`pandorica.stitch`** — serial-section tomogram stitcher: image-driven
   coarse→fine alignment — the image fixes each section's global pose (rotation,
   shift, anisotropic stretch) and the microtubules drive only the fine residual
-  warp — with a diffeomorphism-guarded TPS warp, global pose solve, and CPU/GPU
-  volume export. Falls back to an MT-only pose solve when volumes are absent.
+  warp — with a diffeomorphism-guarded TPS warp, section poses chained from the
+  first section, and CPU/GPU volume export. Falls back to poses from the
+  microtubules alone when volumes are absent.
   Plain-language tour: [`HOW_IT_WORKS.md`](pandorica/stitch/HOW_IT_WORKS.md).
   Dense reference: [`pandorica/stitch/README.md`](pandorica/stitch/README.md).
 
@@ -53,7 +56,11 @@ contains the volume's name (`sec01.mrc` and `sec01.mod`, or `sec01.am` and
 (`.mod`). The output keeps the input's format and data type: Amira volumes give an Amira volume,
 MRC and TIFF volumes an MRC volume, and each kind of graph gives the same kind back (the Amira
 graph in binary). TIFF files carry no pixel size, so pass `--pixel-size` (Å); for files whose
-recorded pixel size is wrong, `--force-pixel-size` (Å) replaces it. An IMOD model must be drawn
+recorded pixel size is wrong, `--force-pixel-size` (Å) replaces it. A stack has one pixel size,
+the one most of its volumes share: a volume of another pixel size, or whose voxels are not cubes,
+is read resampled to it. A section stored with inverted contrast (dense matter bright) is found
+and read flipped. Traced points outside their own volume are removed on loading. The log notes
+each of these. An IMOD model must be drawn
 on the volume it is paired with. An 8-bit MRC output stores signed bytes, as the MRC standard and
 IMOD do; in Fiji open it with Plugins > Bio-Formats > Bio-Formats Importer, because Fiji's
 File > Open reads 8-bit MRC as unsigned and wraps the darker half of the values to the top.
@@ -142,7 +149,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.16.0},
+  version = {1.17.0},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

@@ -178,10 +178,27 @@ class ShareSession:
         self.state = "open"
         sections = {s.image_path: s.name for s in dataset.sections if s.image_path}
         self.recorder = ReadRecorder(self.writer, sections, warn=self.journal.warn)
+        self.recorder.resampled = {s.name for s in dataset.sections if s.resample is not None}
+        for name in sorted(self.recorder.resampled):
+            self.writer.note(
+                f"{name}: read resampled to the stack's pixel size; the stitched volume's "
+                "parts of it are left out"
+            )
         self.hooks = ShareHooks(self.writer, self.recorder)
         self.writer.manifest.update(self._describe())
         self.writer.manifest["sections"] = self._inputs(dataset)
         self._recording.enter_context(recording(self.recorder))
+
+    def contrast_checked(self, dataset) -> None:
+        """After the contrast check: the export's taps get the flipped sections' planes as the
+        stitch reads them (:attr:`.ReadRecorder.flipped`)."""
+        self._guard(self._contrast_checked, dataset)
+
+    def _contrast_checked(self, dataset) -> None:
+        if self.recorder is not None:
+            self.recorder.flipped = {
+                s.name: s.contrast_pivot for s in dataset.sections if s.contrast_pivot is not None
+            }
 
     def _inputs(self, dataset) -> list[dict]:
         """``inputs/``: each graph byte for byte and each volume's header stub, under their own

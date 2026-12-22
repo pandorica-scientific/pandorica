@@ -80,24 +80,6 @@ def _vmf_direction_cost(d1: np.ndarray, d2: np.ndarray) -> float:
     return 1.0 - abs(cos_a)
 
 
-def _signed_inplane_cos(d1: np.ndarray, d2: np.ndarray, min_xy: float):
-    """Signed in-plane tangent cosine, or ``None`` when either side is near-vertical.
-
-    Unlike :func:`_vmf_direction_cost` this keeps the SIGN, so an anti-parallel
-    (fold-back) pair reads negative. :func:`mt_endpoints.face_endpoints` orients each
-    direction so that a microtubule crossing the gap reads the same on both faces, so a
-    real fiber continuing across the gap has a POSITIVE in-plane cosine; a negative
-    one is a fold-back — two different MTs the matcher should not pair. Returns
-    ``None`` when either in-plane tangent is shorter than ``min_xy`` (near-vertical:
-    the in-plane direction is noise and gives no reliable sign).
-    """
-    a, b = d1[:2], d2[:2]
-    na, nb = np.linalg.norm(a), np.linalg.norm(b)
-    if na < min_xy or nb < min_xy:
-        return None
-    return float(np.clip(np.dot(a, b) / (na * nb), -1.0, 1.0))
-
-
 def _inplane_cos_rows(a: np.ndarray, b: np.ndarray):
     """Row-wise in-plane cosine of two ``[k, >=2]`` direction arrays, and both lengths.
 
@@ -674,8 +656,13 @@ _EM_ITERATIONS = 15
 _ANGLE_BINS = 12  # background angle histogram
 _MIN_INPLANE = 0.25  # mean in-plane direction shorter than this: no "along" axis
 _ALONG_START, _ALONG_BOUNDS = 2.0, (1.0, 4.0)
-_NEIGHBOUR_SHRINK = 2.0  # pseudo-count pulling the neighbour shift towards zero
 _NEIGHBOUR_START = 2  # EM iteration from which the neighbour shift is used
+# Since 1.17.0 (D29) the neighbourhood's width and shrink (a pseudo-count pulling the neighbour
+# shift towards zero) are chosen, at _NEIGHBOUR_START, as the pair that predicts each
+# candidate's offset best from the other ends' (leave one out), over these widths (in spacings)
+# and shrinks; before, they were fixed at 2000 Å and 2.
+_NEIGHBOUR_WIDTHS_RHO = (1.0, 2.0, 4.0, 8.0, 16.0, 32.0)
+_NEIGHBOUR_SHRINKS = (0.5, 1.0, 2.0, 4.0, 8.0)
 # Depth slope. A straight microtubule tilted against the section normal travels
 # tan(tilt) × depth in-plane between two tips that lie ``depth`` apart in z (their summed
 # distance from the faces): the pair's "reach". The partner is expected a fitted fraction of
@@ -750,7 +737,26 @@ def _depth_slope(reach, along, weight, ratio):
     return fitted, bool(ratio / np.sqrt(total) < _SLOPE_MAX_SE and worth >= _SLOPE_MIN_PAIRS)
 
 
-def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neighbour_width_A):
+def _choose_neighbourhood(neighbour_kernel, rho, sums, resp, disp0, ri):
+    """The neighbourhood kernel and shrink whose shift, from the other reference ends' joins
+    (the kernel's diagonal is zero), predicts each candidate's offset best, weighted by how
+    likely the candidate is a join: over :data:`_NEIGHBOUR_WIDTHS_RHO` (spacings) and
+    :data:`_NEIGHBOUR_SHRINKS`. Ties go to the first, the narrowest and least shrunk."""
+    best = None
+    w_disp = sums.rows(resp[:, None] * disp0)
+    w_resp = sums.rows(resp)
+    for width in _NEIGHBOUR_WIDTHS_RHO:
+        kern = neighbour_kernel(width * rho)
+        num, den = kern @ w_disp, kern @ w_resp
+        for s in _NEIGHBOUR_SHRINKS:
+            shift = num / (den + s)[:, None]
+            miss = float((resp * ((disp0 - shift[ri]) ** 2).sum(1)).sum())
+            if best is None or miss < best[0]:
+                best = (miss, kern, s)
+    return best[1], best[2]
+
+
+def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg):
     """Log likelihood ratio *same microtubule* vs *unrelated* for every (ref, mov) pair.
 
     Fitted by soft expectation-maximisation on this interface alone. Each end may also have
@@ -761,8 +767,10 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
     then on the switch stays on and every remaining round uses its own fitted value, which
     can itself be 0. If no round finds it determined, the result is the one without the term.
 
-    :return: ``(log_ratio, along_ratio, depth_slope)``; ``log_ratio`` is ``-inf`` outside the
-        candidate set (in-plane offset above ``search_radius_A`` or 3D angle above
+    :return: ``(log_ratio, along_ratio, depth_slope, offset_sd, offset_growth)`` (the last two:
+        the fitted offset spread at the face, Å, and its growth per Å of summed tip depth,
+        ``s(depth)^2 = offset_sd^2 + (offset_growth * depth)^2``); ``log_ratio`` is ``-inf``
+        outside the candidate set (in-plane offset above ``search_radius_A`` or 3D angle above
         ``max_angle_deg``).
     """
     n, m = len(ref), len(mov)
@@ -783,7 +791,7 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
     angle = np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0)))  # both directions point +Z
     near = (np.linalg.norm(disp_raw, axis=1) <= search_radius_A) & (angle <= max_angle_deg)
     if not near.any():
-        return np.full((n, m), -np.inf), _ALONG_START, 0.0
+        return np.full((n, m), -np.inf), _ALONG_START, 0.0, np.nan, np.nan  # nothing fitted
     ri, mi, disp_raw, angle = ri[near], mi[near], disp_raw[near], angle[near]
     sums = _PairSums(ri, mi, n, m)
 
@@ -815,8 +823,13 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
 
     # Neighbour kernel over the reference ends (leave-one-out: zero diagonal).
     sq = ((P[:, None, :] - P[None, :, :]) ** 2).sum(2)
-    kernel = np.exp(-sq / (2.0 * neighbour_width_A**2))
-    np.fill_diagonal(kernel, 0.0)
+
+    def neighbour_kernel(width):
+        k_ = np.exp(-sq / (2.0 * width**2))
+        np.fill_diagonal(k_, 0.0)
+        return k_
+
+    kernel = shrink = None  # chosen at _NEIGHBOUR_START
 
     s0, kappa, s_angle, ratio = 300.0, 0.2, 12.0, _ALONG_START
     slope, use_slope = 0.0, False
@@ -861,10 +874,12 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
             if use_slope:
                 slope = fitted
                 disp0 = disp_raw - slope * reach[:, None] * along_unit
+        if it == _NEIGHBOUR_START:
+            kernel, shrink = _choose_neighbourhood(neighbour_kernel, rho, sums, resp, disp0, ri)
         if it >= _NEIGHBOUR_START:
             # Offset relative to the neighbours' expected shift (shrunk towards zero).
             num = kernel @ sums.rows(resp[:, None] * disp0)
-            shift = num / (kernel @ sums.rows(resp) + _NEIGHBOUR_SHRINK)[:, None]
+            shift = num / (kernel @ sums.rows(resp) + shrink)[:, None]
             disp = disp0 - shift[ri]
             cand = np.linalg.norm(disp, axis=1) <= search_radius_A
         else:
@@ -933,7 +948,7 @@ def _continuation_log_ratio(ref, mov, rho, search_radius_A, max_angle_deg, neigh
     )
     out = np.full((n, m), -np.inf)
     out[ri[cand], mi[cand]] = log_ratio[cand]
-    return out, ratio, slope
+    return out, ratio, slope, s0, kappa
 
 
 def _assign_positive(log_ratio) -> list[tuple[int, int, float]]:
@@ -961,7 +976,6 @@ def decide_joins(
     *,
     search_radius_A: float = 2500.0,
     max_angle_deg: float = 60.0,
-    neighbour_width_A: float = 2000.0,
 ):
     """
     Decide which boundary ends continue across the gap (see the module docstring).
@@ -976,22 +990,25 @@ def decide_joins(
     :param rho: endpoint spacing; sets the dedupe radius and a floor on the offset spread.
     :param search_radius_A: candidate partners lie within this in-plane distance (Å).
     :param max_angle_deg: and within this 3D angle between travel directions.
-    :param neighbour_width_A: width of the Gaussian neighbourhood for the shared-shift term.
     :return: a :class:`MatchResult` as :func:`match_sections`; its ``confidence`` also
         carries ``along_ratio``, the learned along/sideways slack ratio, and
         ``depth_slope``, the fraction of ``tan(tilt) ×`` the two tips' summed depth by
         which partners were expected further along the microtubule in the last round (0 when
-        no round found it determined, or when the last fit was not above 0). Both are absent
-        when a side has no ends.
+        no round found it determined, or when the last fit was not above 0), and the fitted
+        offset spread ``offset_sd`` (Å at the face) with its growth with depth
+        ``offset_growth``. All are absent when a side has no ends.
     """
     ref = dedupe_endpoints(ref_endpoints, rho)
     mov = dedupe_endpoints(mov_endpoints, rho)
     if not len(ref) or not len(mov):
         return _result([], ref, mov, rho)
-    log_ratio, along_ratio, depth_slope = _continuation_log_ratio(
-        ref, mov, rho, search_radius_A, max_angle_deg, neighbour_width_A
+    log_ratio, along_ratio, depth_slope, offset_sd, offset_growth = _continuation_log_ratio(
+        ref, mov, rho, search_radius_A, max_angle_deg
     )
     out = _result(_assign_positive(log_ratio), ref, mov, rho)
     out.confidence["along_ratio"] = float(along_ratio)
     out.confidence["depth_slope"] = float(depth_slope)
+    if np.isfinite(offset_sd) and np.isfinite(offset_growth):
+        out.confidence["offset_sd"] = float(offset_sd)
+        out.confidence["offset_growth"] = float(offset_growth)
     return out

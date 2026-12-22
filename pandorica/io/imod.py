@@ -379,7 +379,8 @@ def check_model_on_volume(
     rotation more than 0.01° from the volume's tilt angles, or a pixel spacing more than 1%
     off, unless either spacing is a placeholder), or when any microtubule point lies more
     than one voxel outside the volume in X or Y, or beyond a Z face by more than a quarter of
-    the volume's thickness (points beyond a Z face by less are kept, with a note).
+    the volume's thickness (points beyond a Z face by less are left to loading, which cuts
+    them at the face: :func:`pandorica.stitch.dataset.clip_to_volume`).
 
     :param vol: the volume, with ``dims``, ``spacing``, ``imod_origin`` and ``tilt_angles``.
     :return: notes for the log.
@@ -420,7 +421,7 @@ def check_model_on_volume(
         from pandorica.io.volume import points_outside
 
         nz, ny, nx = vol.dims
-        n_out, _, _ = points_outside(index_from_model(np.vstack(pts)), vol.dims)
+        n_out, _ = points_outside(index_from_model(np.vstack(pts)), vol.dims)
         n_all = sum(len(p) for p in pts)
         if n_out:
             raise ImodFormatError(
