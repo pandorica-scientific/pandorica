@@ -113,17 +113,18 @@ one, whose cut stays "not joined".
     cubes of the x spacing stops the run naming `--force-pixel-size`, and the warning about
     voxels that are not cubes names the axis that differs. A half-precision volume is flipped
     only with a constant it holds exactly (0 to 1023).
-  * *🗑️ Removed*: the `allow_scale` and `lambda_scale` settings of `run_stitch` (a scale per
-    section in the pose solve, off by default and never used). The poses of a stack without
-    volumes are rigid (no scale per section); with volumes the image's x/y stretch is kept as
-    before. A bundle that names the two settings still replays: the replay drops a setting it
-    does not know, with a note. Also rules behind switches nothing turned on: smoothing whole
-    chains at the end (`SMOOTH_AT_START = False`), the fixed join neighbourhood
-    (`decide_joins(neighbour_width_A=...)`), the fixed stretch gate of the rescue, and the
-    least-squares pose solve of stacks without volumes (it returned the chained poses
-    unchanged); and code nothing used: the scale option of the rotation search, four helpers
-    and six unused return values. `--use-gpu` is a plain on/off flag, on by default (`--use-gpu`
-    and no flag already did the same); a bundle from an older version that records
+  * *🗑️ Removed*: the `allow_scale` and `lambda_scale` settings of `run_stitch` and their flags
+    `--allow-scale/--no-allow-scale` and `--lambda-scale` (a scale per section in the pose
+    solve, off by default and never used): drop them from scripts, as `pandorica stitch` now
+    stops on them. The poses of a stack without volumes are rigid (no scale per section); with
+    volumes the image's x/y stretch is kept as before. A bundle that names the two settings
+    still replays: the replay drops a setting it does not know, with a note. Also rules behind
+    switches nothing turned on: smoothing whole chains at the end (`SMOOTH_AT_START = False`),
+    the fixed join neighbourhood (`decide_joins(neighbour_width_A=...)`), the fixed stretch gate
+    of the rescue, and the least-squares pose solve of stacks without volumes (it returned the
+    chained poses unchanged); and code nothing used: the scale option of the rotation search,
+    four helpers and six unused return values. `--use-gpu` is a plain on/off flag, on by default
+    (`--use-gpu` and no flag already did the same); a bundle from an older version that records
     `use_gpu = None` replays with it on, with a note.
   * *⚠️ Known issues*: removing the points outside the volume raises the tip gap on MaleMeiosis
     (132 → 151 Å before and after that change alone) and on the curated stack (98 → 112 Å), and

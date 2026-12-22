@@ -293,6 +293,10 @@ def check_contrast(
     for k in report.flipped:
         s = sections[k]
         s.contrast_pivot = report.pivots[k] = pivot(k)
-        if s._volume is not None:
-            s._volume = flip_values(s._volume, s.contrast_pivot)
+        vol = s._volume
+        if vol is not None and vol.flags.writeable:  # in place, a slice at a time: no copy
+            for i in range(len(vol)):
+                vol[i] = flip_values(vol[i], s.contrast_pivot)
+        elif vol is not None:
+            s._volume = flip_values(vol, s.contrast_pivot)
     return report

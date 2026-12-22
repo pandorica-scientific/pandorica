@@ -573,9 +573,11 @@ def run_stitch(
     :param cut_vertical_jog_rho: cut a NEAR-VERTICAL matched pair from chaining when its
         lateral jog (after the pose, before the warp) is too large. Such pairs have no reliable
         in-plane direction to judge them by; a large jog means two different microtubules were
-        joined. ``None`` (default): too large is what the join decision's own fitted offset
-        spread, at the pair's depth, gives a chance below 0.001, and at least 2 ρ (on a healthy
-        stack no near-vertical pair clears it); a number: more than this many ρ; ``0``: off.
+        joined. Not given (the default): the limit comes from each cut, about 11 times the
+        offset spread the join decision fitted there, at the pair's depth (a 1-in-1,000
+        chance), and never below 2 ρ, the fixed default before 1.17.0; on a healthy stack no
+        near-vertical pair reaches it. A number fixes the limit at that many ρ (2 gives the old
+        rule); ``0`` turns the cut off.
     :param cpd_coarse: CPD multi-seed coarse rotation search (decoy-/±90°-robust).
     :param refine_tracks: clean the microtubule tracks (on by default). Before the joins,
         each section graph loses exact copies, very short pieces and pieces lying on another
@@ -928,7 +930,11 @@ def _run_stitch(
                 (_say if contrast.suspects else _dev)(f"  {line}")
             if contrast.flipped:
                 flipped = ", ".join(ds.names[k] for k in contrast.flipped)
-                journal.warn(f"{flipped}: stored with the stack's contrast inverted; read flipped")
+                journal.warn(
+                    f"{flipped}: stored with the stack's contrast inverted (its faces lean bright "
+                    "where the others lean dark, and the images match its neighbours better "
+                    "flipped); read flipped. Check its seams in the stitched volume"
+                )
             if sharing is not None:
                 sharing.contrast_checked(ds)
     mode = "MT-based" if use_mt else "image-only"

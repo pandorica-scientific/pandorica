@@ -176,7 +176,8 @@ def test_a_stack_of_one_contrast_is_read_as_stored():
 
 def test_an_inverted_section_is_found_confirmed_and_read_flipped():
     ds = _stack(inverted=(1,))
-    stored = ds.sections[1]._volume.copy()
+    in_memory = ds.sections[1]._volume
+    stored = in_memory.copy()
     report = _check(ds)
     assert report.suspects == [1] and report.flipped == [1]
     support_stored, support_flipped = report.support[(1, 1)]
@@ -184,6 +185,7 @@ def test_an_inverted_section_is_found_confirmed_and_read_flipped():
     s = ds.sections[1]
     assert s.contrast_pivot == report.pivots[1]
     assert np.array_equal(s._volume, flip_values(stored, s.contrast_pivot))
+    assert np.shares_memory(s._volume, in_memory)  # flipped in place: no second copy
     line = report.lines(ds.names)[0]
     assert "s1 has dense parts bright (most sections dark)" in line
     assert "read flipped, v -> 255 - v" in line

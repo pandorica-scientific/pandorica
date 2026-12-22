@@ -21,7 +21,7 @@ sweep of every other fixed number.
 
 ## Why
 
-Four `--share` cases from an outside lab (1.15.0) showed three faults. Each was measured with a
+Four cases that users shared with `--share` (1.15.0) showed three faults. Each was measured with a
 patch on the cases' own data (scripts in `scratch-workspace/user-cases-eval/`).
 
 1. **The pose rescue keeps the shift of the moving section's own frame.** It turns the moving
@@ -353,7 +353,7 @@ better: cuts whose faces agree worse / better than with the pose alone by more t
 The miss of item 5 is the warp's own. Where the image check refuses the warp (case 3: 18 of 26
 cuts), the joined pairs keep the pose's offset (case 3: about 6 face px): the microtubules and
 the image disagree there, and item 5 sides with the image. Which one is wrong at case 3 is not
-known; wrong joins near the spindle poles are the suspect, not checked.
+known; wrong joins in its densest regions are the suspect, not checked.
 
 After the fill (`warp_after_fill.py`), the mean agreement over the pose alone goes from today's
 +0.010 to +0.034 (curated), +0.040 to +0.058 (MaleMeiosis), +0.034 to +0.054 (FemalePN), +0.063

@@ -234,6 +234,8 @@ class Section:
 
         vol = open_volume_file(self.image_path, downscale=downscale)
         self.origin = np.asarray(vol.origin, dtype=float)
+        # the flip first: it undoes an inversion of the values the file stores, exactly, so the
+        # resampling then interpolates the true values
         if self.contrast_pivot is not None:
             from pandorica.stitch.contrast import InvertedVolume
 
