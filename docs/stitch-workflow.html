@@ -371,10 +371,10 @@ my_stack/                       the same with MRC and IMOD
     <ul>
       <li><strong>The graphs are loaded at once.</strong> A graph is a table with one row per traced point: the number of its microtubule and the point's x, y and z in ångström (Å; 10 Å are 1 nm). IMOD models count in pixels and are turned into ångström with the pixel size.</li>
       <li><strong>The pixel size must be known.</strong> Amira files and most MRC files record it. A TIFF stack does not, so it is given with <code>--pixel-size</code>. A file that records a value more than 1% away from the one given stops the run. A file whose recorded value is wrong can be overruled with <code>--force-pixel-size</code>, which replaces the value of every file; the graphs of Amira files are already in ångström and are not changed.</li>
-      <li><strong>Each graph must belong to its volume.</strong> A point more than one voxel outside its volume in x or y, or more than a quarter of the thickness above or below it, stops the run. An Amira graph is first moved by minus the x, y origin of its volume, which is not zero for a volume cropped in Amira; the log notes the move. An IMOD model is also compared with what it records about its image (pixel size, rotation, cut-out offset, flip), and a model drawn on another image stops the run with the IMOD command that converts it.</li>
-      <li><strong>Points outside the volume are removed.</strong> Traced lines often run a little past a trimmed volume. The tomogram has no data there, so each microtubule is cut where its line leaves the volume, and one that lies wholly outside is removed. A microtubule that leaves and comes back keeps its longest part inside; a neighbouring part is joined back to it along the face when it is at least as long as 95% of the stack's overshoots. The log, the record and the report count what was cut.</li>
+      <li><strong>Each graph must belong to its volume.</strong> With an MRC or TIFF volume, a graph point more than one voxel outside the volume in x or y, or more than a quarter of the thickness above or below it, stops the run; if the graph fits once the voxels are read as cubes, the message names <code>--force-pixel-size</code>. With an Amira volume there is no such stop: points outside are removed (next item), and a section that loses more than half its microtubules this way gets a warning, as its graph may belong to another volume. An Amira graph of an Amira volume is moved by minus the x, y origin of its volume, which is not zero for a volume cropped in Amira, unless more of its points fit drawn from the volume's first voxel (a graph made for a copy without the origin); the log notes which. An IMOD model is also compared with what it records about its image (pixel size, rotation, cut-out offset, flip), and a model drawn on another image stops the run with the IMOD command that converts it.</li>
+      <li><strong>Points outside the volume are removed.</strong> Traced lines often run a little past a trimmed volume. The tomogram has no data there, so each microtubule is cut where its line leaves the volume, and one that lies wholly outside is removed. A microtubule that leaves and comes back keeps its longest part inside; a neighbouring part is joined back to it along the face when it is longer than 95% of the stack's overshoots (the 95th percentile of their lengths). A point without a position (not a number) is dropped on its own. The log, the record and the report count what was cut.</li>
       <li><strong>No data.</strong> A pixel of value 0 counts as no data in the image steps. In a volume of decimal values, a pixel that is not a number (NaN) or infinite is read as 0.</li>
-      <li><strong>One pixel size for the stack.</strong> The pixel size most volumes share is the stack's (on a tie, the finest). A volume of another pixel size, or whose voxels are not cubes (z spacing unlike x and y), is read resampled to cubes of it as its slices are read, with a note in the log. Voxels that are not cubes also get a warning, with the section's thickness both ways beside its graph's: a wrong z spacing in a header stretches the section, and <code>--force-pixel-size</code> reads cubes. An MRC axis the header leaves uncalibrated is taken as x's, with a note. Two sizes count as the same when they put the far edge of the volume less than half a voxel apart. The graphs are in ångström and stay as they are.</li>
+      <li><strong>One pixel size for the stack.</strong> The pixel size most volumes share is the stack's (on a tie, the finest). A volume of another pixel size, or whose voxels are not cubes (z spacing unlike x and y), is read resampled to cubes of it as its slices are read, with a note in the log. Voxels that are not cubes also get a warning that names the axis that differs, for z with the section's thickness both ways beside its graph's: a wrong spacing in a header stretches the section, and <code>--force-pixel-size</code> reads cubes. An MRC axis the header leaves uncalibrated is taken as x's, with a note. Two sizes count as the same when they put the far edge of the volume less than half a voxel apart. The graphs are in ångström and stay as they are.</li>
       <li><strong>Contrast.</strong> Before the image step, the grey values of the faces it reads are checked: dense matter is dark in a tomogram as a rule, which gives each face a long dark tail. A section whose faces lean the other way than most sections' is read flipped, but only when its faces then match its neighbours' better; the log and the report say so. Flipped, a value v reads c − v, which undoes an inversion made the same way exactly, empty borders included: c is one of the constants files are inverted with (0, 255, 4095, 65535 and the other bit-depth maxima), the one that brings the section nearest the other sections' grey level. <code>stitch_record.json</code> names the flipped sections.</li>
       <li><strong>The volumes are not loaded here.</strong> Each later step reads only the slices it needs and lets them go again, so the run needs little memory.</li>
       <li><strong>The stack must be stored with z pointing up.</strong> The files, sorted by name, must go up through the sample, and inside every file z must rise the same way. Then the top face of one section meets the bottom face of the next. The run does not check this (see Known limits).</li>
@@ -400,8 +400,9 @@ my_stack/                       the same with MRC and IMOD
       <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
       <tbody>
         <tr><td>pixel_size</td><td class="v">from the files</td><td>Pixel size in Å for files that do not record one. A flag.</td></tr>
+        <tr><td>force_pixel_size</td><td class="v">not set</td><td>Pixel size in Å that replaces every file's own value. A flag; not together with <code>pixel_size</code>.</td></tr>
         <tr><td>imod_objects</td><td class="v">every open object</td><td>Which objects of the IMOD models are microtubules, for example <code>1,3</code>. A flag.</td></tr>
-        <tr><td>beyond a face</td><td class="v">¼ of the thickness</td><td>How far above or below its volume a traced point may lie before the run stops.</td></tr>
+        <tr><td>beyond a face</td><td class="v">¼ of the thickness</td><td>How far above or below an MRC or TIFF volume a traced point may lie before the run stops. With an Amira volume the points are removed instead.</td></tr>
       </tbody>
     </table>
     </div>
@@ -413,7 +414,7 @@ my_stack/                       the same with MRC and IMOD
 <section class="step" id="step-2" data-role="mt">
   <div class="step-head">
     <span class="num">2</span>
-    <div><h2>Clean the section graphs</h2><p class="key"><span class="sw mt"></span>Read from the microtubules; on by default (since 1.13.0)</p></div>
+    <div><h2>Clean the section graphs</h2><p class="key"><span class="sw mt"></span>Read from the microtubules; on by default</p></div>
   </div>
   <p class="short">Before any cut is matched, remove what was traced wrongly in each section, smooth small jerks, and join microtubules that were traced as two pieces deep inside a section.</p>
   <div class="block">
@@ -551,7 +552,7 @@ my_stack/                       the same with MRC and IMOD
       <li><strong>Shift.</strong> Fewer than 12 cells agree, or fewer than 12% of them. The shift is set to zero and the rotation is kept.</li>
       <li><strong>Stretch.</strong> The fitted stretch lies outside 0.75 to 1.33, along one axis or in area. It is refused, and the plain rotation and shift stand.</li>
     </ul>
-    <p>All three are written to <code>stitch_log.txt</code> as <code>NEEDS REVIEW</code>. Sign and shift also show in the terminal as <code>REVIEW (verify visually)</code>.</p>
+    <p>All three are written to <code>stitch_log.txt</code> as <code>NEEDS REVIEW</code>. In the terminal the cut's line is marked <code>!</code> (unsure, or too few image patches agreed), and the report page lists it under what to check.</p>
   </div>
   <div class="block">
     <h3>Numbers we use</h3>
@@ -624,7 +625,7 @@ my_stack/                       the same with MRC and IMOD
         <tr><td>w_dist</td><td class="v">0.7</td><td>Weight of distance against direction in the cost.</td></tr>
         <tr><td class="p">smoothness limits</td><td class="v">45°, 60°</td><td>The one-fibre check: direction against direction, and the line between the tips against the direction.</td></tr>
         <tr><td>max_resid_rho</td><td class="v">2 ρ</td><td>Largest distance from the common move.</td></tr>
-        <tr><td>_BOOTSTRAP_MAX_PASSES, _MIN_GAIN</td><td class="v">6, 0.01</td><td>Most passes, and the smallest gain that keeps the loop going.</td></tr>
+        <tr><td>_BOOTSTRAP_MAX_PASSES, _BOOTSTRAP_MIN_GAIN</td><td class="v">6, 0.01</td><td>Most passes, and the smallest gain that keeps the loop going.</td></tr>
       </tbody>
     </table>
     </div>
@@ -795,6 +796,7 @@ my_stack/                       the same with MRC and IMOD
         <tr><td class="p">smoothing ladder</td><td class="v">0, 1, 5, 20, 100</td><td>Tried in this order, in units of ρ.</td></tr>
         <tr><td>_CV_SMOOTHINGS, _CV_FOLDS</td><td class="v">0 to 500, 3</td><td>Smoothings the left-out joins choose from for the last warp (then × 5 up to 1,000,000), and the number of groups left out in turn.</td></tr>
         <tr><td>_SOFTEN_FACTOR, _SOFTEN_ROUNDS</td><td class="v">10, 10</td><td>How much less closely a softened pair is followed each time, and the most refits.</td></tr>
+        <tr><td>_FACE_MIN_Z</td><td class="v">0.25</td><td>The flattest slant a tip is moved along: 4 sideways for 1 in depth. A pair lying nearer the face gets this slant.</td></tr>
         <tr><td>_FACE_SHARE_MAX</td><td class="v">1.5</td><td>Largest share of the slant by which a tip is moved to its face.</td></tr>
         <tr><td>_CHECK_Z</td><td class="v">1.645</td><td>How many times the noise the faces must agree worse before the image refuses a warp.</td></tr>
         <tr><td>warp_tangent_weight</td><td class="v">0.4</td><td>Strength of the pull on the directions; 0 turns it off. A flag.</td></tr>
@@ -819,7 +821,7 @@ my_stack/                       the same with MRC and IMOD
     <table>
       <thead><tr><th>Check</th><th>Passes when</th><th>Needed for</th></tr></thead>
       <tbody>
-        <tr><td>The warp is safe</td><td>det J ≥ 0.05 and curl within 0.3</td><td>Accepted. The warp is applied.</td></tr>
+        <tr><td>The warp is safe</td><td>det J ≥ 0.05 and curl within 0.3, and the image check of step 7 did not refuse it</td><td>Accepted. The warp is applied.</td></tr>
         <tr><td>Enough tips are joined</td><td>joins ÷ the smaller of the two tip counts ≥ 30%</td><td>Accepted and connected.</td></tr>
         <tr><td>The joins move together</td><td>spread of the join shifts ≤ 2.5 ρ</td><td>Accepted and connected.</td></tr>
         <tr><td>The directions continue</td><td>reported, with 20° as a guide</td><td>Nothing. Tips that cross the cut steeply have unreliable directions in the plane, so this number misled on real data.</td></tr>
@@ -833,9 +835,9 @@ my_stack/                       the same with MRC and IMOD
       <li><strong>Accepted</strong> means all three checks pass. Otherwise the cut is flagged and its reasons are logged.</li>
       <li><strong>Connected</strong> means the two checks on the joins pass. Only then are the microtubules of the two sections linked in the output graph. The warp check is not needed for that. If the tips join well but the warp is too twisty to apply, the sections are still connected and that cut keeps the pose from step 4.</li>
       <li><strong>Too few tips.</strong> A cut with fewer than 2 tips on a face, or fewer than 2 joins, is treated as image-only: accepted, not connected, no microtubule warp. Step 10 covers it.</li>
-      <li><strong>One last filter for steep microtubules.</strong> A join between two nearly vertical tips has no usable direction in the plane to judge it by. If its shift differs from the median of its 8 nearest joins by more than the cut's own joins make plausible, it is dropped from the list used to link microtubules. The limit comes from the spread of offsets that step 6 fitted on this cut, at the depth of the pair: a step that large has a chance below 0.001. It has still helped to shape the warp.</li>
+      <li><strong>One last filter for steep microtubules.</strong> A join between two nearly vertical tips has no usable direction in the plane to judge it by. If its shift differs from the median of its 8 nearest joins by more than the cut's own joins make plausible, it is dropped from the list used to link microtubules. The limit is about 11 times the spread of offsets that step 6 fitted on this cut, at the depth of the pair: a step that large has a 1-in-1,000 chance. It is never below 2 ρ, the fixed limit used before, so it can only allow longer steps than the fixed limit did; it changed no join on the four test stacks. A dropped join has still helped to shape the warp.</li>
     </ul>
-    <p>In the terminal each cut gets one line, starting with a mark: <code>✓</code> joined, <code>!</code> joined with something worth knowing (the microtubules' rotation used in place of the image's, the warp left out, or joins refused by the crossing guard), <code>✗</code> not joined. The percentage is the share of joined tips from the table above: green from 50 %, yellow from 30 %, red under 30 %, where the cut is not joined. The values here are examples.</p>
+    <p>In the terminal each cut gets one line, starting with a mark: <code>✓</code> joined, <code>!</code> joined with something worth knowing (the microtubules' rotation used in place of the image's, the shift moved by the rescue, the warp left out as too twisty or because the faces agree better without it, the warp following a few joins less closely, or joins refused by the crossing guard), <code>✗</code> not joined. The percentage is the share of joined tips from the table above: green from 50 %, yellow from 30 %, red under 30 %, where the cut is not joined. The values here are examples.</p>
 <pre>  ✓ sec01 → sec02   joined · 84% matched
   ! sec02 → sec03   joined · 61% matched · warp left out (too twisty); the volume keeps the rotation and shift
   ✗ sec03 → sec04   not joined · 12% matched · low match fraction (0.12 &lt; 0.3)</pre>
@@ -849,7 +851,7 @@ my_stack/                       the same with MRC and IMOD
       <tbody>
         <tr><td>qc_min_match_fraction</td><td class="v">0.3</td><td>Smallest share of joined tips. Also the trigger of step 9.</td></tr>
         <tr><td>qc_max_shift_incoherence_rho</td><td class="v">2.5 ρ</td><td>Largest spread of the join shifts.</td></tr>
-        <tr><td>cut_vertical_jog_rho</td><td class="v">not set</td><td>The filter for steep microtubules. Not set: the limit comes from the fitted spread of the cut, and is at least 2 ρ. A number fixes the limit in ρ; 0 turns the filter off. A flag.</td></tr>
+        <tr><td>cut_vertical_jog_rho</td><td class="v">not set</td><td>The filter for steep microtubules. Not set: the limit is about 11 times the fitted offset spread of the cut (a 1-in-1,000 chance), and at least 2 ρ. A number fixes the limit in ρ; 0 turns the filter off. A flag.</td></tr>
       </tbody>
     </table>
     </div>
@@ -874,7 +876,7 @@ my_stack/                       the same with MRC and IMOD
       <ul>
         <li><strong>When.</strong> The share of paired tips in the first pass of step 5, or the share of joined tips after step 6, is under 30%, or the image step found too few agreeing patches to trust its pose (its shift was dropped). There a wrong pose need not pair few tips: on evenly spread, straight microtubules a rotation 78&deg; off still paired half of them.</li>
         <li><strong>What.</strong> The rotation is estimated again from the tips alone, with a point-matching method (Coherent Point Drift) started from 12 different angles. A rigid move is then fitted from the pairs.</li>
-        <li><strong>The shift vote.</strong> A right rotation can still sit far off to one side. Every offset between an upper and a lower tip within 15,000 Å is counted in bins of 100 Å. A peak at least 3 times the background, away from zero, gives a shift on which many tips agree. The image pose and the microtubule pose are each tried once more, moved by it.</li>
+        <li><strong>The shift vote.</strong> A right rotation can still sit far off to one side. Every offset between an upper and a lower tip within 15,000 Å is counted in bins of 100 Å. A peak at least 3 times the background, away from zero, gives a shift on which many tips agree. This is only a first filter: two unrelated faces pass it too, and what decides is whether the moved pose then joins clearly more tips. The image pose and the microtubule pose are each tried once more, moved by it.</li>
         <li><strong>Kept if.</strong> Each candidate goes through steps 5 and 6. The best one is kept when it joins more of the tips than the image pose does, by at least 10 percentage points, and makes at least 4 joins. A voted shift must also beat the pose it was moved from by 5 points.</li>
         <li><strong>The stretch.</strong> The image's stretch is lost with the old pose. With at least 12 pairs a stretch is fitted from the microtubules. It is tried only where it predicts joins it was not fitted on better than rotation and shift alone, and kept when the pairing does not get worse.</li>
       </ul>
@@ -932,7 +934,7 @@ my_stack/                       the same with MRC and IMOD
       <li><strong>Match patches outside the mask.</strong> On a grid of 16 × 16 cells, find where each patch of the upper face lies on the lower one. A match is kept only if its correlation peak stands at least 4 standard deviations above the median of its map.</li>
       <li><strong>Check the matches.</strong> The whole-face shift, rotation, scale and shear are taken out, and each match is compared with its 8 nearest matches. It disagrees when it lies more than 3 times further from their median than they do, allowing 2 px of noise, or when its peak sits on the edge of the search region. Such a match is left out: a few false matches can pull the smooth fit far from the rest. Matches whose windows nearly coincide count as one.</li>
       <li><strong>Fit a second guarded warp</strong> from the matches that are left, with both tips of every join of step 8 added as points that must not move. The fill is therefore zero at the joins, and the two warps add up without working against each other.</li>
-      <li><strong>Keep the fill only if it helps.</strong> The cells are split like a chessboard. A fill fitted on the matches of one colour must make the face agree better on the cells of the other colour, by more than 1.645 times the noise, and by more than 4 fills fitted to the same matches with their directions scrambled. Otherwise the cut gets no fill (<code>not shown to help</code>).</li>
+      <li><strong>Keep the fill only if it helps.</strong> The cells are split like a chessboard. A fill fitted on the matches of one colour must make the face agree better on the cells of the other colour, by more than 1.645 times the noise, and by more than 4 fills fitted to the same matches with their directions scrambled reach at the same cut (their mean plus a margin). Otherwise the cut gets no fill (<code>not shown to help</code>).</li>
     </ol>
     <p>The sizes below are those of the 23.2 Å stacks, which the step was tuned on. On other stacks the window, the search radius, the mask, the noise allowance of the check and the depth of the face picture are scaled so that they cover the same physical size (on the 25.72 Å stacks: 9 slices, 58, 58 and 22 px); the 16 × 16 cells stay. With fewer than 4 matches a cut gets no fill, and so does a cut whose face is smaller than one window and its search on both sides, which happens only with a small field of view at fine pixels. The patches are compared by normalised cross-correlation unless <code>--method</code> says otherwise: <code>grad</code> compares edges, and <code>mi</code> uses mutual information and takes about twice as long.</p>
   </div>
@@ -1149,7 +1151,7 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
         <li>A rigid move is fitted for each cut. Then the moves are chained from the first section, which stays fixed. The poses are rigid: no scale per section.</li>
         <li>The joins are then found as on the default path: the loop of step 5, which repeats pairing and warp, starts from the tips after the rigid move, and step 6 decides.</li>
         <li>The clean-up of steps 2 and 11 and the crossing guard of step 6 run as on the default path.</li>
-        <li>Steps 7 and 8 run as on the default path. There is no fill. The run writes the graph, the record and the log.</li>
+        <li>Steps 7 and 8 run as on the default path. There is no fill. The run writes the graph, the record, the log and the report page.</li>
       </ul>
     </div>
     <div class="card">
@@ -1159,7 +1161,7 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
         <li>Step 4 runs as on the default path. Step 10 then runs over the whole face and is the only warp.</li>
         <li>There is no clean-up: it needs a graph for every section.</li>
         <li>The run starts with a warning: on a round or symmetric section the image alone may give a wrong rotation, so check the result by eye.</li>
-        <li>The run writes the volume, the record and the log. If some sections have graphs, a merged graph is written too, without joins across the cuts.</li>
+        <li>The run writes the volume, the record, the log and the report page. If some sections have graphs, a merged graph is written too, without joins across the cuts.</li>
       </ul>
     </div>
   </div>
@@ -1169,15 +1171,15 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
 <section class="plain" id="limits">
   <h2>Known limits</h2>
   <ul class="list">
-    <li><strong>Review marks change nothing.</strong> The marks of step 4 and the overall verdict are printed and logged, and the output is written the same way with or without them.</li>
+    <li><strong>Review marks change nothing.</strong> The marks of step 4 and the overall verdict are printed, logged and listed on the report page, and the output is written the same way with or without them.</li>
     <li><strong>Round sections with nothing distinctive in them.</strong> The image can pick a wrong rotation there. With microtubules, step 9 catches it. Without them, check by eye.</li>
-    <li><strong>The slant share is a fitted correction.</strong> It was chosen and measured on the one curated stack, where it ranged from 0.14 to 1.00 between cuts. It is not a property of the sample. One of the eight release checks of 1.10.0 failed on one cut of another stack, by less than its noise.</li>
+    <li><strong>The slant share is a fitted correction.</strong> It was chosen and measured on the one curated stack, where it ranged from 0.14 to 1.00 between cuts. It is not a property of the sample.</li>
     <li><strong>Each warp is tested alone.</strong> The export adds the microtubule warp and the fill of a cut. Their sum is not tested.</li>
-    <li><strong>Some file checks are not made.</strong> The row order Amira uses for TIFF stacks is not checked (an Amira graph on a TIFF stack gets a note). A stack whose sections are all stored with inverted contrast is not noticed: the contrast check compares each section with most of the others. The image steps were tested on 8- and 16-bit values, not on signed or decimal values with negative numbers. IMOD models are not converted between images; IMOD's <code>imodtrans</code> does that.</li>
+    <li><strong>Some file checks are not made.</strong> The row order Amira uses for TIFF stacks is not checked (an Amira graph on a TIFF stack gets a note). A stack whose sections are all stored with inverted contrast is not noticed: the contrast check compares each section with most of the others. The image steps were tested on 8- and 16-bit values and, on one altered demo stack, on decimal values with negative numbers; signed whole-number values were not tested. IMOD models are not converted between images; IMOD's <code>imodtrans</code> does that.</li>
     <li><strong>A stack in another format can stitch slightly differently.</strong> IMOD stores traced points with fewer digits than Amira. On the curated stack that alone changed one choice of the fill at one cut, and so the volume in places. The joins and the poses stayed the same.</li>
     <li><strong>A section stored upside down is not noticed.</strong> The run always compares the top face of one section with the bottom face of the next, and it tries rotations only, never a mirror image. In a test on the curated stack with one section turned over, both of its cuts came out with a rotation near 180° and no joins at all, and were marked for review. No message names the cause, and there is no option to flip a section.</li>
     <li><strong>The image steps count in pixels.</strong> The sizes of step 4 follow the size of the face in pixels, and the fill of step 10 uses a fixed number of cells, 16 × 16. On a face twice as wide the fill has half as many cells per micrometre. Everything on the microtubule side is measured in nanometres or in ρ.</li>
-    <li><strong>Without images, some stacks still get fewer joins.</strong> The graphs-only path repeats pairing and warp as the default path does, and on two of the three other test stacks it finds as many joins as with images, or nearly (1,053 and 1,053; 10,323 and 10,552; measured on 1.12.0, EXP-010). On the third it finds 129 where the default path finds 162. On one cut of a large stack it finds 975 where the default path finds 1,063: no safe warp could be fitted on the joins of its second decision, so the loop ended there. The log marks such a cut with <code>(warp refused)</code> after its number of decisions.</li>
+    <li><strong>Without images, some stacks still get fewer joins.</strong> The graphs-only path repeats pairing and warp as the default path does, and on two of the three other test stacks it finds as many joins as with images, or nearly (1,053 and 1,053; 10,323 and 10,552; EXP-010). On the third it finds 129 where the default path finds 162. On one cut of a large stack it finds 975 where the default path finds 1,063: no safe warp could be fitted on the joins of its second decision, so the loop ended there. The log marks such a cut with <code>(warp refused)</code> after its number of decisions.</li>
     <li><strong>The joins found without images are not scored.</strong> They are on stacks without a ground truth; most of them are joins that the run with images also makes, which shows agreement and not correctness.</li>
     <li><strong>The clean-up's limits are fixed.</strong> They were set from hand-reviewed cases on the four test stacks and are constants, not flags; <code>--no-refine-tracks</code> turns the whole clean-up off. The rule for a piece lying on another has a thin margin: in the review, an overlap measured a median distance of 95 Å and a pair that was rightly kept 107 Å.</li>
     <li><strong>A join across a missing section follows the image only at full resolution.</strong> With <code>--downscale</code> above 1, or without the volume, it stays a straight step; <code>RefineJoin</code> = 2 marks its two ends for review. The image check finds a missing filament, not a wrong partner: a join to the wrong filament nearby can match the image well.</li>

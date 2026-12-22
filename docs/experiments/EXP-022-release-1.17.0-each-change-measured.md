@@ -8,7 +8,7 @@
   four cases that users shared with `--share` (79 cuts), rerun from their bundles. Cases are named
   by number only. Simulated: 30 altered copies of a small demo specimen (three sections of
   640 × 640 pixels at 25 Å, 149 microtubules across each cut) whose true poses and joins are known.
-- **Code:** branch `fix/user-cases-2026-12`, commit `8dd1dc5` (1.16.0) and the working tree after
+- **Code:** branch `release/1.17.0`, commit `c9e8dbb` (1.16.0) and the working tree after
   it; every check ran on a frozen copy of the package taken when it started. Machine: Apple M1 Pro,
   10 cores, 32 GB; data on an external spinning disk. Scripts (local, not in git):
   `scratch-workspace/quickcheck/` (`quickcheck.py`, `LEDGER.md`), `scratch-workspace/user-cases-eval/`
@@ -26,7 +26,11 @@ sections of different sizes: which other inputs, unlike the test stacks, break t
 ## Setup
 
 - **The check of one change.** The change is built alone on top of the last kept state and run on
-  the full tier: the four test stacks stitched, and the four cases replayed. Measured per seam: how
+  one of two tiers. The quick tier (about 5 minutes): the curated stack, FemalePN and MaleMeiosis
+  stitched with `--refine-tracks`, and case 1 replayed up to the fill. The full tier (about 27
+  minutes): those plus Monopoles and cases 2 to 4, so the four test stacks stitched and the four
+  cases replayed. A change marked quick below was checked alone on the quick tier only; it was
+  then part of every later full run of the kept state. Measured per seam: how
   well the two faces agree as the export aligns them (normalised cross-correlation), the median gap
   between joined tips, the joined pairs, the warp and fill outcome; on the curated stack the joins
   against the reviewed truth (F1). A seam counts as better or worse when its faces' agreement
@@ -59,7 +63,7 @@ sections of different sizes: which other inputs, unlike the test stacks, break t
 | Image stretch kept only where it predicts held-out matches (against a similarity; against rotation and shift) | MIXED (quick); MIXED 9/11 | dropped |
 | Decision model's tail weight fitted per cut | MIXED: 10/16, curated correct 1,201 → 1,197 | dropped: on simulated joins with known tails the fit is biased |
 | Fill peak bar, rescue adoption by a count test, twist cap 1.0, image-shift gate from a decoy | MIXED, WORSE, MIXED, MIXED (quick) | dropped |
-| CPD outlier weight estimated by EM | not run: collapses to 0.01 with half the points decoys | dropped |
+| Outlier weight of the Coherent Point Drift (CPD) rotation search estimated by expectation-maximisation | not run: collapses to 0.01 with half the points decoys | dropped |
 
 Measured and left as they are: the direction window (150/1,000 Å gives 6.17° between the tips of a
 true join, the best pair 5.54°), the fill's outlier score (false matches 16–22, good ones at most
@@ -89,9 +93,10 @@ small face, so that cut ends "not joined" with a flag, not wrong.
 
 The real data hold none of these inputs. Every test stack and case has one pixel size and cubic
 voxels; no Amira volume has an x, y origin; no cut is one where the image step gave up (the fewest
-agreeing patches is 13%, the limit 12%). All 210 faces of the test stacks and cases are dark-tailed
-(dense matter dark; grey-value asymmetry −0.37 to −0.16, skew −1.48 to −0.50), so no section was
-ever stored inverted. Flipping a section of the curated stack lowers the image match at its cut
+agreeing patches is 13%, the limit 12%). The survey of the test stacks and cases counted 109
+sections, 218 faces: 210 are dark-tailed (dense matter dark; grey-value asymmetry −0.37 to −0.16,
+skew −1.48 to −0.50), 8 are too uniform to measure (asymmetry 0) and none leans bright, so no
+section was ever stored inverted. Flipping a section of the curated stack lowers the image match at its cut
 by 17–78%; flipping the inverted demo section raises it from 420 to 3,734.
 
 The input fixes together: IDENTICAL on the full tier. Removing the code behind switches nothing
@@ -117,6 +122,26 @@ vote):
 | The contrast check read each face twice (on a spinning disk) | once | IDENTICAL |
 | Code no run reaches: parameters, fields and helpers, and history in comments and docs | removed | IDENTICAL |
 
+### The second review
+
+With the pull request open, three more fresh reviewers on Fable read the whole branch again: the
+pipeline, the inputs, and the documents against the code. Each fix has a test that failed first;
+each that could change an output had its own full check against the kept state.
+
+| Finding | Fix | Check |
+|---|---|---|
+| The face fit gives a joined pair lying near the face (rising less than 1 in 4) the capped slope, 4:1, in a direction set by the sign of its tiny z part; such a pair also weighs about 100 times a slanted one in the share fit (on a test, a few of them pulled a cut's share from 1 to 0.64) | the share fitted only on the slanted pairs (the others still moved): **not shipped** | MIXED: 8 seams agree better and 6 worse, most where a fill was switched on or off (case 2, cut 20→21: 0.066 → 0.039); the curated joins the same, one curated seam's tip gap 148 → 165 Å; flagged for the maintainer |
+| (the same) | such a pair keeps its tips (slope 0), which also takes it out of the share fit: **not shipped** | MIXED, mostly worse: 13 seams better, 30 worse (23 agree worse, 7 tip gaps longer, on every test stack: FemalePN cut 12→13 74 → 99 Å); the curated joins the same. On real data the capped slope does better than none; flagged for the maintainer |
+| An Amira graph drawn from its volume's first voxel, not at the BoundingBox origin, lost every microtubule as outside the volume (1.15.0 loaded it) | the placement that fits more points is taken, with a note; a section that loses more than half its microtubules gets a warning | IDENTICAL, with the clean-ups below (one full check): the test stacks and cases hold none of these inputs; a test on each |
+| A coordinate that is not a number removed its whole microtubule and wrote NaN into the record | the point is dropped on its own | as above |
+| How far points lay outside was counted in x's spacing, plus half a voxel | in voxels of each axis, past the face (`voxels_beyond`) | as above |
+| An MRC whose z spacing put the graph outside stopped with no fix named; the warning about voxels that are not cubes compared z with x only | the message names `--force-pixel-size` when cubes fit; the warning names the axis that differs | as above |
+| A flipped half-precision volume: 65535 overflowed, and 4095 and up are not held exactly | only constants the type holds exactly (0 to 1023), the flip kept finite | as above |
+| The vote gate passes on two unrelated faces too | its docstring says so; what decides is the margins after it | no code change |
+| The jog limit can only allow longer jogs than the fixed one | the documents say so | no code change |
+| Tests that could not fail (a bound four times the value, `joined >= 0`, a planted shift on a bin edge, sizes on a rounding tie, a patch to a removed rule) | tightened | the suite |
+| Code no run reaches, a fallback for records no run writes, jargon in the command-line help, and stale or missing statements in the documents | removed or fixed | as above |
+
 ### 1.15.0 against 1.17.0
 
 The two faces agree better at 89 of the 101 seams (22 of the test stacks, 79 of the cases) and
@@ -129,4 +154,8 @@ and `dropped/`. Three proposals wait for the maintainer: choosing the fill's smo
 on the held-out half of the face; keeping a fill only in the regions where it helps (case 1, cut
 7→8: the fill raises the whole face 0.020 → 0.075 while it spoils the top-right quarter); and an
 image check on a shift-vote rescue at a cut that is not joined (case 3: one such move put the pose
-0.7 µm off on 21% of ends matched).
+0.7 µm off on 21% of ends matched). From the second review, also for the maintainer: the face fit's
+near-flat pairs (both fixes above came out mixed; `qc-faceflat-share-on-slanted-pairs.patch`,
+`qc-facekeep-flat-pairs-keep-tips.patch`); the shift vote's gate, which two unrelated faces also
+pass (what decides is the margins after it; it goes with the image check on a shift-vote rescue
+above); and the jog limit, which can only allow longer jogs than the fixed one did.

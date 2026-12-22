@@ -10,10 +10,12 @@
 Analytical tools for electron microscopy.
 
 Status (2026-12-22): version 1.17.0 is measured against one curated ground truth, an expert-reviewed
-five-section Amira stitch: the stitcher finds 98% of its microtubule joins (1,199 of 1,226; F1 0.94).
-Its track clean-up is checked against hand reviews of two more stacks (EXP-017), and each change in
-1.17.0 against four cases users shared with `--share` and 30 altered copies of a demo specimen whose
-poses and joins are known (EXP-022).
+five-section Amira stitch: the stitcher finds 98% of its microtubule joins (1,199 of 1,226), and 91%
+of the joins it makes are curated ones (F1 0.94; F1 is one number that combines the two shares).
+Its track clean-up is checked against hand reviews of two more stacks
+([EXP-017](docs/experiments/EXP-017-track-clean-up.md)), and each change in 1.17.0 against four cases
+users shared with `--share` and 30 altered copies of a demo specimen whose poses and joins are known
+([EXP-022](docs/experiments/EXP-022-release-1.17.0-each-change-measured.md)).
 More curated stacks are needed before the numbers can be called general. A new version is published to
 PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every package with a
 GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado). Open: how to
@@ -21,12 +23,13 @@ credit the Bepler group's origin of the stitching work.
 
 ## Bundled tools
 
-- **`pandorica.stitch`** — serial-section tomogram stitcher: image-driven
-  coarse→fine alignment — the image fixes each section's global pose (rotation,
-  shift, anisotropic stretch) and the microtubules drive only the fine residual
-  warp — with a diffeomorphism-guarded TPS warp, section poses chained from the
-  first section, and CPU/GPU volume export. Falls back to poses from the
-  microtubules alone when volumes are absent.
+- **`pandorica.stitch`** — serial-section tomogram stitcher. It aligns in two steps,
+  coarse then fine: the image fixes each section's pose (its rotation, its shift and a
+  stretch that may differ along x and y), and the microtubules then drive only the fine
+  warp that is left, a thin-plate spline (TPS): a smooth local bend, checked so that it
+  can neither fold nor swirl. The section poses are chained from the first section, and
+  the volume is exported on the processor or a graphics card. Without volumes, the poses
+  come from the microtubules alone.
   Plain-language tour: [`HOW_IT_WORKS.md`](pandorica/stitch/HOW_IT_WORKS.md).
   Dense reference: [`pandorica/stitch/README.md`](pandorica/stitch/README.md).
 

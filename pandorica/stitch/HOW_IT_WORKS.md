@@ -82,8 +82,8 @@ its job:
 - The **image** shows the whole slice at once, so it is the natural way to
   judge the big coarse move — including the knife squish, which is the same
   everywhere and easy to read from the overall picture.
-- The **microtubules** (tiny tube-shaped fibres scattered densely through the
-  cell) are the natural way to pin down the uneven local bend — they act like
+- The **microtubules** (MTs for short: tiny tube-shaped fibres scattered densely
+  through the cell) are the natural way to pin down the uneven local bend — they act like
   thousands of tiny survey markers, each saying "*this exact spot* moved
   here." Where there are no microtubules (often the corners), we fall back to
   matching the image content itself.
@@ -140,11 +140,11 @@ The log names each section's formats and pixel size, and where that pixel size c
 
 ```mermaid
 flowchart TB
-    A[Stack of sections<br/>image volumes: Amira, MRC or TIFF<br/>+ optional MT graphs: Amira or IMOD] --> R[Clean the traced microtubules<br/>copies, tiny pieces, overlaps,<br/>jerks, breaks inside a section]
+    A[Stack of sections<br/>image volumes: Amira, MRC or TIFF<br/>+ optional microtubule (MT) graphs: Amira or IMOD] --> R[Clean the traced microtubules<br/>copies, tiny pieces, overlaps,<br/>jerks, breaks inside a section]
     R --> B[1. COARSE — read the whole-slice move<br/>from the IMAGE:<br/>rotation + shift + stretch]
-    B --> C[2. Apply that same move<br/>to the microtubules too]
-    C --> D[3. FINE, at every cut —<br/>find the real microtubule tips,<br/>search the bend, then decide which tips join<br/>and undo joins that cross;<br/>image features fill the gaps]
-    D --> E[4. Check every joint<br/>QC certificate]
+    B --> C[Apply that same move<br/>to the microtubules too]
+    C --> D[2. FINE, at every cut —<br/>find the real microtubule tips,<br/>search the bend, then decide which tips join<br/>and undo joins that cross;<br/>image features fill the gaps]
+    D --> E[3. Check every joint<br/>quality-control certificate, QC]
     E -->|all pass| F[Stitched volume<br/>+ microtubules joined across the cuts,<br/>cleaned once more at the seams,<br/>in the input's file format]
     E -->|any fail| G[Flag for review<br/>never silently wrong]
 ```
@@ -272,18 +272,18 @@ needs a different kind of pairing:
 2. **Joining** microtubules wants only the right pairs. Many tips near a cut are
    *real ends*, microtubules that stop there, and must stay unjoined.
 
-So each cut is handled in two stages:
+So each cut is handled in two steps:
 
 ```mermaid
 flowchart LR
-    T[Tips near the cut<br/>within 100 nm] --> S1[Stage 1 · search the bend<br/>pair as many tips as the gates allow,<br/>bend, pair again]
-    S1 --> S2[Stage 2 · decide the joins<br/>same fibre, or an unrelated tip nearby?<br/>tips may stay unpaired]
+    T[Tips near the cut<br/>within 100 nm] --> S1[Step 1 · search the bend<br/>pair as many tips as the gates allow,<br/>bend, pair again]
+    S1 --> S2[Step 2 · decide the joins<br/>same fibre, or an unrelated tip nearby?<br/>tips may stay unpaired]
     S2 --> CG[Crossing guard<br/>undo joins that cross]
     CG --> W[Final bend<br/>from the joined pairs]
     W --> Q[QC certificate]
 ```
 
-**Stage 1 — search the bend.** We pair the stubs with **Hungarian matching** —
+**Step 1 — search the bend.** We pair the stubs with **Hungarian matching** —
 the math version of seating dinner guests so every guest gets exactly one chair
 and the total closeness is best. Distances are measured in **ρ units** (the
 typical spacing between fibres), and each stub's pointing direction counts too.
@@ -295,7 +295,7 @@ stops improving. There is only ever **one bend**: each time it is fitted afresh
 from where the stubs lay before any bending, so it changes whenever the pairs
 change and is never laid on top of an earlier bend.
 
-**Stage 2 — decide the joins.** In the frame stage 1 found, every candidate pair
+**Step 2 — decide the joins.** In the frame step 1 found, every candidate pair
 (a tip on each side, close enough and pointing roughly the same way) gets one
 question: *is this more likely the same microtubule, or an unrelated tip that
 happens to be nearby?* The answer weighs:
@@ -448,7 +448,7 @@ tips of every joined pair are held fixed, so the fill cannot pull a join apart.
 
 ---
 
-## Stage 4 — Check every joint (the QC certificate)
+## Stage 3 — Check every joint (the quality-control certificate, QC)
 
 Every section-to-section joint gets a small report card:
 
@@ -473,12 +473,16 @@ connection never forces a bad bend onto the volume.
 
 One last filter looks at joins between two near-vertical tips, whose direction in
 the plane says little. Such a join is not used to link the microtubules when its
-sideways step is larger than the cut's own joins make plausible.
+sideways step is larger than the cut's own joins make plausible. The limit is about
+11 times the spread of the offsets that the join decision fitted on that cut (a step
+that large has a 1-in-1,000 chance), and never less than 2 times the typical spacing
+between tips, the fixed limit used before. So it can only allow longer steps than
+the fixed limit did; on the four test stacks it changed no join.
 
 A natural cross-check falls out of the design for free: if the coarse
 rotation were wrong, the microtubule stubs would not pair up in the fine
 stage — so a **low match fraction is itself a warning** that the coarse move
-needs a human look. (This warning reads stage 1's very first pairing, before
+needs a human look. (This warning reads step 1's very first pairing, before
 any bending could hide a wrong rotation.)
 
 ---
@@ -867,9 +871,9 @@ case bundle from which it can be rerun here, exactly, without the volumes.
 - **Stub / endpoint / tip** — where a microtubule meets the cut face of a
   section: the end of its traced line nearer the face, within 100 nm of it.
   The fine-alignment signal lives here.
-- **Search matcher** — stage 1's pairing: as many pairs as the gates allow, to
+- **Search matcher** — step 1 of the fine stage: the pairing: as many pairs as the gates allow, to
   find the bend.
-- **Join decision** — stage 2: a two-way model (same microtubule vs unrelated
+- **Join decision** — step 2 of the fine stage: a two-way model (same microtubule vs unrelated
   tip nearby), learned on each cut, that decides which tips are joined; a tip
   may stay unpaired.
 - **Crossing guard** — the check after the join decision that swaps back, or
@@ -893,7 +897,7 @@ case bundle from which it can be rerun here, exactly, without the volumes.
   checks (no inversion, no swirl) together guarantee it.
 - **ABSTAIN** — the tool's policy of flagging an interface as "I don't know"
   rather than guessing, when no check is confident enough.
-- **QC certificate** — the per-interface report card that summarises every
+- **QC certificate** — QC stands for quality control: the per-interface report card that summarises every
   check; used to accept or flag each joint.
 - **Case bundle** — the ZIP file a run saves with `--share`: the graphs, the image pieces the run
   read and boxes around the microtubule ends, from which the run can be repeated without the

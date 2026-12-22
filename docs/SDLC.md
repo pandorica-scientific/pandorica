@@ -76,19 +76,25 @@ a snapshot of the files instead, and its review read the difference between two 
 from one design like 1.15.0) and from a list of fixed numbers in the stitcher that the maintainer
 went through one by one on a private review page, deciding which should be derived from each
 stack's own data. There the rule was **measure every change**: each change was built alone on top
-of the last kept state and checked on the full tier (the four test stacks and replays of the four
-shared cases, seam by seam: how well the two faces agree, the joins, the curated truth). A change
-whose outputs came out identical, the same or better was kept; one that was mixed or worse was
-kept as a flagged patch and decided by the maintainer at the end, with its numbers. A second
-check stitched 30 altered copies of a small demo specimen whose true poses and joins are known
-(sections of other sizes, pixel sizes, data types, NaN values, inverted contrast, Amira origins
-and voxels taller than wide) and compared each output with the truth; five fixes and two new
-loading steps came from it. Then three fresh reviewers, on another model (Fable) than the one
-that built the code, read the branch: two the code, in two halves, and one the reference documents
-against the code. Each fix that could change an output had its own full check, and a fourth
-reviewer read the fixes themselves. The suite also ran on the oldest supported Python (3.11) before the pull
-request: the local environment is 3.14, which accepts a type annotation naming a class defined
-further down the file, and 3.11 does not.
+of the last kept state and checked on its own, on a quick tier (three test stacks and one shared
+case, about 5 minutes) or the full tier (the four test stacks and replays of the four shared cases,
+about 27 minutes), seam by seam: how well the two faces agree, the joins, the curated truth. The
+kept state was checked on the full tier. A change whose outputs came out identical, the same or
+better was kept; one that was mixed or worse was kept as a flagged patch and decided by the
+maintainer at the end, with its numbers. A second check stitched 30 altered copies of a small demo
+specimen whose true poses and joins are known (sections of other sizes, pixel sizes, data types,
+NaN values, inverted contrast, Amira origins and voxels taller than wide) and compared each output
+with the truth; five fixes and two new loading steps came from it. Then three fresh reviewers, on
+another model (Fable) than the one that built the code, read the branch: two the code, in two
+halves, and one the reference documents against the code. Each fix that could change an output had
+its own full check, and a fourth reviewer read the fixes themselves. The suite also ran on the
+oldest supported Python (3.11) before the pull request: the local environment is 3.14, which
+accepts a type annotation naming a class defined further down the file, and 3.11 does not. With the
+pull request open, three more fresh reviewers on Fable read the whole branch again (the pipeline,
+the inputs, the documents). Their fixes went in the same way, each with a test that failed first
+and each that could change an output with its own full check; one that came out mixed waits as a
+flagged patch. A production scan then removed what no run reaches, and the documents were checked
+against the code once more.
 
 ## Branches and versions
 
@@ -126,7 +132,10 @@ gitGraph
     checkout release-1.17.0
     commit id: "shared-case fixes, 1.16.0"
     commit id: "derived numbers, odd inputs (EXP-022), 1.17.0"
-    commit id: "docs 1.17.0, in review"
+    commit id: "docs 1.17.0"
+    commit id: "shift-vote test"
+    commit id: "second review fixes"
+    commit id: "docs and clean-up 1.17.0"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
@@ -194,9 +203,10 @@ with a GitHub security alert.
   compare the decisions exactly and the numbers to a tolerance (`tests/rounding.py`), because
   OpenBLAS rounds some products differently by processor and by thread count.
 - **Every change is measured on its own.** A change to the stitcher is checked against the last
-  kept state on the four test stacks and the replayed shared cases before the next one starts;
-  changes are never measured stacked. One whose result is mixed or worse waits as a patch for the
-  maintainer's decision (1.17.0, EXP-022).
+  kept state before the next one starts, on a quick tier (three test stacks and one replayed
+  shared case) or the full tier (the four test stacks and the four replayed shared cases); the
+  kept state is checked on the full tier, and changes are never measured stacked. One whose
+  result is mixed or worse waits as a patch for the maintainer's decision (1.17.0, EXP-022).
 - **Odd inputs have a known truth.** Altered copies of a small demo specimen, whose true poses
   and joins are known, are stitched to find inputs that break the stitcher before a user does
   (EXP-022).

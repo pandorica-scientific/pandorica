@@ -73,28 +73,33 @@ Rules (each refusal names the file and, where one exists, the fix):
   other. Both are kept in `stitch_record.json` (`load_options`) for `pandorica score --data`.
   32-bit header values are read as the shortest decimal that stores to them (23.2, not
   23.2000008).
-* **One pixel size for the stack** (since 1.17.0). The pixel size most volumes share is the stack's
-  (a tie: the finest); two sizes count as one when they put the volume's far edge less than half
-  a voxel apart. A volume of another size, or whose voxels are not cubes (an MRC header's z
-  spacing, an Amira BoundingBox's z extent), is read through `io/resample.ResampledVolume`:
-  each axis that differs is resampled to cubes of the stack's size as slices are read (a tent
-  over the old voxels, centred on each new one; voxel 0 stays at the origin). The section's
-  `pixel_size_full` is then the stack's and its `describe()` names the old size; a note goes to
-  the log, and a warning (`Dataset.warnings`) for voxels that are not cubes, with the section's
-  thickness both ways, its graph's z span and what to do: `--force-pixel-size`, or the header
-  when its x, y size differs from the stack's too (a wrong z spacing stretches the section). An MRC axis the header leaves uncalibrated is taken as x's,
-  with a note. `stitch_record.json` lists the resampled sections (`"resampled"`). Graphs are in Å and stay as they are; the checks on loading use each axis's own
-  spacing. A shared case's bundle keeps the volume's own planes (the replay resamples them
-  again) and leaves the stitched-volume parts of such a section out.
-* **Contrast** (since 1.17.0, `contrast.py`). Before the image step, each face it reads gets the
+* **One pixel size for the stack.** The pixel size most volumes share is the stack's (a tie: the
+  finest); two sizes count as one when they put the volume's far edge less than half a voxel
+  apart. A volume of another size, or whose voxels are not cubes (an MRC header's z spacing, an
+  Amira BoundingBox's z extent), is read through `io/resample.ResampledVolume`: each axis that
+  differs is resampled to cubes of the stack's size as slices are read (a tent over the old
+  voxels, centred on each new one; voxel 0 stays at the origin). The section's `pixel_size_full`
+  is then the stack's and its `describe()` names the old size; a note goes to the log, and a
+  warning (`Dataset.warnings`) for voxels that are not cubes, naming the axis that differs, for
+  z with the section's thickness both ways and its graph's z span, and what to do:
+  `--force-pixel-size`, or the header when another axis differs from the stack's size too (a
+  wrong spacing stretches the section). An MRC axis the header leaves uncalibrated is taken as
+  x's, with a note. `stitch_record.json` lists the resampled sections (`"resampled"`). Graphs
+  are in Å and stay as they are; the checks on loading use each axis's own spacing. A shared
+  case's bundle keeps the volume's own planes (the replay resamples them again) and leaves the
+  stitched-volume parts of such a section out.
+* **Contrast** (`contrast.py`). Before the image step, each face it reads gets the
   asymmetry `(q99 + q01 − 2 q50) / (q99 − q01)` of its nonzero grey values: negative where dense
-  matter is dark (all 210 faces of the test stacks and shared cases, −0.37 to −0.16). The sign
+  matter is dark (a survey of the test stacks and shared cases counted 109 sections, 218 faces:
+  210 have a dark tail, −0.37 to −0.16, 8 are too uniform to measure, asymmetry 0, and none
+  leans bright). The sign
   most sections have is the stack's (a tie: dark). A section whose faces all have the other
   sign is read mirrored only when the rotation sweep finds more support at its cuts with it
   mirrored; a warning says so. Mirrored, a value `v` reads `c − v` (`Section.contrast_pivot`),
   the exact undo of an inversion made the same way (no value clipped; padding 0 again): `c` is
   one of `contrast.MIRRORS` (0, 1, 255, 1023, 4095, 16383, 32767, 65535, at least the section's
-  largest face value unless 0; an integer type's own `min + max`), the one that puts the
+  largest face value unless 0; an integer type's own `min + max`; for half precision only
+  those it holds exactly, 0 to 1023), the one that puts the
   section's median face grey value nearest the other sections' (`mirror_constant`). So 12-bit
   values in a 16-bit file inverted as `4095 − v` keep their level. `stitch_record.json` names
   the section with `c` (`"contrast_flipped"`). A shared case's
@@ -104,18 +109,26 @@ Rules (each refusal names the file and, where one exists, the fix):
   the old one (flag bit 10), when it was saved flipped, when its `MINX` record shows another pixel
   size (>1%), rotation (>0.01°) or subvolume offset (>0.01 voxel), and next to an Amira volume. The
   message names `imodtrans -i <volume> <model> converted.mod`; models are not converted here.
-* **Points against the volume.** An Amira graph point more than one voxel outside its volume
-  in X or Y, or more than a quarter of the thickness beyond a Z face, stops the run
-  (`io/volume.points_outside`); so does an IMOD model with a point outside. An Amira graph
-  that fits its MRC only when moved by the header origin stops the run, naming the origin.
+* **Points against the volume.** With an MRC or TIFF volume, an Amira graph point more than
+  one voxel outside in X or Y, or more than a quarter of the thickness beyond a Z face, stops
+  the run (`io/volume.points_outside`); so does an IMOD model with a point outside. An Amira
+  graph that fits its MRC only when moved by the header origin stops the run, naming the
+  origin; one that fits only with cubes of the x spacing stops it naming
+  `--force-pixel-size`. With an Amira volume there is no such stop: the graph is placed at the
+  volume's BoundingBox origin, as Amira places it, or from its first voxel when more points
+  fit so (a graph made for a copy without the origin; a note says which), and points outside
+  are removed (next rule). A section that loses more than half its microtubules this way gets
+  a warning: its graph may belong to another volume.
 * **Points outside the volume are removed** (`dataset.clip_to_volume`): the tomogram has no
   data there, so they are tracing artifacts. Each microtubule ends where its line crosses the
   volume's face (half a voxel past the outermost voxel centres), and one wholly outside is
   removed. One that leaves the volume and comes back keeps its longest part inside; a
-  neighbouring part is joined back to it, the stretch outside laid on the face, when it is at
-  least as long as 95% of the stack's overshoots (`rejoin_length`; the longest overshoot when
-  there are fewer than 20). Counts per section go to the log, the record (`outside_volume`)
-  and the report.
+  neighbouring part is joined back to it, the stretch outside laid on the face, when it is
+  longer than 95% of the stack's overshoots (`rejoin_length`: the 95th percentile of their
+  lengths; the longest overshoot when there are fewer than 20; with no overshoot every part
+  is joined back). A point without a position (NaN) is dropped on its own. Counts per section
+  go to the log, the record (`outside_volume`, with `voxels_beyond`: how far the farthest point
+  lay past a face, in voxels of that axis) and the report.
 * **No data.** The image steps read 0 as no data. NaN and infinite values of a floating-point
   volume are read as 0 (`geometry.face_slab`).
 * **Pairing.** Two volumes with one name stem, or an IMOD model and another graph for one
@@ -152,9 +165,9 @@ open correctly either way.
 
 Limits: Amira's row order for TIFF is not checked (an Amira graph on a TIFF stack gets a note);
 a stack whose sections are all inverted is not noticed (the contrast check compares each section
-with the majority); the image steps were not measured on signed or float data with
-negative values. Measured on the curated stack in EXP-011; the binary graph, the ASCII slabs and
-`--force-pixel-size` in EXP-012.
+with the majority); floating-point data with negative values was checked on one altered demo
+copy (EXP-022), signed integer data was not. Measured on the curated stack in EXP-011; the
+binary graph, the ASCII slabs and `--force-pixel-size` in EXP-012.
 
 ## Method
 
@@ -189,13 +202,14 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    (`Section.refine_piece`, `refine_origin`), so the record and `pandorica score` keep naming the
    input's edges and ends.
 
-1. **Coarse rotation (per interface).** A *global* MT-endpoint rotation search
-   sweeps θ ∈ [0, 360°) and takes the angle maximising the matched fraction,
-   recovering large rotations including sign — where a local PCA seed cannot
-   (`coarse/rotation_search.py`). A rigid **Coherent Point Drift** matcher
-   (`coarse/cpd.py`) provides a decoy-robust, gate-free multi-seed search that
-   recovers ±90° from a cold start. The search reports **degeneracy diagnostics**
-   (±180° flip-ratio, PCA anisotropy, angular uniformity) so an
+1. **Coarse rotation (per interface).** By default (`--cpd-coarse`) a rigid
+   **Coherent Point Drift** (CPD) matcher (`coarse/cpd.py`), started from 12 seed
+   angles, finds the rotation from the microtubule ends alone: it needs no gates, is
+   robust to decoys and recovers ±90° from a cold start. With `--no-cpd-coarse` a
+   *global* MT-endpoint rotation search sweeps θ ∈ [0, 360°) instead and takes the
+   angle with the most matched ends, recovering large rotations including sign — where
+   a local PCA seed cannot (`coarse/rotation_search.py`). The search reports **degeneracy
+   diagnostics** (±180° flip-ratio, PCA anisotropy, angular uniformity) so an
    ambiguous interface is *known* to be ambiguous.
 
 2. **Sign resolution + ABSTAIN.** Bundled/symmetric endpoint constellations have
@@ -286,6 +300,8 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    *Fitted at the faces* (`_joins_at_faces`): a tip lies below its face and most microtubules
    cross the cut at a slant, so each joined tip is first moved to its face along the pair's
    slant, by a share fitted per cut with an affine map between the pairs (clipped to 0–1.5).
+   The slope is capped at 4:1 (`_FACE_MIN_Z`), so a pair lying nearer the face is moved along
+   4:1, in a direction the sign of its small z part sets (two fixes came out mixed, EXP-022).
    *Smoothing by cross-validation* (`warp.cross_validated_smoothing`): the ladder starts at
    the smoothing that predicts held-out joins best (3 folds; 0, 1, 5, 20, 100, 500, then five
    times more each step while the miss still falls). *Softening* (`_soften_locally`): where
@@ -332,10 +348,10 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    not chained has no pins; without graphs for every section, every microtubule end is
    pinned); and a fill is kept only when, fitted on half of its matches, it makes the other
    half of the face agree better, by more than 1.645 times the noise and by more than 4 fills
-   fitted to the same matches with scrambled directions (`_fill_cut`; otherwise "not shown to
-   help"). The GPU is
-   picked automatically (`--no-use-gpu` forces the CPU) and memory-bounded (`accel.py`). Outputs, in the input's format and data
-   type (see *Input and output formats*): the stitched volume (`stitched_volume.am` or
+   fitted to the same matches with scrambled directions reach at the same cut (their mean
+   plus a margin; `_fill_cut`; otherwise "not shown to help"). The GPU is
+   picked automatically (`--no-use-gpu` forces the CPU) and memory-bounded (`accel.py`).
+   Outputs, in the input's format and data type (see *Input and output formats*): the stitched volume (`stitched_volume.am` or
    `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or
    `stitched_model.mod`), `stitch_record.json`, the log `stitch_log.txt` and the report page
    `stitch_report.html` (see *The run report* below).
@@ -392,7 +408,7 @@ change the last bits of a fit; `OPENBLAS_NUM_THREADS=1` makes them equal. A Pyth
 `run_stitch` under `if __name__ == "__main__":`, because each worker process starts by running
 the script's top level; without it the run stops with an error that says so.
 
-**The run report** (`report/`, 1.14.1). `run_stitch` keeps a `RunJournal` (`report/journal.py`):
+**The run report** (`report/`). `run_stitch` keeps a `RunJournal` (`report/journal.py`):
 each line goes to `stitch_log.txt` as it is written, with the time since the start
 (`[0:01:23.4]`), and to the terminal by its kind (`say` both; `detail` the file, and the terminal
 with `--dev`; `clean` the terminal without `--dev`; `warn` both, marked `!`, and the page's list
@@ -476,15 +492,16 @@ A few further behaviours are specific to the image-coarse path:
   are tried (`rescue_coarse_poses`, `_rescue_cut`): the MTs' own pose (rotation search, rigid
   fit; `_rescue_relative`), and the image pose and the MT pose each moved by a **shift vote**
   (`_shift_vote`: a histogram of all end-to-end offsets within 15,000 Å in 100 Å bins; used
-  when its peak is at least 3 times the background). A candidate is adopted when its decided
+  when its peak is at least 3 times the background, a cheap first filter that two unrelated
+  faces also pass: the margins below decide). A candidate is adopted when its decided
   joins beat the image pose's by 0.10 of the ends, number at least 4 and, for a voted shift,
   beat the pose it was moved from by 0.05. With at least 12 joins the rescue also fits the
   residual `(sx, sy)`; it is tried only where an affine map predicts held-out joins better
   than rotation and shift alone (`mt_transform.stretch_predicts_better`), and kept when the
   match does not drop. A symmetric **scale-gate** drops an image stretch the MTs reject
   (rotation-only matches better), so neither can make an interface worse
-  (`gate_coarse_scale`); it leaves out a cut whose shift the vote moved. Only the rescued/gated interfaces are re-warped — the rest are
-  reused from the first pass, since their relative pose is invariant to the correction.
+  (`gate_coarse_scale`); it leaves out a cut whose shift the vote moved. Only the
+  rescued/gated interfaces are re-warped — the rest are reused from the first pass, since their relative pose is invariant to the correction.
 * **Chaining is decoupled from the warp.** Whether two sections are *connected* (their
   MT networks linked) is judged on **join quality** (`InterfaceQC.chainable`: coherent
   decided joins above the fraction gate), independent of whether the pixel warp passed its
@@ -496,10 +513,12 @@ A few further behaviours are specific to the image-coarse path:
   guard; and a **near-vertical jog cut** (`cut_vertical_jog_rho`) that drops from chaining a
   near-vertical pair whose residual displacement is a local outlier (a wrong join
   that has no reliable in-plane direction to judge it by): it differs from the median of
-  its 8 nearest pairs by more than the join decision's own fitted offset spread at the
-  pair's depth allows (chance below 0.001), and never by less than 2 ρ: the jog is measured
-  before the warp, the spread after it. `None`, the default, is this rule; a number sets the
-  limit in ρ; `0` turns the cut off.
+  its 8 nearest pairs by more than a limit taken from the cut itself. The limit is about 11
+  times the offset spread the join decision fitted on that cut, at the pair's depth (a jog
+  that large has a 1-in-1,000 chance), and never below 2 ρ, the fixed limit used before: the
+  jog is measured before the warp, the spread after it. So the rule can only allow longer
+  jogs than the fixed limit did, and it changed no join on the four test stacks. `None`, the
+  default, is this rule; a number sets the limit in ρ; `0` turns the cut off.
 
 **Measured accuracy.** On a curated five-section stack (an Amira Serial Section
 Aligner stitch, expert-reviewed; 1,226 joins) the image-coarse path finds 1,199 of the
@@ -516,8 +535,8 @@ exported join as Amira edge ends, per section what was cut outside its volume,
 `outside_volume`, the sections read resampled, `resampled`, or flipped, `contrast_flipped`,
 and per interface the values the join decision fitted,
 `join_fit` (`along_ratio`, `depth_slope`, `offset_sd`, `offset_growth`), and what the image
-fill did there, `image_fill`). `pandorica score OUTPUT TRUTH [--data DIR]` compares the record with a
-curated truth — an Amira `SerialSectionStack` file or a truth JSON (`score.py`) — and reports
+fill did there, `image_fill`). `pandorica score OUTPUT TRUTH [--data DIR]` compares the record
+with a curated truth — an Amira `SerialSectionStack` file or a truth JSON (`score.py`) — and reports
 recall, precision, F1, the wrong joins by kind (wrong partner, unmatched end, outside the
 curation, no evidence), and with `--data` the pose error against `coarse_gt.json` (each pose is
 read about the rotation centre it was recorded with, stored as `cx`, `cy`).
@@ -554,7 +573,7 @@ slope of 0.1–0.3 on a gap with few joins is not evidence of an effect.
 ## Sharing a case: `--share`, replay, bench and truth
 
 A user's log shows where a run went wrong but cannot be rerun, and users cannot send their
-volumes. **`--share`** (`run_stitch(share=True)`, 1.15.0) saves a case bundle that reruns here
+volumes. **`--share`** (`run_stitch(share=True)`) saves a case bundle that reruns here
 without them. Its help, the approved description of the bundle: "also save a case bundle (a ZIP
 file in the output folder) that you can upload: your microtubule graphs and the file headers; a
 copy of every section at a quarter of its resolution, and the image slices the stitch read;
@@ -716,7 +735,7 @@ volume           extension -> reader dispatch; graph points against a volume; th
                  (recording) and the bundle overlay (volume_overlay) behind open_volume_file
 _raw             shared lazy slab reader (RawVolume), placeholder pixel size, 32-bit header values
 
-pandorica.share (the case bundle of --share, 1.15.0):
+pandorica.share (the case bundle of --share):
 terms            the data-sharing terms, the question, Consent, the upload form and contact address
 browser          the upload form opened only on a desktop
 session          ShareSession: one run's bundle, from opening it to finishing it
@@ -755,7 +774,7 @@ corrects); `pandorica.stitch` automates that workflow.
 | Thresholds | hard-coded pixel constants | sampling gates in **ρ** (median end spacing) → voxel-size portable; microtubule geometry in physical Å |
 | Bad correspondences | clustered/duplicate matches triggered whirlpools | explicit outlier/duplicate rejection before warping |
 | Which ends join | operator decides | per-interface mixture model (same microtubule vs unrelated end); ends may stay unmatched |
-| Section poses | greedy chaining → exponential scale drift | rigid poses (no scale per section), chained; with no shared landmark the chain is the global optimum |
+| Section poses | greedy chaining → exponential scale drift | chained from the first section, with no scale per section: rigid without volumes, with the image's x/y stretch with volumes; with no shared landmark the chain is the global optimum |
 | Coarse rotation | local seed; large/ambiguous rotations missed | global endpoint search + rigid CPD with degeneracy diagnostics |
 | Sign ambiguity | resolved implicitly / can mis-stitch | ABSTAIN + stack-wide continuity (never silently mis-signs) |
 | Trust | operator review | per-interface QC certificate (warp guard + join confidence) |
@@ -833,45 +852,18 @@ deformation modes, and biological priors all differ.
 - [ ] **Resolve flagged interfaces beyond ABSTAIN** — add a stronger sign
   authority and/or an operator-assisted path so a genuinely ambiguous large
   rotation is corrected, not just flagged.
-- [ ] **Large-rotation canvas efficiency** — a genuine large inter-section rotation (e.g.
-  ~90°, when tomograms are mounted/imaged rotated) is *correct*, but it produces a large,
-  partly-empty output canvas. The warp-time half was tried and dropped (EXP-007): warping each
-  section only over the canvas window it can reach gave a byte-identical volume but saved no
-  time (export −4% to +1% on the GPU, −3% on the CPU; the time goes to reading, field
-  evaluation and writing) and raised peak memory. The uncompressed `.am` or `.mrc` that pandorica
-  writes stores every voxel; only a compressed encoding (e.g. AmiraMesh `HxZip`) or another output
-  format could save disk, and whether Amira and other readers accept that is untested.
+- [ ] **Large-rotation canvas efficiency** — a genuine large rotation between sections (about
+  90°, when tomograms are mounted or imaged rotated) is *correct*, but it gives a large, partly
+  empty output canvas. The uncompressed `.am` or `.mrc` that pandorica writes stores every
+  voxel; only a compressed encoding (for example AmiraMesh `HxZip`) or another output format
+  could save disk, and whether Amira and other readers accept that is untested.
 - [ ] **Loop-closure / multi-gap MT constraints** — the poses are chained cut by
   cut (no shared landmarks across gaps); coupling MTs that span several sections
   would let all poses be fitted together.
-- [ ] **Whole-stack join decision** — tried and not shipped (EXP-008). Deciding all joins at
-  once, with a path term (two joins through one piece) and a neighbour term (two nearby joins at
-  one gap), lowered the curated F1 from 0.937 to 0.923–0.931, mostly by removing true joins. The
-  per-gap score already uses the local shift and the tip angles. The code is kept on branch
-  `item3/whole-stack-decision`. A re-examination (EXP-009) measured why it cannot help: once one
-  joint of a path is known, it explains about 1% of what happens at the next, so a path is
-  decided joint by joint and a whole-stack decision can only repeat the per-gap ones. The earlier
-  advice to pick this up with a path term is withdrawn.
-- [x] **Stream volume writing** — the warp hands each slice (CPU) or chunk (GPU) to a
-  writer that streams it into the output file (`io.amira.AmiraVolumeWriter`,
-  `io.mrc.MrcVolumeWriter`) on a background thread (`io._raw.BackgroundWriter`), so the
-  full stitched volume is never held in RAM and is written once. The file is written as
-  `<name>.partial` and renamed when complete. The CPU warp writes slice by slice too.
-- [x] **Lazy input slabs** — each section volume is read slab by slab
-  (`io.amira.LazyAmiraVolume`, the MRC and TIFF readers, and ASCII Amira volumes
-  after one scan of the file; `Section.open_volume`): the coarse pose and the image-fill read
-  only the face slices, and export reads one slice (CPU) or one chunk (GPU) at a time. Peak memory
-  at full resolution: FemalePN 6.95 → 2.39 GB, MaleMeiosis 2.18 → 1.12 GB, with byte-identical
-  output (EXP-007).
-- [x] **Image-only fallback rotation** — recover rotation from cell *geometry*
-  instead of dense intensity (`contour_rotation.py`): the nuclear-envelope contour
-  gives the magnitude (≈5–13° of the MT truth on FemalePN), and the organelle constellation votes on the 180° sign.
-  The sign vote is weak on near-circular faces, so weak-flip interfaces are **flagged
-  for review**, never silently committed. (Tuning the flip vote / segmentation across
-  more specimens remains open.) Rotation is chosen primarily by a confidence-weighted
-  RANSAC rigid fit (max weighted inlier support) over the block-match sweep in
-  `image_pose.py`; this geometry estimate is kept as the independent cross-check (the
-  review flag) — on abstain the RANSAC rotation is retained and only the shift is dropped.
+- [ ] **Sign vote of the image-only rotation** — the cross-check from cell geometry
+  (`contour_rotation.py`) votes on the 180° sign with the organelle constellation, which is
+  weak on near-circular faces; such interfaces are flagged for review. Tuning the vote and
+  the segmentation on more specimens is open.
 - [ ] **Broader validation** — exercise across more datasets, voxel sizes, and
   section counts; expand the regression suite with real-data fixtures. One
   curated ground truth exists (see *Measured accuracy*); more are needed.
