@@ -24,5 +24,5 @@ domain-specific data models (the stitcher's :class:`pandorica.stitch.dataset
 Import the specific reader/writer you need rather than star-importing, to
 keep the package's import-time cost bounded:
 
-    from pandorica.io.amira import read_amira_volume, write_spatial_graph
+    from pandorica.io.amira import LazyAmiraVolume, write_spatial_graph
 """

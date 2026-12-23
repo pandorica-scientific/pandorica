@@ -9,8 +9,8 @@ Native AmiraMesh I/O for pandorica.
 
 A self-contained reader/writer for the two file kinds the stitcher touches:
 
-    * **Image lattice** (``.am`` volume) — :func:`read_amira_volume`,
-      :func:`write_amira_volume_streamed`.
+    * **Image lattice** (``.am`` volume) — :class:`LazyAmiraVolume` (read slab by slab;
+      ``np.asarray`` reads it whole), :class:`AmiraVolumeWriter`.
     * **Spatial graph** (``*_spatialGraph.am``) — :func:`read_spatial_graph`,
       :func:`write_spatial_graph`, with the :class:`SpatialGraph` container.
 
@@ -29,7 +29,6 @@ before the real data marker.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from os import listdir, stat
@@ -39,7 +38,7 @@ from os.path import isfile, join, split, splitext
 import numpy as np
 
 from pandorica._version import version as __version__
-from pandorica.io._raw import PartialFileWriter, RawVolume, copy_slab_files
+from pandorica.io._raw import PartialFileWriter, RawVolume
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -737,7 +736,7 @@ def _volume_layout(p: str):
         if offset < 0:
             raise AmiraFormatError(f"{_osp.basename(p)}: ASCII data section (@1) not found")
     else:
-        # Read from the '@1' marker: Amira (and write_amira_volume_streamed) end the
+        # Read from the '@1' marker: Amira (and AmiraVolumeWriter) end the
         # file with a newline after the data, so taking the last bytes of the file
         # would read that newline as a voxel and shift the volume one voxel in x.
         offset = head.find("\n@1\n")
@@ -747,40 +746,6 @@ def _volume_layout(p: str):
     return nx, ny, nz, dtype, px, physical_size, transformation, is_ascii, offset
 
 
-def read_amira_volume(
-    p: str,
-) -> tuple[np.ndarray, float, np.ndarray, np.ndarray]:
-    """Load an AmiraMesh image lattice from ``p``.
-
-    Supports ASCII and binary ``byte`` / ``sbyte`` / ``short`` / ``ushort`` / ``float``
-    lattices in either byte order; the array comes out in this machine's byte order.
-    Returns ``(image, pixel_size_A, physical_size, transformation)``; the last two
-    are the BoundingBox's upper and lower (origin) corners ``(x, y, z)`` in Å.
-    To read only some slices, use :class:`LazyAmiraVolume`.
-    """
-    nx, ny, nz, dtype, px, physical_size, transformation, is_ascii, offset = _volume_layout(p)
-    voxels = int(nx) * int(ny) * int(nz)
-
-    if is_ascii:
-        with open(p, "rb") as f:
-            f.seek(offset)
-            img = _parse_ascii(f, dtype, voxels, p)
-    else:
-        img = np.fromfile(p, dtype=dtype, offset=offset, count=voxels)
-
-    if img.size < voxels:
-        raise AmiraFormatError(
-            f"{_osp.basename(p)}: lattice has {img.size} voxels, expected {voxels}"
-        )
-    img = img[:voxels]
-    if dtype == np.int8:
-        img = (img.astype(np.uint8) + 128).astype(np.uint8)
-    elif not img.dtype.isnative:
-        img = img.astype(img.dtype.newbyteorder("="))
-    img = img.reshape((nz, ny, nx))
-    return img, px, physical_size, transformation
-
-
 class LazyAmiraVolume(RawVolume):
     """
     A read-only ``[Z, Y, X]`` view of an Amira image lattice that reads only what is asked.
@@ -788,11 +753,11 @@ class LazyAmiraVolume(RawVolume):
     Opening reads the header alone. ``vol[k]`` (one Z index) and ``vol[a:b:s]`` (a Z
     slice) read just those slices from disk, so a caller that walks a volume slab by slab,
     or needs only its top and bottom faces, never holds the whole multi-GB lattice.
-    ``downscale`` decimates all three axes on read, exactly like
-    ``read_amira_volume(p)[0][::d, ::d, ::d]``: Z indices count decimated slices. An
-    ``sbyte`` lattice is shifted to ``uint8`` as :func:`read_amira_volume` does; other
-    types keep their type, in this machine's byte order. ``np.asarray(vol)`` reads the
-    whole (decimated) volume.
+    ``downscale`` decimates all three axes on read, exactly like ``volume[::d, ::d, ::d]``:
+    Z indices count decimated slices. An ``sbyte`` lattice is shifted to ``uint8``
+    (``-128`` → 0); other types keep their type, in this machine's byte order. Binary lattices
+    are read in either byte order, ASCII ones as text. ``np.asarray(vol)`` reads the whole
+    (decimated) volume.
 
     An ASCII lattice is read slab by slab too. Numbers in text have different lengths, so on
     the first read the data section is parsed once, one slice at a time, to record where
@@ -1448,27 +1413,6 @@ class AmiraVolumeWriter(PartialFileWriter):
         f.write(b"\n")
 
 
-def write_amira_volume_streamed(
-    p: str,
-    slabs: Iterable[str],
-    shape: tuple[int, int, int],
-    pixel_size_A: float,
-    *,
-    dtype=np.uint8,
-    header: list[str] | None = None,
-) -> None:
-    """Write a binary little-endian AmiraMesh lattice by concatenating raw slabs.
-
-    Each path in ``slabs`` is a raw C-order little-endian dump of ``dtype`` (``uint8``,
-    ``int16``, ``uint16`` or ``float32``) holding a contiguous block of Z-slices;
-    concatenated in order they form the ``(nz, ny, nx)`` lattice. The header names the
-    type. Peak memory is a small constant — no array is materialised in RAM. Slabs that do
-    not hold exactly the lattice's bytes raise ``ValueError`` (see :class:`AmiraVolumeWriter`).
-    """
-    with AmiraVolumeWriter(p, shape, pixel_size_A, dtype=dtype, header=header) as w:
-        copy_slab_files(slabs, w)
-
-
 # ---------------------------------------------------------------------------
 # Folder discovery — pair Amira images with their spatial graphs
 # ---------------------------------------------------------------------------
@@ -1585,11 +1529,9 @@ __all__ = [
     "LazyAmiraVolume",
     "SerialSectionStack",
     "SpatialGraph",
-    "read_amira_volume",
     "read_segmented_points",
     "read_serial_section_stack",
     "read_spatial_graph",
     "sort_tomogram_files",
-    "write_amira_volume_streamed",
     "write_spatial_graph",
 ]

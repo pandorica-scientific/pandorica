@@ -27,8 +27,9 @@ bottom face of section n+1**. Which ends are *joined* (one microtubule across th
 is decided separately from how the sections are *aligned*: the search matcher pairs as
 many ends as its gates allow, which is what a warp search needs, and the join decision
 (:func:`matcher.decide_joins`) then keeps only the pairs a fitted continuation model
-prefers, in the final frame. Volume warping is a separate step
-(``applier.warp_volume_slicewise``); this module produces the transforms, joins and QC.
+prefers, in the final frame. Volume warping is a separate step (the export,
+:func:`pandorica.stitch.stitch.export_stitched`); this module produces the transforms, joins
+and QC.
 
 **Input requirement / convention (Z-up):** all tomograms are assumed *correctly
 flipped* so that increasing Z is "up" and the stack advances with section number.
@@ -236,13 +237,12 @@ def _evaluate_seed(seed, ref_eps, mov_eps, rho, match: MatchSettings) -> SeedFit
 def _failed_interface(reason: str) -> InterfaceResult:
     from pandorica.stitch.transform.diagnostics import FieldCertificate
 
-    cert = FieldCertificate(0.0, np.inf, 0.0, 0.05, 1.0, passed=False)
+    cert = FieldCertificate(0.0, np.inf, 0.05, 1.0, passed=False)
     qc = InterfaceQC(
         accepted=False,
         chainable=False,
         match_fraction=0.0,
         shift_incoherence_rho=np.inf,
-        tangent_discontinuity_deg=0.0,
         reasons=[reason],
     )
     return InterfaceResult(IDENTITY, IDENTITY, GuardedWarp(cert, 0.0, False, None), qc, {}, [])
@@ -259,13 +259,12 @@ def _warpless_interface(rel: Pose) -> InterfaceResult:
     """
     from pandorica.stitch.transform.diagnostics import FieldCertificate
 
-    cert = FieldCertificate(1.0, 0.0, 0.0, 0.05, 1.0, passed=False)
+    cert = FieldCertificate(1.0, 0.0, 0.05, 1.0, passed=False)
     qc = InterfaceQC(
         accepted=True,
         chainable=False,
         match_fraction=0.0,
         shift_incoherence_rho=0.0,
-        tangent_discontinuity_deg=0.0,
         reasons=["image-coarse only (no MT match)"],
     )
     return InterfaceResult(rel, rel, GuardedWarp(cert, 0.0, False, None), qc, {}, [])
@@ -543,8 +542,6 @@ def _register_cut(
     qc = assess_interface(
         warp.certificate,
         j_conf,
-        j_ref_dirs,
-        j_mov_dirs,
         min_match_fraction=cut.qc_min_match_fraction,
         max_shift_incoherence_rho=cut.qc_max_shift_incoherence_rho,
     )
@@ -963,8 +960,6 @@ def _warp_cut(ref_eps: FaceEnds, mov_eps: FaceEnds, rel: Pose, cut: CutSettings)
     qc = assess_interface(
         warp.certificate,
         conf,
-        ref_dirs,
-        mov_dirs,
         min_match_fraction=cut.qc_min_match_fraction,
         max_shift_incoherence_rho=cut.qc_max_shift_incoherence_rho,
     )

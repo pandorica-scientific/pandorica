@@ -29,7 +29,7 @@ from scipy.ndimage import map_coordinates
 
 from pandorica.io.mrc import LazyMrcVolume
 from pandorica.io.volume import recording
-from pandorica.share._demo import demo_id_pairs, demo_poses, make_demo_stack
+from pandorica.share._demo import demo_id_pairs, demo_poses
 from pandorica.share.bundle import Bundle, BundleWriter
 from pandorica.share.capture import ExportGeometry, ReadRecorder, ShareHooks
 from pandorica.share.errors import MissingBundleData
@@ -41,7 +41,8 @@ from pandorica.stitch import stitch as st
 from pandorica.stitch.cli import _linear_algebra
 from pandorica.stitch.dataset import load_dataset
 from pandorica.stitch.refine.settings import RefineSettings
-from tests.share_helpers import run_case
+from tests.share_helpers import run_case, small_bundle_copy, small_stack
+from tests.share_helpers import small_case as session_small_case
 from tests.test_export_inverse import _Field
 from tests.test_share_replay import _rewrite, _shift_second_section
 
@@ -70,12 +71,12 @@ def exported(tmp_path_factory):
     """The 256 px demo stack exported on the processor to MRC with a microtubule warp on both
     cuts and an image warp on the first (so the middle section carries both), with sharing:
     the written stitched volume, the export's geometry, the bundle and the section volumes."""
-    return _export_demo(tmp_path_factory.mktemp("stitched"))
+    return _export_demo(tmp_path_factory.mktemp("stitched"), small_stack(tmp_path_factory))
 
 
-def _export_demo(tmp: Path, **kw) -> SimpleNamespace:
-    """:func:`exported`'s case in ``tmp``; ``kw`` goes to ``export_stitched``."""
-    folder = make_demo_stack(tmp / "in", "mrc")
+def _export_demo(tmp: Path, folder: Path, **kw) -> SimpleNamespace:
+    """:func:`exported`'s case of the demo stack ``folder`` (read only) in ``tmp``; ``kw``
+    goes to ``export_stitched``."""
     ds = load_dataset(str(folder))
     writer = BundleWriter(tmp / "case.zip", CONSENT)
     warnings: list[str] = []
@@ -248,11 +249,13 @@ def test_a_rendered_box_equals_the_written_volume(exported, monkeypatch):
         assert all(f.held <= 4 * _field_bytes(g) for f in tight._inverses.values())
 
 
-def test_a_geometry_at_coarse_px_zero_loads_and_renders_as_its_export_writes_it(tmp_path):
+def test_a_geometry_at_coarse_px_zero_loads_and_renders_as_its_export_writes_it(
+    tmp_path, tmp_path_factory
+):
     """``--warp-coarse-px 0`` (the warp at every pixel, no division by the spacing): the
     bundle's geometry loads, and boxes render from the bundle and from the volumes as the
     export wrote them."""
-    case = _export_demo(tmp_path, warp_coarse_px=0)
+    case = _export_demo(tmp_path, small_stack(tmp_path_factory), warp_coarse_px=0)
     g, stitched = case.geometry, case.stitched
     assert g.coarse_px == 0 and g.grid().shape == (g.hc, g.wc)  # a node on every pixel
     assert all(f.shape == (g.hc, g.wc, 2) for f in g.fields)
@@ -639,11 +642,14 @@ def test_missing_source_data_raises(exported, holed, tmp_path):
 # --------------------------------------------------------------------------- #
 # Through a replay
 # --------------------------------------------------------------------------- #
-@pytest.fixture(scope="module")
-def small_case(tmp_path_factory):
-    """A bundle of the 256 px demo stack, made by ``run_stitch`` on the processor."""
-    tmp = tmp_path_factory.mktemp("small_case")
-    return run_case(make_demo_stack(tmp / "in", "mrc"), tmp / "out", share=True)
+@pytest.fixture
+def small_case(tmp_path_factory) -> SimpleNamespace:
+    """The session's run of the 256 px demo stack with sharing, by ``run_stitch`` on the
+    processor (``tests/share_helpers.py``): its input and output folders (read only) and a
+    copy of its bundle."""
+    case = session_small_case(tmp_path_factory)
+    bundle = small_bundle_copy(tmp_path_factory)
+    return SimpleNamespace(folder=case.folder, out=case.out, bundle=bundle)
 
 
 def _spy(monkeypatch) -> list:
@@ -750,11 +756,10 @@ def test_a_replay_the_bundles_blocks_serve_never_makes_the_builders_source(
 # With another linear-algebra library
 # --------------------------------------------------------------------------- #
 def test_with_another_linear_algebra_library_the_tests_check_the_documented_bound(
-    exported, tmp_path, small_case, monkeypatch
+    exported, monkeypatch
 ):
     """Where the builder's exactness was not measured, the coordinate test is skipped naming
-    the library, a voxel may differ by one grey level in at most 0.1 % of the voxels, and a
-    replay through the builder is checked by its joins in each cut."""
+    the library, and a voxel may differ by one grey level in at most 0.1 % of the voxels."""
     here = sys.modules[__name__]
     monkeypatch.setattr(here, "_library", lambda: "openblas")
     with pytest.raises(pytest.skip.Exception, match="library here is openblas"):
@@ -775,7 +780,25 @@ def test_with_another_linear_algebra_library_the_tests_check_the_documented_boun
     with pytest.raises(AssertionError, match="200 of 100000 voxels differ"), _like() as like:
         like(many, want)
 
-    # the replays through the builder run their tolerant branch: the joins of each cut
+    # with the library the builder was measured on, the same grey level fails
+    monkeypatch.setattr(here, "_library", lambda: MEASURED_ON)
+    with pytest.raises(AssertionError), _like() as like:
+        like(near, want)
+
+
+@pytest.mark.skipif(
+    _library() != MEASURED_ON,
+    reason=f"numpy's linear-algebra library here is not {MEASURED_ON}: the replay tests above "
+    "already ran their tolerant branch",
+)
+def test_with_another_linear_algebra_library_a_replay_is_checked_by_its_joins(
+    tmp_path, small_case, monkeypatch
+):
+    """The replays through the builder, run here in their exact branch, run their tolerant
+    branch too: a replay is checked by its joins in each cut. Only where the library is the
+    one the builder was measured on: elsewhere the tests ran that branch themselves."""
+    here = sys.modules[__name__]
+    monkeypatch.setattr(here, "_library", lambda: "openblas")
     checked: list = []
     real = here._joins_per_cut
     monkeypatch.setattr(here, "_joins_per_cut", lambda p: checked.append(p) or real(p))
@@ -785,8 +808,3 @@ def test_with_another_linear_algebra_library_the_tests_check_the_documented_boun
         (tmp_path / folder).mkdir()
         test(tmp_path / folder, small_case, monkeypatch)
     assert len(checked) == 4
-
-    # with the library the builder was measured on, the same grey level fails
-    monkeypatch.setattr(here, "_library", lambda: MEASURED_ON)
-    with pytest.raises(AssertionError), _like() as like:
-        like(near, want)

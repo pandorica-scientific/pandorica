@@ -7,13 +7,12 @@
 """Opening a volume by file type, and a section's volume read through it."""
 
 import os
-from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
-from pandorica.io.amira import LazyAmiraVolume, write_amira_volume_streamed
+from pandorica.io.amira import AmiraVolumeWriter, LazyAmiraVolume
 from pandorica.io.mrc import LazyMrcVolume
 from pandorica.io.tiff import LazyTiffVolume
 from pandorica.io.volume import is_placeholder, open_volume_file, volume_format
@@ -26,10 +25,9 @@ def _data(shape=(5, 7, 9)):
 
 
 def _amira(path, data, px=10.0):
-    raw = str(path) + ".raw"
-    Path(raw).write_bytes(data.tobytes())
     tmp = str(path) + ".tmp.am"  # the writer wants a lower-case .am name
-    write_amira_volume_streamed(tmp, [raw], data.shape, px)
+    with AmiraVolumeWriter(tmp, data.shape, px) as w:
+        w.write(data)
     os.replace(tmp, str(path))
     return str(path)
 
@@ -101,7 +99,7 @@ def test_section_tiff_needs_pixel_size(tmp_path):
 def test_section_placeholder_mrc_needs_pixel_size(tmp_path):
     s = _section(make_mrc(tmp_path / "v.mrc", _data(), cell=(9.0, 7.0, 5.0)))
     with pytest.raises(ValueError, match="--pixel-size"):
-        s.load_volume()
+        s.open_volume()
 
 
 def test_section_uses_resolved_pixel_size(tmp_path):
@@ -113,15 +111,9 @@ def test_section_uses_resolved_pixel_size(tmp_path):
     assert s2.pixel_size == pytest.approx(24.0)
 
 
-def test_amira_section_as_before(tmp_path):
-    s = _section(_amira(tmp_path / "v.am", _data(), px=12.0))
-    s.open_volume()
-    assert s.pixel_size == pytest.approx(12.0)
-
-
 @pytest.mark.parametrize("fmt", ["am", "mrc", "tif"])
 @pytest.mark.parametrize("d", [1, 2])
-def test_load_volume_equals_open_volume(tmp_path, fmt, d):
+def test_open_volume_reads_the_data_written(tmp_path, fmt, d):
     data = _data()
     p = tmp_path / f"v.{fmt}"
     if fmt == "am":
@@ -130,9 +122,8 @@ def test_load_volume_equals_open_volume(tmp_path, fmt, d):
         make_mrc(p, data)
     else:
         _tif(p, data)
-    a = _section(str(p), pixel_size_full=10.0 if fmt == "tif" else None)
-    b = _section(str(p), pixel_size_full=10.0 if fmt == "tif" else None)
-    whole = a.load_volume(downscale=d)
-    lazy = b.open_volume(downscale=d)
-    np.testing.assert_array_equal(whole, np.asarray(lazy))
-    assert a.pixel_size == pytest.approx(b.pixel_size)
+    s = _section(str(p), pixel_size_full=10.0 if fmt == "tif" else None)
+    lazy = s.open_volume(downscale=d)
+    want = data[:, ::-1] if fmt == "tif" else data  # a TIFF's rows are read bottom up
+    np.testing.assert_array_equal(np.asarray(lazy), want[::d, ::d, ::d])
+    assert s.pixel_size == pytest.approx(10.0 * d)  # every writer here: 10 Å voxels

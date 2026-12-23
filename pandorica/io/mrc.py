@@ -23,14 +23,13 @@ from __future__ import annotations
 
 import struct
 import warnings
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from os import path as _osp
 
 import numpy as np
 
-from pandorica.io._raw import PartialFileWriter, RawVolume, copy_slab_files, f32, is_placeholder
+from pandorica.io._raw import PartialFileWriter, RawVolume, f32, is_placeholder
 
 IMOD_STAMP = 1146047817  # "IMOD" stamp at byte 152: the file was written by IMOD
 
@@ -422,26 +421,3 @@ class MrcVolumeWriter(PartialFileWriter):
                 self._shape, self._mode, self._px, (self._lo, self._hi, mean, rms), self._text
             )
         )
-
-
-def write_mrc_volume_streamed(
-    p: str,
-    slabs: Iterable[str],
-    shape: tuple[int, int, int],
-    pixel_size_A: float,
-    *,
-    dtype,
-    label: str | None = None,
-) -> None:
-    """Write a little-endian MRC volume by concatenating raw slabs, as IMOD writes them.
-
-    Each path in ``slabs`` is a raw C-order little-endian dump of ``dtype`` holding a
-    contiguous block of Z-slices; concatenated in order they form the ``(nz, ny, nx)``
-    volume. Peak memory is one 1 MiB chunk. See :class:`MrcVolumeWriter` for the mode, the
-    8-bit storage and the header statistics; slabs that do not hold exactly the volume's
-    bytes raise ``ValueError``.
-
-    :param label: text for the first header label, after ``pandorica <version>``.
-    """
-    with MrcVolumeWriter(p, shape, pixel_size_A, dtype=dtype, label=label) as w:
-        copy_slab_files(slabs, w)

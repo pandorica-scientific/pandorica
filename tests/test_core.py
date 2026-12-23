@@ -55,28 +55,43 @@ def _make_stack(n_sections=4, m=10, seed=0):
     return gt, [np.array(r, dtype=float) for r in rows]
 
 
-def test_both_paths_give_the_jog_cut_the_join_decision_s_spread(monkeypatch):
-    # cut_vertical_jog_rho None: the limit comes from the decision's fitted offset spread, on
-    # the graph-only path as on the image-coarse one (the graph-only path once passed none)
-    seen = []
-    real = core._cut_vertical_jog
+def _record_spreads(monkeypatch):
+    """The ``spread`` each jog cut is given (the cut itself is real)."""
+    seen, real = [], core._cut_vertical_jog
 
     def spy(*args, spread=None, **kwargs):
         seen.append(spread)
         return real(*args, spread=spread, **kwargs)
 
     monkeypatch.setattr(core, "_cut_vertical_jog", spy)
+    return seen
+
+
+@pytest.fixture(scope="module")
+def clean_stack():
+    """One graph-only registration of the clean stack, with the spread each of its jog cuts was
+    given. The tests only read it."""
     gt, coords_list = _make_stack()
-    core.register_section_stack(coords_list, [0.0] * (len(coords_list) - 1))
+    with pytest.MonkeyPatch.context() as mp:
+        spreads = _record_spreads(mp)
+        result = core.register_section_stack(coords_list, [0.0] * (len(coords_list) - 1))
+    return gt, coords_list, result, spreads
+
+
+def test_both_paths_give_the_jog_cut_the_join_decision_s_spread(clean_stack, monkeypatch):
+    # cut_vertical_jog_rho None: the limit comes from the decision's fitted offset spread, on
+    # the graph-only path as on the image-coarse one (the graph-only path once passed none)
+    gt, coords_list, _result, graph_only = clean_stack
+    image_coarse = _record_spreads(monkeypatch)
     core.register_warps_to_coarse(coords_list, gt)
-    assert len(seen) == 2 * (len(coords_list) - 1)
-    assert all(s is not None and len(s) and np.all(s > 0) for s in seen)
+    n_cuts = len(coords_list) - 1
+    assert len(graph_only) == len(image_coarse) == n_cuts
+    for s in graph_only + image_coarse:
+        assert s is not None and len(s) and np.all(s > 0)
 
 
-def test_pipeline_runs_and_certifies_clean_stack():
-    _gt, coords_list = _make_stack()
-    result = core.register_section_stack(coords_list, [0.0] * (len(coords_list) - 1))
-
+def test_pipeline_runs_and_certifies_clean_stack(clean_stack):
+    _gt, coords_list, result, _ = clean_stack
     assert len(result.poses) == len(coords_list)
     assert result.poses[0] == IDENTITY
     assert result.accepted

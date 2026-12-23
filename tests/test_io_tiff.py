@@ -85,14 +85,7 @@ def test_type_kept(tmp_path, dt):
     v = LazyTiffVolume(_tif(tmp_path / "s.tif", pages))
     assert v.format == "tiff"
     assert v.dtype == np.dtype(dt)
-    np.testing.assert_array_equal(v[:], pages[:, ::-1, :])
-
-
-def test_rows_reversed_like_imod(tmp_path):
-    pages = np.zeros((3, 6, 8), np.uint8)
-    pages[:, 0, 2] = 200  # first stored row
-    v = LazyTiffVolume(_tif(tmp_path / "s.tif", pages))
-    assert v[0][5, 2] == 200  # IMOD puts the first stored row at y = ny - 1
+    np.testing.assert_array_equal(v[:], pages[:, ::-1, :])  # rows reversed, as IMOD shows them
 
 
 def test_int8_shifted(tmp_path):

@@ -157,7 +157,7 @@ def test_a_warp_the_image_refuses_is_left_out_as_the_guard_leaves_one_out():
     good = replace(wp.fit_guarded_warp(src, src + 30.0), softened=2)
 
     def iface():
-        qc = InterfaceQC(True, True, 0.8, 0.4, 12.0)
+        qc = InterfaceQC(True, True, 0.8, 0.4)
         conf = {"warp_face_share": 0.9, "warp_softened": 2}
         return InterfaceResult(IDENTITY, IDENTITY, good, qc, conf, [(1, 2, 0.1)])
 
@@ -212,7 +212,7 @@ def test_a_run_passes_the_warp_the_image_refused_to_the_fill_and_the_export_left
             IDENTITY,
             IDENTITY,
             warp,
-            InterfaceQC(True, True, 0.8, 0.4, 12.0),
+            InterfaceQC(True, True, 0.8, 0.4),
             {"warp_face_share": 0.9, "warp_smoothing_cv": 20.0},
             [(0, 0, 0.1)],
         )

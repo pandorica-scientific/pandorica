@@ -1,10 +1,9 @@
 """
 The volume writers of the export (1.12.0): one file written as the data come, complete or absent.
 
-``_old_amira`` and ``_old_mrc`` are verbatim copies of ``write_amira_volume_streamed`` and
-``write_mrc_volume_streamed`` as they were before the export wrote straight into its file
-(commit 2ff5844). They are the reference: the new writers must give the same bytes, headers
-included.
+``_old_amira`` and ``_old_mrc`` are verbatim copies of the slab-file writers as they were
+before the export wrote straight into its file (commit 2ff5844; removed in 1.18.1). They are
+the reference: the new writers must give the same bytes, headers included.
 """
 
 import shutil
@@ -15,17 +14,8 @@ import numpy as np
 import pytest
 
 from pandorica.io import _raw
-from pandorica.io.amira import (
-    AmiraVolumeWriter,
-    _lattice_header_lines,
-    write_amira_volume_streamed,
-)
-from pandorica.io.mrc import (
-    MrcVolumeWriter,
-    _header_bytes,
-    _write_mode,
-    write_mrc_volume_streamed,
-)
+from pandorica.io.amira import AmiraVolumeWriter, _lattice_header_lines
+from pandorica.io.mrc import MrcVolumeWriter, _header_bytes, _write_mode
 
 
 # --------------------------------------------------------------------------- #
@@ -153,21 +143,6 @@ def test_writers_match_the_slab_functions_of_before(tmp_path, fmt, dt):
         _feed(w, slabs)
     assert Path(new).read_bytes() == Path(old).read_bytes()
     assert not Path(new + ".partial").exists()
-
-
-@pytest.mark.parametrize("fmt", ["am", "mrc"])
-def test_streamed_functions_unchanged(tmp_path, fmt):
-    data = _data("u1" if fmt == "am" else "f4")
-    slabs = _slab_files(tmp_path, data)
-    old, new = str(tmp_path / f"old.{fmt}"), str(tmp_path / f"new.{fmt}")
-    _old(fmt, old, slabs, data)
-    if fmt == "am":
-        write_amira_volume_streamed(new, slabs, data.shape, 12.5, dtype=data.dtype)
-    else:
-        write_mrc_volume_streamed(
-            new, slabs, data.shape, 12.5, dtype=data.dtype, label="stitched volume"
-        )
-    assert Path(new).read_bytes() == Path(old).read_bytes()
 
 
 def test_empty_slab_adds_nothing(tmp_path):
@@ -349,14 +324,37 @@ def test_background_writer_raises_the_sink_error_without_hanging():
     assert sink.aborted_while_busy is False  # the worker had stopped before the abort
 
 
-def test_background_writer_holds_at_most_the_bound():
+class _WatchedFuture:
+    """A write's future that notes, the first time the caller waits on it unwritten, the writes
+    the caller had finished by then."""
+
+    def __init__(self, future, done, waited):
+        self._future, self._done, self._waited = future, done, waited
+
+    def done(self):
+        return self._future.done()
+
+    def cancel(self):
+        return self._future.cancel()
+
+    def result(self):
+        if not self._future.done() and not self._waited:
+            self._waited.append(list(self._done))
+        return self._future.result()
+
+
+def test_background_writer_holds_at_most_the_bound(monkeypatch):
     import threading
     import time
 
-    gate = threading.Event()
+    gate = threading.Event()  # the sink writes nothing until it is set
     sink = _RecordingSink(gate=gate)
     w = _raw.BackgroundWriter(sink, max_pending_bytes=250)
-    done = []
+    done, waited = [], []
+    submit = w._pool.submit
+    monkeypatch.setattr(
+        w._pool, "submit", lambda *a, **k: _WatchedFuture(submit(*a, **k), done, waited)
+    )
 
     def three_writes():
         for k in range(3):
@@ -365,19 +363,27 @@ def test_background_writer_holds_at_most_the_bound():
 
     t = threading.Thread(target=three_writes, daemon=True)
     t.start()
-    time.sleep(0.3)
-    assert done == [0, 1]  # the third waits: 300 bytes would pass the bound
-    gate.set()
-    t.join(5)
+    try:
+        deadline = time.monotonic() + 10.0  # generous: a loaded machine may start it late
+        while not waited and t.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert waited == [[0, 1]]  # the third waits: 300 bytes would pass the bound
+        assert done == [0, 1]
+    finally:  # a failed check must not leave the writer's thread held at exit
+        gate.set()
+    t.join(10)
     assert done == [0, 1, 2]
     w.close()
 
     gate.clear()
     w = _raw.BackgroundWriter(_RecordingSink(gate=gate), max_pending_bytes=250)
-    started = time.perf_counter()
-    w.write(b"z" * 1000)  # larger than the bound, nothing waiting: accepted at once
-    assert time.perf_counter() - started < 0.2
-    gate.set()
+    t = threading.Thread(target=w.write, args=(b"z" * 1000,), daemon=True)
+    t.start()
+    try:
+        t.join(10)  # larger than the bound, nothing waiting: accepted while the sink is held
+        assert not t.is_alive()
+    finally:
+        gate.set()
     w.close()
 
 

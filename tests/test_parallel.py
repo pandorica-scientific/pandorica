@@ -174,13 +174,15 @@ def _section(i):
 
 
 def test_fill_is_the_same_with_workers(monkeypatch):
-    faces = _shifted_faces(4)
+    # Two cuts: the pool sends them to its workers (one cut would be filled in this process).
+    faces = _shifted_faces(3)
     monkeypatch.setattr(iw, "_faces", lambda *a: faces)  # read in this process, as in a run
-    ds = Dataset(folder=".", sections=[_section(i) for i in range(4)])
-    poses = [IDENTITY] * 4
+    ds = Dataset(folder=".", sections=[_section(i) for i in range(3)])
+    poses = [IDENTITY] * 3
     one = iw.image_residual_warps(ds, poses)
     with par.cut_pool(2) as pool:
         two = iw.image_residual_warps(ds, poses, pool=pool)
+        assert pool.worker_pids()  # the workers started: the cuts went to them
     assert one.outcomes == two.outcomes and iw.FillOutcome.FILLED in one.outcomes
     grid = np.random.default_rng(4).uniform(0.0, 512 * 92.8, (64, 2))
     for x, y in zip(one.warps, two.warps, strict=True):
@@ -377,16 +379,11 @@ def test_the_re_warp_after_a_rescue_names_its_cuts(monkeypatch):
     assert seen == [["a", "b"]]
 
 
-def test_a_running_pool_lists_its_worker_processes():
+def test_a_pool_lists_its_worker_processes_while_it_is_open():
+    assert par.SERIAL.worker_pids() == []
     with par.cut_pool(2) as pool:
         pool.map(_square, [(1,), (2,), (3,)])
         pids = pool.worker_pids()
     assert 1 <= len(pids) <= 2
     assert os.getpid() not in pids
-
-
-def test_the_serial_pool_and_a_closed_pool_list_no_workers():
-    assert par.SERIAL.worker_pids() == []
-    with par.cut_pool(2) as pool:
-        pool.map(_square, [(1,), (2,)])
-    assert pool.worker_pids() == []
+    assert pool.worker_pids() == []  # closed

@@ -10,7 +10,11 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
-    <summary><b>1.18.0 (2026-12-23)</b></summary>
+    <summary><b>1.18.1 (2026-12-23)</b></summary>
+
+1.18.0 was not released: its changes are part of 1.18.1, with a clean-up of the tests and of
+the package code that only the tests used (no change to what a run does: the full check of the
+four test stacks and the four shared cases came out byte-identical).
 
 The five items 1.17.0 left open, each studied on single cuts and each change measured on its own
 on the full tier: the four test stacks and the four shared cases (EXP-023, EXP-024).
@@ -69,6 +73,46 @@ in a seam's median tip gap.
   * *📊 Studied, not changed*: the fill's smoothing chosen by its held-out gain (differences
     under the noise), an image check on a pose the shift vote moved (it would refuse none of
     the four adopted), a stricter vote gate, a margin for the contrast flip (EXP-023).
+* **📦 General:**
+  * *🗑️ Removed* (Python; nothing in pandorica, its commands or its scripts called them):
+    * `Section.load_volume`: `np.asarray(section.open_volume(d))` reads a section whole.
+    * `pandorica.io.amira.read_amira_volume`: `np.asarray(LazyAmiraVolume(path))` gives the same
+      array, and the lazy volume's `pixel_size`, `physical_size` and `origin` the same header
+      values.
+    * `write_amira_volume_streamed`, `write_mrc_volume_streamed` and `copy_slab_files`: write
+      with `AmiraVolumeWriter` or `MrcVolumeWriter`, the export's writers, which give the same
+      bytes.
+    * `refine.end.refine_merged`: `prepare_merged(...).finish(density)` runs the same steps, as
+      the command line does.
+    * `applier.warp_volume_slicewise(output=)`; its result is `float32` unless `dtype` says
+      otherwise (was `uint8`).
+    * `qc.tangent_discontinuity_deg`, `InterfaceQC.tangent_discontinuity_deg`, the two
+      direction arguments of `qc.assess_interface` and the `tangent_deg` key of
+      `stitch.interface_rows`: advisory since 1.8.0, in no log and no file.
+  * *🔧 Changed* (Python): parameters that moved up a place when one before them was removed
+    are now passed by name only, so an older call fails with an error instead of setting the
+    wrong one: `assess_interface(..., *, min_match_fraction, max_shift_incoherence_rho)`,
+    `InterfaceQC(..., *, reasons)` and `warp_volume_slicewise(..., out_hw, *, order, dtype,
+    cval)`.
+    * `diagnostics.okubo_weiss` and `FieldCertificate.ow_min`: computed for every warp
+      certificate and read by nothing.
+  * *🔧 Changed*: **the tests take about a quarter less time, and on GitHub they run on every
+    core** (`pytest -n auto --dist loadfile --no-loadscope-reorder`; `pytest-xdist` joins the
+    dev dependencies). 1,592 tests → 1,489: tests that repeated another's check, the tests of
+    the test harness, and the tests of the removed code went; slow tests share their runs or
+    run on smaller inputs where that reaches the same code. Each removed or merged test was
+    mapped to the test that now covers it, each made smaller or merged was checked to fail with
+    its bug put back where one can be, and the tests run the same package lines as before, but
+    those of the removed code. Python 3.14 on a Mac: 284 s → 216 s in one process, 72 s on four
+    workers.
+  * *🐛 Fixed*: a half-precision volume no longer prints numpy's "overflow encountered in cast"
+    warning when its contrast mirror is chosen; the mirrors too large for the type were already
+    refused, and still are.
+  * *🐛 Fixed* (tests): two tests that were to show that no volume is ever read whole guarded a
+    method nothing calls, so they could not fail; they now fail on any read of all of a
+    volume's slices at once. The resource monitor's tests assumed the process got most of a core,
+    which a machine busy with other tests does not give; they now compare the monitor with the
+    processor time the process really got.
 
 </details>
 

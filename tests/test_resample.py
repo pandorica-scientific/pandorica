@@ -1,13 +1,12 @@
 """One pixel size for the stack: volumes of another pixel size, or with voxels that are not
 cubes, read resampled (pandorica.io.resample, dataset._harmonise_voxels; 1.17.0)."""
 
-import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from pandorica.io.amira import write_amira_volume_streamed, write_spatial_graph
+from pandorica.io.amira import AmiraVolumeWriter, write_spatial_graph
 from pandorica.io.resample import ResampledVolume, resampled_length, tent_weights
 from pandorica.stitch.dataset import common_pixel_size, load_dataset
 from tests.mrc_helpers import make_mrc
@@ -262,10 +261,8 @@ def test_a_graph_reaching_the_top_of_a_tall_voxel_volume_is_inside(tmp_path):
 
 def _amira(path, z_extent):
     nz = SHAPE[0]
-    raw = str(path) + ".raw"
-    Path(raw).write_bytes(_vol().tobytes())
-    write_amira_volume_streamed(str(path), [raw], SHAPE, 10.0)
-    os.remove(raw)
+    with AmiraVolumeWriter(str(path), SHAPE, 10.0) as w:
+        w.write(_vol())
     head, sep, rest = Path(path).read_bytes().partition(b"@1")
     old = f"0 {(nz - 1) * 10.0}".encode()
     assert head.count(old) == 1

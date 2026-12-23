@@ -5,10 +5,14 @@
 # See LICENSE for details.
 
 """``pandorica bench``: every bundle of a folder replayed, per cut what changed, scored against a
-truth file when one lies next to the bundle, a bundle lacking data reported and passed over."""
+truth file when one lies next to the bundle, a bundle lacking data reported and passed over.
+
+The tests that only read a default bench read one real bench of one folder (:func:`benched`);
+the earlier bench, the command and the hidden files' command run benches of their own."""
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
@@ -22,7 +26,7 @@ from pandorica.io import volume
 from pandorica.share.bench import bench
 from pandorica.share.bundle import Bundle
 from pandorica.stitch.score import Truth, record_joins, save_truth
-from tests.share_helpers import make_demo_stack, run_case
+from tests.share_helpers import small_bundle_copy
 from tests.test_share_replay import _drop_plane
 
 WIDE = {"COLUMNS": "200"}
@@ -41,19 +45,15 @@ def _nothing_left_installed():
 
 @pytest.fixture(scope="module")
 def small_bundle(tmp_path_factory) -> Path:
-    """A bundle of the 256 px demo stack."""
-    stack = make_demo_stack(tmp_path_factory.mktemp("small") / "in", "mrc")
-    return run_case(stack, stack.parent / "out", share=True).bundle
+    """A copy of the session's bundle of the 256 px demo stack (``tests/share_helpers.py``):
+    every test copies it again or reads it."""
+    return small_bundle_copy(tmp_path_factory)
 
 
-def _truth_of(bundle, path: Path, drop: int = 0, extra: bool = False) -> Truth:
-    """A truth file made from the bundle's own joins: ``drop`` of them left out (missed), and
-    with ``extra`` one more join no run makes."""
+def _truth_of(bundle, path: Path) -> Truth:
+    """A truth file made from the bundle's own joins."""
     with Bundle(bundle) as b:
         joins = sorted(record_joins(json.loads(b.read_bytes("run/stitch_record.json"))))
-    joins = joins[drop:]
-    if extra:
-        joins.append((0, 98, 0, 99, 1))
     truth = Truth(joins=set(joins))
     save_truth(truth, str(path))
     return truth
@@ -67,32 +67,68 @@ def _folder(tmp_path, small_bundle, *names) -> Path:
     return folder
 
 
-def test_the_bench_replays_every_bundle_and_reports_per_cut(tmp_path, small_bundle):
-    folder = _folder(tmp_path, small_bundle, "alpha.zip", "beta.zip")
+def _pinned_truth(bundle) -> tuple[Truth, int, int]:
+    """Cut 0: one truth join left out and its end marked unmatched (a false join, precision
+    17/18); cut 1: one truth join no run makes (recall 19/20). The truth and the joins the
+    bundle's run made at each cut."""
+    with Bundle(bundle) as b:
+        joins = record_joins(json.loads(b.read_bytes("run/stitch_record.json")))
+    cut0 = sorted(j for j in joins if j[0] == 0)
+    cut1 = sorted(j for j in joins if j[0] == 1)
+    gone = cut0[0]
+    truth = Truth(
+        joins=set(cut0[1:]) | set(cut1) | {(1, 98, 0, 99, 1)},
+        unmatched_ends={(0, 0, gone[1], gone[2])},
+    )
+    return truth, len(cut0), len(cut1)
+
+
+@pytest.fixture(scope="module")
+def benched(tmp_path_factory, small_bundle):
+    """One real bench of a folder holding the bundle as ``alpha`` with the pinned truth file
+    (:func:`_pinned_truth`) and as ``beta`` without one, a copy lacking a plane the replay
+    reads, a file that is not a ZIP, a text file and macOS ``._`` twins:
+    ``(result, folder, truth)``. Read only; a test copies the result before changing it."""
+    folder = _folder(tmp_path_factory.mktemp("benched"), small_bundle, "alpha.zip", "beta.zip")
+    truth, _, _ = _pinned_truth(small_bundle)
+    save_truth(truth, str(folder / "alpha.truth.json"))
+    _drop_plane(small_bundle, folder / "lacking.zip")
+    (folder / "broken.zip").write_bytes(b"this is not a zip file")
     (folder / "notes.txt").write_text("not a bundle")
-    result = bench(folder, log=_quiet)
+    (folder / "._alpha.zip").write_bytes(b"\x00\x05\x16\x07junk")
+    (folder / "._alpha.truth.json").write_bytes(b"\x00\x05\x16\x07junk")
+    return bench(folder, log=_quiet), folder, truth
+
+
+def _by_name(benched) -> dict:
+    """The shared bench's bundles by name, copied."""
+    return {b["name"]: b for b in copy.deepcopy(benched[0]["bundles"])}
+
+
+def test_the_bench_replays_every_bundle_and_reports_per_cut(benched):
+    result, folder, _ = benched
     out = Path(result["out"])
     assert out.parent == folder and out.name.startswith("bench_")
-    assert [b["name"] for b in result["bundles"]] == ["alpha", "beta"]
-    for b in result["bundles"]:
+    # every *.zip in name order; the text file and the ._ twins are not bundles
+    assert [b["name"] for b in result["bundles"]] == ["alpha", "beta", "broken", "lacking"]
+    by = _by_name(benched)
+    for b in (by["alpha"], by["beta"]):
         assert b["status"] == "ok", b
         assert (out / b["name"] / "stitch_record.json").is_file()
         assert [c["label"] for c in b["cuts"]] == ["sec01->sec02", "sec02->sec03"]
         for c in b["cuts"]:
             assert c["before"] == c["now"] and c["added"] == [] and c["removed"] == []
-        assert b["score"] is None
         assert b["comparison"]["same"] is True
         assert b["record"]["interfaces"]
+    assert by["beta"]["score"] is None  # no truth file beside it
     on_disk = json.loads((out / "bench.json").read_text())
-    assert [b["name"] for b in on_disk["bundles"]] == ["alpha", "beta"]
+    assert [b["name"] for b in on_disk["bundles"]] == ["alpha", "beta", "broken", "lacking"]
     assert on_disk["bundles"][0]["record"] == result["bundles"][0]["record"]
 
 
-def test_a_truth_file_next_to_a_bundle_is_scored_before_and_now(tmp_path, small_bundle):
-    folder = _folder(tmp_path, small_bundle, "alpha.zip")
-    truth = _truth_of(small_bundle, folder / "alpha.truth.json", drop=1, extra=True)
-    result = bench(folder, log=_quiet)
-    (b,) = result["bundles"]
+def test_a_truth_file_next_to_a_bundle_is_scored_before_and_now(benched):
+    truth = benched[2]
+    b = _by_name(benched)["alpha"]
     assert b["status"] == "ok", b
     before, now = b["score"]["before"], b["score"]["now"]
     assert before["truth"] == now["truth"] == len(truth.joins)
@@ -104,13 +140,10 @@ def test_a_truth_file_next_to_a_bundle_is_scored_before_and_now(tmp_path, small_
         assert {"recall", "precision", "f1"} <= set(c["score"]["now"])
 
 
-def test_a_bundle_lacking_data_is_reported_and_the_bench_goes_on(tmp_path, small_bundle):
-    folder = _folder(tmp_path, small_bundle, "good.zip")
-    _drop_plane(small_bundle, folder / "lacking.zip")
-    (folder / "broken.zip").write_bytes(b"this is not a zip file")
-    result = bench(folder, log=_quiet)
-    by = {b["name"]: b for b in result["bundles"]}
-    assert by["good"]["status"] == "ok"
+def test_a_bundle_lacking_data_is_reported_and_the_bench_goes_on(benched):
+    result = benched[0]
+    by = _by_name(benched)
+    assert by["alpha"]["status"] == by["beta"]["status"] == "ok"
     assert by["lacking"]["status"] == "needs data"
     assert by["lacking"]["message"].startswith("needs data the bundle does not hold: ")
     assert "sec02" in by["lacking"]["message"]
@@ -119,12 +152,12 @@ def test_a_bundle_lacking_data_is_reported_and_the_bench_goes_on(tmp_path, small
     assert json.loads((Path(result["out"]) / "bench.json").read_text())["bundles"]
 
 
-def test_against_takes_the_before_columns_from_an_earlier_bench(tmp_path, small_bundle):
+def test_against_takes_the_before_columns_from_an_earlier_bench(tmp_path, small_bundle, benched):
     folder = _folder(tmp_path, small_bundle, "alpha.zip")
     _truth_of(small_bundle, folder / "alpha.truth.json")
-    first = bench(folder, out=tmp_path / "first", log=_quiet)
-    # an earlier run that lacked one join of the first cut
-    earlier = json.loads((Path(first["out"]) / "bench.json").read_text())
+    # an earlier run that lacked one join of the first cut: the shared bench's alpha, whose
+    # record is the replay of the same bundle, read from its bench.json
+    earlier = json.loads((Path(benched[0]["out"]) / "bench.json").read_text())
     record = earlier["bundles"][0]["record"]
     gone = record["interfaces"][0]["joins"].pop()
     (tmp_path / "earlier").mkdir()
@@ -161,47 +194,31 @@ def test_the_bench_command_prints_a_table_and_json(tmp_path, small_bundle):
     assert res.exit_code == 1 and "no case bundles" in res.output
 
 
-def test_the_scores_are_pinned_per_cut(tmp_path, small_bundle):
-    """Cut 0: one truth join left out and its end marked unmatched (a false join, precision
-    17/18); cut 1: one truth join no run makes (recall 19/20). Cut 0's unmatched end must not
-    touch cut 1."""
-    with Bundle(small_bundle) as b:
-        joins = record_joins(json.loads(b.read_bytes("run/stitch_record.json")))
-    cut0 = sorted(j for j in joins if j[0] == 0)
-    cut1 = sorted(j for j in joins if j[0] == 1)
-    gone = cut0[0]
-    truth = Truth(
-        joins=set(cut0[1:]) | set(cut1) | {(1, 98, 0, 99, 1)},
-        unmatched_ends={(0, 0, gone[1], gone[2])},
-    )
-    folder = _folder(tmp_path, small_bundle, "alpha.zip")
-    save_truth(truth, str(folder / "alpha.truth.json"))
-    (b,) = bench(folder, log=_quiet)["bundles"]
-    n0, n1 = len(cut0), len(cut1)
+def test_the_scores_are_pinned_per_cut(benched, small_bundle):
+    """With :func:`_pinned_truth`: cut 0's unmatched end must not touch cut 1."""
+    _, n0, n1 = _pinned_truth(small_bundle)
+    b = _by_name(benched)["alpha"]
     for when in ("before", "now"):
         s0, s1 = (c["score"][when] for c in b["cuts"])
         assert s0["recall"] == 1.0 and s0["precision"] == pytest.approx((n0 - 1) / n0)
         assert s1["recall"] == pytest.approx(n1 / (n1 + 1)) and s1["precision"] == 1.0
 
 
-def test_the_table_fits_eighty_columns_with_no_ambiguous_header(tmp_path, small_bundle):
+def test_the_table_fits_eighty_columns_with_no_ambiguous_header(benched, small_bundle):
     import io
 
     from rich.console import Console
 
-    folder = _folder(tmp_path, small_bundle, "alpha.zip")
-    _truth_of(small_bundle, folder / "alpha.truth.json", drop=1)
-    _drop_plane(small_bundle, folder / "lacking.zip")
-    result = bench(folder, log=_quiet)
     buf = io.StringIO()
-    cli._print_bench(Console(file=buf, width=80, highlight=False), result)
+    cli._print_bench(Console(file=buf, width=80, highlight=False), copy.deepcopy(benched[0]))
     text = buf.getvalue()
     lines = text.splitlines()
     assert all(len(line) <= 80 for line in lines), text
     for header in ("cut", "joins", "added", "removed", "recall", "precision", "F1"):
         assert header in text
     assert "now" not in text.replace("before → now", "")  # no column headed "now"
-    assert len(re.findall(r"\b\d\.\d{3} → \d\.\d{3}\b", text)) == 9  # 3 rows x 3 scores
+    # alpha's 3 rows x 3 scores (beta has no truth file)
+    assert len(re.findall(r"\b\d\.\d{3} → \d\.\d{3}\b", text)) == 9
     with Bundle(small_bundle) as b:  # the joins the bundle's run made at its first cut
         n = len(json.loads(b.read_bytes("run/stitch_record.json"))["interfaces"][0]["joins"])
     assert f"{n} → {n}" in text
@@ -210,15 +227,13 @@ def test_the_table_fits_eighty_columns_with_no_ambiguous_header(tmp_path, small_
     assert "needs data the bundle does not hold" in line
 
 
-def test_hidden_files_are_not_bundles(tmp_path, small_bundle):
+def test_hidden_files_are_not_bundles(tmp_path, benched):
     """macOS writes ``._<name>.zip`` twins on exFAT drives: junk bytes, never a bundle."""
-    folder = _folder(tmp_path, small_bundle, "alpha.zip")
-    (folder / "._alpha.zip").write_bytes(b"\x00\x05\x16\x07junk")
-    (folder / "._alpha.truth.json").write_bytes(b"\x00\x05\x16\x07junk")
-    result = bench(folder, log=_quiet)
-    assert [b["name"] for b in result["bundles"]] == ["alpha"]
-    assert result["bundles"][0]["status"] == "ok" and result["bundles"][0]["notes"] == []
-    (folder / "alpha.truth.json").unlink(missing_ok=True)
+    _, folder, _ = benched
+    assert (folder / "._alpha.zip").is_file() and (folder / "._alpha.truth.json").is_file()
+    by = _by_name(benched)
+    assert "._alpha" not in by  # the bundles are alpha, beta, broken and lacking
+    assert by["alpha"]["status"] == "ok" and by["alpha"]["notes"] == []  # its truth file read
     only_junk = tmp_path / "junk"
     only_junk.mkdir()
     (only_junk / "._x.zip").write_bytes(b"junk")

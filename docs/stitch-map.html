@@ -518,7 +518,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
           <tr><td>Pose</td><td>A 2 × 2 linear part <i>L</i> and a shift <i>t</i> in Å (<i>x</i>′ = <i>L x</i> + <i>t</i>); angle and scale are kept as a summary. <i>L</i> carries the x/y stretch.</td><td class="v">one per section</td></tr>
           <tr><td>Pairs</td><td>Matched ends of one interface: reference MT id, moving MT id, cost.</td><td class="v">(P, 3)</td></tr>
           <tr><td>Warp</td><td>Thin-plate-spline displacement in section k's frame, fitted in ρ units, with its certificate (lowest det J, highest |curl|).</td><td class="v">one per interface</td></tr>
-          <tr><td>QC record</td><td>Accepted, warp passed, chainable, match fraction, shift spread (ρ), tangent break (degrees), reasons.</td><td class="v">one per interface</td></tr>
+          <tr><td>QC record</td><td>Accepted, warp passed, chainable, match fraction, shift spread (ρ), reasons.</td><td class="v">one per interface</td></tr>
         </tbody>
       </table>
     </div>
@@ -631,7 +631,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status hint">Hint</span>
-          <p class="ev">The tangent term lowered one interface's mean tangent break from 10.6° to 4.4° and never newly rejected a warp; the jog cut fires about 15 times across a 10-section dense stack (<code>CHANGELOG.md</code>). Nobody has checked that the cut pairs were wrong. Synthetic tests in <code>tests/test_warp.py</code> and <code>tests/test_warps_to_coarse.py</code>.</p>
+          <p class="ev">The tangent term lowered one interface's mean tangent break from 10.6° to 4.4° (measured with a QC value removed in 1.18.1) and never newly rejected a warp; the jog cut fires about 15 times across a 10-section dense stack (<code>CHANGELOG.md</code>). Nobody has checked that the cut pairs were wrong. Synthetic tests in <code>tests/test_warp.py</code> and <code>tests/test_warps_to_coarse.py</code>.</p>
         </div>
       </article>
       <article class="why-row">
@@ -987,7 +987,6 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <li><b>Too few pairs.</b> Under 4 pairs a spline cannot be fitted: the warp is the identity, which is trivially safe.</li>
         <li><b>Tangent points.</b> For each pair whose two directions are both clearly in-plane (length over 0.2), one more point 0.2 ρ along the moving stub's direction is mapped to the same step along a direction pulled 40% of the way towards the reference stub's. The pull is soft, so it never fully hides a wrong match.</li>
         <li><b>Why the mesh.</b> A grid cell is 1–2 ρ wide on a full section, and two close pairs that ask for very different displacements twist the spline between them, inside one cell. Checked on the grid only, three folding microtubule warps were accepted on Monopoles (det J down to −5.8 on an 8 px grid, where the grid reported +0.76). The mesh puts a check point between every two neighbouring pairs.</li>
-        <li><b>Also reported, not gated:</b> the Okubo–Weiss minimum, which is negative where rotation dominates.</li>
       </ul>
     </div>
 
@@ -1001,7 +1000,6 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
           <tr><td>The warp is safe</td><td class="v">det J ≥ 0.05, |curl| ≤ 0.3, and not refused by the image check</td><td>accepted; the MT warp is applied</td></tr>
           <tr><td>Enough ends matched</td><td class="v">match fraction ≥ 0.30</td><td>accepted; chainable</td></tr>
           <tr><td>The shifts agree</td><td class="v">shift spread ≤ 2.5 ρ</td><td>accepted; chainable</td></tr>
-          <tr><td>Tangents continue</td><td class="v">(20°, not used)</td><td>reported only: ends that cross the cut steeply have noisy in-plane directions, so it read 80° and 40° at correct rotations on FemalePN and MaleMeiosis</td></tr>
         </tbody>
       </table>
       <ul class="facts">

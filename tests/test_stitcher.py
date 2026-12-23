@@ -43,19 +43,14 @@ def _make_stack(n_sections=4, m=12, seed=0):
     return gt, [np.array(r, float) for r in rows]
 
 
-def test_candidate_c_runs_and_certifies_clean_stack():
-    _gt, coords = _make_stack()
+def test_stitch_certifies_a_clean_stack_and_recovers_its_poses():
+    gt, coords = _make_stack(n_sections=5, m=14, seed=2)
     res = stitcher.stitch_sections(coords)
     assert len(res.poses) == len(coords)
     assert res.poses[0] == IDENTITY
     assert res.accepted
     # hybrid coarse produced one record per interface
     assert len(res.hybrid.records) == len(coords) - 1
-
-
-def test_candidate_c_recovers_poses():
-    gt, coords = _make_stack(n_sections=5, m=14, seed=2)
-    res = stitcher.stitch_sections(coords)
     assert res.poses[-1].angle == pytest.approx(gt[-1].angle, abs=1.5)
 
 

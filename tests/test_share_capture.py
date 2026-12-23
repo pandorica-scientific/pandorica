@@ -45,6 +45,7 @@ from pandorica.stitch import stitch as st
 from pandorica.stitch.dataset import graph_output_format, load_dataset
 from pandorica.stitch.refine.settings import RefineSettings
 from pandorica.stitch.transform.solver import IDENTITY, invert_pose, make_pose
+from tests.share_helpers import small_stack
 from tests.test_export_inverse import _Field
 
 CONSENT = Consent(terms_version=1, answer="yes", agreed_at="2026-12-14T10:00:00")
@@ -543,7 +544,8 @@ def _w1(xy):
 
 @pytest.fixture(scope="module")
 def demo(tmp_path_factory):
-    return make_demo_stack(tmp_path_factory.mktemp("demo") / "in", "mrc")
+    """The session's 256 px demo stack, read only (``tests/share_helpers.py``)."""
+    return small_stack(tmp_path_factory)
 
 
 def _faces_ncc(vols, poses, k, j, shift_px=0):

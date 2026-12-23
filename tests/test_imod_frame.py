@@ -72,13 +72,33 @@ def test_points_in_angstrom():
     np.testing.assert_allclose(a[4, 1:], [305.0, 215.0, 60.0], atol=1e-3)
 
 
-def test_model_on_its_subvolume_accepted():
-    assert isinstance(_check("on_sub.mod", "sub.mrc"), list)
+@pytest.mark.parametrize(
+    "model, volume, cls",
+    [
+        ("on_sub.mod", "sub.mrc", LazyMrcVolume),
+        ("on_rot.mod", "rot.mrc", LazyMrcVolume),
+        ("on_tif.mod", "pattern.tif", LazyTiffVolume),  # 3dmod's 1.0 Å placeholder spacing
+    ],
+    ids=["subvolume", "rotated-volume", "tiff-placeholder-spacing"],
+)
+def test_a_model_on_its_own_volume_is_accepted(model, volume, cls):
+    assert isinstance(_check(model, volume, cls), list)
 
 
-def test_subvolume_model_on_full_volume_refused():
-    with pytest.raises(ImodFormatError, match="imodtrans -i"):
-        _check("on_sub.mod", "full.mrc")
+@pytest.mark.parametrize(
+    "model, volume, match",
+    [
+        ("on_sub.mod", "full.mrc", "imodtrans -i"),  # drawn on a subvolume
+        ("on_rot.mod", "full.mrc", "imodtrans -i"),  # drawn on the rotated volume
+        ("flip.mod", "full.mrc", "flipped"),  # stored in the flipped view
+        ("on_full.mod", "bin2.mrc", "pixel"),  # another pixel size
+        ("nobit10.mod", "full.mrc", "3dmod"),  # without flag bit 10 (Z from -0.5)
+    ],
+    ids=["subvolume-model", "rotated-model", "flip-flag", "spacing-mismatch", "missing-bit10"],
+)
+def test_a_model_drawn_on_another_volume_is_refused(model, volume, match):
+    with pytest.raises(ImodFormatError, match=match):
+        _check(model, volume)
 
 
 def test_converted_model_matches_imodtrans():
@@ -90,49 +110,41 @@ def test_converted_model_matches_imodtrans():
     np.testing.assert_allclose(a, b + np.array([10, 5, 2]), atol=1e-3)
 
 
-def test_rotated_volume_model_accepted():
-    _check("on_rot.mod", "rot.mrc")
-
-
-def test_rotated_model_on_unrotated_volume_refused():
-    with pytest.raises(ImodFormatError, match="imodtrans -i"):
-        _check("on_rot.mod", "full.mrc")
-
-
-def test_flip_flag_refused():
-    with pytest.raises(ImodFormatError, match="flipped"):
-        _check("flip.mod", "full.mrc")
-
-
-def test_spacing_mismatch_refused():
-    with pytest.raises(ImodFormatError, match="pixel"):
-        _check("on_full.mod", "bin2.mrc")
-
-
-def test_tiff_placeholder_spacing_accepted():
-    _check("on_tif.mod", "pattern.tif", cls=LazyTiffVolume)
-
-
-def test_points_outside_refused(tmp_path):
-    c = np.array([[0, 100.0, 100.0, 30.0], [0, 530.0, 100.0, 40.0]])  # x index 52.5 > 50 + 1
+def _check_written(tmp_path, rows):
+    """A model of ``rows`` written for a 50 x 40 x 12 volume of 10 Å, checked on full.mrc."""
     p = str(tmp_path / "out.mod")
-    write_imod_model(p, c, 10.0, (50, 40, 12))
+    write_imod_model(p, np.array(rows), 10.0, (50, 40, 12))
+    return check_model_on_volume(
+        read_imod_model(p), LazyMrcVolume(_fx("full.mrc")), p, _fx("full.mrc")
+    )
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [[0, -5.0, 100.0, -5.0], [0, 500.0, 100.0, 40.0]],  # index -0.5 .. 50
+        # graphs traced past a trimmed volume's faces (curated data: 2-11 slices of ~80) are
+        # cut on loading, not noted here
+        [[0, 100.0, 100.0, 50.0], [0, 110.0, 100.0, 140.0]],  # z index 14 of 12 slices
+    ],
+    ids=["just-outside", "z-overshoot"],
+)
+def test_points_near_the_volume_tolerated(tmp_path, rows):
+    notes = _check_written(tmp_path, rows)
+    assert not any("beyond" in n for n in notes)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [[0, 100.0, 100.0, 30.0], [0, 530.0, 100.0, 40.0]],  # x index 52.5 > 50 + 1
+        [[0, 100.0, 100.0, 50.0], [0, 110.0, 100.0, 160.0]],  # 5 slices > 25% of 12
+    ],
+    ids=["x", "z-far"],
+)
+def test_points_outside_refused(tmp_path, rows):
     with pytest.raises(ImodFormatError, match="outside"):
-        check_model_on_volume(
-            read_imod_model(p), LazyMrcVolume(_fx("full.mrc")), p, _fx("full.mrc")
-        )
-
-
-def test_points_just_outside_tolerated(tmp_path):
-    c = np.array([[0, -5.0, 100.0, -5.0], [0, 500.0, 100.0, 40.0]])  # index -0.5 .. 50
-    p = str(tmp_path / "out.mod")
-    write_imod_model(p, c, 10.0, (50, 40, 12))
-    check_model_on_volume(read_imod_model(p), LazyMrcVolume(_fx("full.mrc")), p, _fx("full.mrc"))
-
-
-def test_missing_bit10_refused():
-    with pytest.raises(ImodFormatError, match="3dmod"):
-        _check("nobit10.mod", "full.mrc")
+        _check_written(tmp_path, rows)
 
 
 def test_objects_selection_and_missing_object():
@@ -172,24 +184,3 @@ def test_model_pixel_size_units(tmp_path):
 
 def test_model_pixel_size_placeholder():
     assert model_pixel_size_A(_model("on_tif.mod")) is None  # 1.0 Å from an uncalibrated image
-
-
-def test_z_overshoot_not_refused(tmp_path):  # cut on loading, not noted here
-    # Graphs traced past a trimmed volume's faces (curated data: 2-11 slices of ~80).
-    c = np.array([[0, 100.0, 100.0, 50.0], [0, 110.0, 100.0, 140.0]])  # z index 14 of 12 slices
-    p = str(tmp_path / "out.mod")
-    write_imod_model(p, c, 10.0, (50, 40, 12))
-    notes = check_model_on_volume(
-        read_imod_model(p), LazyMrcVolume(_fx("full.mrc")), p, _fx("full.mrc")
-    )
-    assert not any("beyond" in n for n in notes)
-
-
-def test_z_far_outside_refused(tmp_path):
-    c = np.array([[0, 100.0, 100.0, 50.0], [0, 110.0, 100.0, 160.0]])  # 5 slices > 25% of 12
-    p = str(tmp_path / "out.mod")
-    write_imod_model(p, c, 10.0, (50, 40, 12))
-    with pytest.raises(ImodFormatError, match="outside"):
-        check_model_on_volume(
-            read_imod_model(p), LazyMrcVolume(_fx("full.mrc")), p, _fx("full.mrc")
-        )

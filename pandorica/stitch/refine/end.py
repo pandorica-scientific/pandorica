@@ -39,7 +39,7 @@ and in path order) with what each row came from (:class:`RowInfo`). In this orde
 :func:`prepare_merged` runs steps 1–5. :meth:`MergedRefine.watch_volume` gets step 6 ready for
 the volume the export is about to write: it lists the boxes step 6 will read, and the export
 hands it the slices as it writes them. :meth:`MergedRefine.finish` then runs step 6 on the kept
-boxes, so it reads nothing back. :func:`refine_merged` runs steps 1–6 on a volume in hand.
+boxes, so it reads nothing back; handed a volume (``finish(density=...)``), it reads that.
 
 A joined chain keeps the lower chain id. A chain removed in one step takes part in no later
 step, and a join of steps 1–2 whose chain is removed is reported as removed with it. Every
@@ -747,34 +747,6 @@ def _density_at_gap_joins(
         chains.of[cid] = r
 
 
-def refine_merged(
-    merged: np.ndarray,
-    rows: RowInfo,
-    faces: dict[int, tuple[float, float]],
-    chained: Sequence[bool],
-    s: RefineSettings,
-    threshold_A: float | None,
-    name_end: EndNamer | None = None,
-    density: "Probe | None" = None,
-    density_skipped: str | None = None,
-) -> tuple[np.ndarray, RowInfo, EndReport, list[tuple[np.ndarray, RowInfo, int]]]:
-    """
-    Run the end steps 1–6 (see the module description) on the stitched graph:
-    :func:`prepare_merged`, then :meth:`MergedRefine.finish` on ``density``.
-
-    :param density: the stitched volume (:class:`~pandorica.stitch.refine.density.Probe`),
-        in the frame of ``merged``; ``None`` skips step 6.
-    :param density_skipped: why there is no ``density`` (for the report); default
-        ``"no volume"``.
-    :return: ``(merged, rows, report, removed)``: the new ``[M, 4]`` rows, chains by ascending
-        id, each in path order; their :class:`RowInfo`; the :class:`EndReport`; and the
-        removed chains as ``(points [n, 3], their RowInfo, reason)``, in the order removed.
-        The other parameters are those of :func:`prepare_merged`.
-    """
-    run = prepare_merged(merged, rows, faces, chained, s, threshold_A, name_end)
-    return run.finish(density, density_skipped)
-
-
 def prepare_merged(
     merged: np.ndarray,
     rows: RowInfo,
@@ -834,7 +806,7 @@ class MergedRefine:
     The stitched graph after the end steps 1–5 (:func:`prepare_merged`).
 
     :meth:`watch_volume` gets step 6 ready for the volume the export is about to write;
-    :meth:`finish` runs step 6 and returns the result of :func:`refine_merged`.
+    :meth:`finish` runs step 6 and returns the result.
     """
 
     def __init__(self, chains: _Chains, report: EndReport, removed: list, gaps: list, s):
@@ -914,12 +886,18 @@ class MergedRefine:
         self, density: "Probe | None" = None, density_skipped: str | None = None
     ) -> tuple[np.ndarray, RowInfo, EndReport, list[tuple[np.ndarray, RowInfo, int]]]:
         """
-        Step 6 and the output, as :func:`refine_merged` returns it. Once only.
+        Step 6 and the output. Once only.
 
-        :param density: the volume to measure; by default the one :meth:`watch_volume`
-            readied, and then the report also names its file and counts the boxes read back.
+        :param density: the volume to measure
+            (:class:`~pandorica.stitch.refine.density.Probe`, in the stitched frame); by
+            default the one :meth:`watch_volume` readied, and then the report also names its
+            file and counts the boxes read back. With neither, step 6 is skipped.
         :param density_skipped: why there is no volume, for the report; by default the reason
             :meth:`watch_volume` found, else ``"no volume"``.
+        :return: ``(merged, rows, report, removed)``: the new ``[M, 4]`` rows, chains by
+            ascending id, each in path order; their :class:`RowInfo`; the :class:`EndReport`;
+            and the removed chains as ``(points [n, 3], their RowInfo, reason)``, in the order
+            removed.
         """
         chains, report, s = self._chains, self._report, self._s
         watched = self._volume if density is None else None

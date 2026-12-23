@@ -5,25 +5,10 @@
 # See LICENSE for details.
 
 """
-Smoke tests — confirm the package imports and the test harness is wired.
-These run green with or without the C.elegans dataset.
+Smoke test of the real dataset: skipped without the C.elegans dataset (``PANDORICA_TEST_DATA``).
 """
 
-import numpy as np
 import pytest
-
-
-def test_package_imports():
-    """The package and its core reusables import cleanly."""
-    import pandorica.io.amira  # noqa: F401
-    from pandorica.stitch.matching.mt_endpoints import face_endpoints  # noqa: F401
-
-
-def test_rng_is_seeded(rng):
-    """The seeded RNG fixture is deterministic."""
-    a = rng.random(5)
-    other = np.random.default_rng(1729).random(5)
-    assert np.allclose(a, other)
 
 
 @pytest.mark.data

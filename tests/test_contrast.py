@@ -58,6 +58,26 @@ def _check(ds, **kw):
     return check_contrast(ds, load_downscale=1, n_slices=3, match_search=40, **kw)
 
 
+# Stand-ins for the image step's rotation sweep (``image_pose._agree_rotation``), which costs
+# seconds a cut on these faces. The sweep itself decides in
+# test_an_inverted_section_is_found_confirmed_and_read_flipped (8-bit values) and in
+# test_twelve_bit_data_inverted_in_sixteen_bits_comes_back_at_its_own_level (values to 4,095),
+# which keep it real.
+def _support_by_correlation(fixed, moving, center, *, mk):
+    """Support that still tells flipped from stored: the best correlation of the two faces'
+    grey values over all shifts (0.93 to 0.95 here at the true shift), which a face of the
+    other contrast reaches at none (0.05 to 0.09)."""
+    a = (fixed - fixed.mean()) / fixed.std()
+    b = (moving - moving.mean()) / moving.std()
+    corr = np.fft.irfft2(np.fft.rfft2(a) * np.conj(np.fft.rfft2(b)), s=a.shape) / a.size
+    return {"support": 100.0 * max(float(corr.max()), 0.0)}, None
+
+
+def _same_support(*args, **kwargs):
+    """Support that does not depend on the faces: flipped or not, the same."""
+    return {"support": 10.0}, None
+
+
 # --------------------------------------------------------------------------- #
 # the evidence
 # --------------------------------------------------------------------------- #
@@ -113,9 +133,10 @@ def test_a_half_precision_flip_stays_finite():
     assert flipped.tolist() == [65504.0, 1023.0, 23.0]  # kept in the type's range
 
 
-def test_padding_from_before_the_inversion_reads_as_no_data_again():
+def test_padding_from_before_the_inversion_reads_as_no_data_again(monkeypatch):
     # a section inverted as 255 - v after zero padding was added (padding stored as 255),
     # beside brighter sections: the level alone would put c at 294 and the padding at 40
+    monkeypatch.setattr(ip, "_agree_rotation", _support_by_correlation)
     faces = _faces()
     padded = []
     for k, f in enumerate(faces):
@@ -195,13 +216,15 @@ def test_an_inverted_section_is_found_confirmed_and_read_flipped():
 
 def test_twelve_bit_data_inverted_in_sixteen_bits_comes_back_at_its_own_level():
     # 12-bit values in a uint16 file, inverted as 4095 - v: mirroring about the type's range
-    # (65535 - v) put it near white
+    # (65535 - v) put it near white. The real sweep confirms it on values of this range.
     faces = [np.rint(f * 16).astype(np.float32) for f in _faces()]  # 16 .. 4080
     ds = _stack(inverted=(1,), faces=faces, invert=lambda f: 4095.0 - f)
     for s in ds.sections:
         s._volume = s._volume.astype(np.uint16)
     report = _check(ds)
     assert report.flipped == [1]
+    support_stored, support_flipped = report.support[(1, 1)]
+    assert support_flipped > support_stored
     flipped = ds.sections[1]._volume
     assert flipped.dtype == np.uint16
     assert np.median(flipped) == pytest.approx(np.median(faces[1]), rel=0.01)
@@ -209,9 +232,7 @@ def test_twelve_bit_data_inverted_in_sixteen_bits_comes_back_at_its_own_level():
 
 def test_a_suspect_the_images_do_not_confirm_is_read_as_stored(monkeypatch):
     ds = _stack(inverted=(1,))
-    monkeypatch.setattr(
-        ip, "_agree_rotation", lambda *a, **k: ({"support": 10.0}, None)
-    )  # flipped or not, the same support
+    monkeypatch.setattr(ip, "_agree_rotation", _same_support)
     report = _check(ds)
     assert report.suspects == [1] and report.flipped == []
     assert ds.sections[1].contrast_pivot is None
@@ -220,7 +241,9 @@ def test_a_suspect_the_images_do_not_confirm_is_read_as_stored(monkeypatch):
 
 
 @pytest.mark.parametrize("inverted", [0, 1])
-def test_a_tie_takes_dense_dark_as_the_rule(inverted):
+def test_a_tie_takes_dense_dark_as_the_rule(inverted, monkeypatch):
+    # the rule decides the suspect before the images are asked
+    monkeypatch.setattr(ip, "_agree_rotation", _same_support)
     ds = _stack(inverted=(inverted,))
     ds.sections = ds.sections[:2]
     report = _check(ds)

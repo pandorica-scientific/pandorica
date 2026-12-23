@@ -604,7 +604,7 @@ listed in the record and the log only.)
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.18.0 finds **98%** of the curated joins (1,199),
+43 disputed cases), version 1.18.1 finds **98%** of the curated joins (1,199),
 and about nine in ten of the joins it makes are curated ones. One curated
 stack is still a small test: the numbers say the method works on this kind of
 data, not that every stack will look the same.

@@ -29,7 +29,6 @@ import pytest
 from pandorica.io.amira import (
     AmiraFormatError,
     LazyAmiraVolume,
-    read_amira_volume,
     read_segmented_points,
 )
 from pandorica.stitch import dataset as io
@@ -207,7 +206,7 @@ def test_export_puts_microtubule_image_under_its_graph_point(tmp_path, monkeypat
         ds, [IDENTITY, IDENTITY], str(tmp_path / "out"), write_volume=True, warps=[lin]
     )
 
-    vol = read_amira_volume(written["volume"])[0]
+    vol = np.asarray(LazyAmiraVolume(written["volume"]))
     pts = read_segmented_points(written["graph"])
     sec1 = pts[pts[:, 3] >= z * px - 1e-6]  # section 1 is stacked on top of section 0
     assert len(sec1) == z
@@ -270,7 +269,8 @@ def _write_tiny_am(path, origin, unit="\xc5"):
 def test_volume_origin_is_read_in_angstrom(tmp_path):
     p = str(tmp_path / "a.am")
     _write_tiny_am(p, (10.0, 0.0, 6.0))
-    img, px, _, origin = read_amira_volume(p)
+    lv = LazyAmiraVolume(p)
+    img, px, origin = np.asarray(lv), lv.pixel_size, lv.origin
     assert img.shape == (2, 3, 4) and px == 10.0
     # voxel (0, 0, 0) is the first data byte, not shifted by the trailing newline
     assert img[0, 0, 0] == 1 and img[-1, -1, -1] == 24
@@ -278,12 +278,13 @@ def test_volume_origin_is_read_in_angstrom(tmp_path):
 
     q = str(tmp_path / "nm.am")
     _write_tiny_am(q, (1.0, 0.0, 0.6), unit="nm")
-    _, px_nm, _, origin_nm = read_amira_volume(q)
+    nm = LazyAmiraVolume(q)
+    px_nm, origin_nm = nm.pixel_size, nm.origin
     assert px_nm == 100.0
     np.testing.assert_allclose(origin_nm, [10.0, 0.0, 6.0])
 
     s = io.Section(name="a", index=0, image_path=p, coord_path=None, coords=np.zeros((0, 4)))
-    s.load_volume()
+    s.open_volume()
     np.testing.assert_allclose(s.origin, [10.0, 0.0, 6.0])
 
 
@@ -347,10 +348,16 @@ _POSES = [IDENTITY, IDENTITY.shifted(7.0, -3.0)]
 
 
 def test_export_does_not_load_whole_volumes(tmp_path, monkeypatch):
+    # the export reads every voxel, slab by slab: no single read takes all 9 slices
     ds = _file_stack(tmp_path)
-    monkeypatch.setattr(
-        io.Section, "load_volume", lambda *a, **k: pytest.fail("whole volume loaded")
-    )
+    real = LazyAmiraVolume._read
+
+    def guarded(self, ks):
+        if len(ks) == len(self):
+            pytest.fail(f"whole volume read: {os.path.basename(self.path)}")
+        return real(self, ks)
+
+    monkeypatch.setattr(LazyAmiraVolume, "_read", guarded)
     lin = _Field(lambda u: 0.05 * (u - 20.0))
     written = st.export_stitched(ds, _POSES, str(tmp_path / "out"), write_volume=True, warps=[lin])
     assert os.path.isfile(written["volume"])
@@ -363,8 +370,8 @@ def test_export_volume_same_from_lazy_and_whole(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
     ds = _file_stack(tmp_path)
-    for s in ds.sections:
-        s.load_volume()
+    for s in ds.sections:  # in-memory sections, read whole
+        s._volume = np.asarray(s.open_volume())
     whole = st.export_stitched(ds, _POSES, str(tmp_path / "whole"), write_volume=True, warps=[lin])
     assert _data_bytes(lazy["volume"]) == _data_bytes(whole["volume"])
 
@@ -470,8 +477,8 @@ def test_export_same_from_lazy_and_whole_downscaled_mixed_frames(tmp_path, monke
     lazy = st.export_stitched(stack(), poses, str(tmp_path / "lazy"), **kw)
     monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
     ds = stack()
-    for s in ds.sections:
-        s.load_volume(downscale=2)
+    for s in ds.sections:  # in-memory sections, read whole
+        s._volume = np.asarray(s.open_volume(downscale=2))
     whole = st.export_stitched(ds, poses, str(tmp_path / "whole"), **kw)
     assert _data_bytes(lazy["volume"]) == _data_bytes(whole["volume"])
     assert _data_bytes(lazy["graph"]) == _data_bytes(whole["graph"])
