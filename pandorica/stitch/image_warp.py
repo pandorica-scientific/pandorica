@@ -69,6 +69,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
+from numbers import Real
 
 import numpy as np
 from scipy.ndimage import binary_dilation, binary_erosion, gaussian_filter, map_coordinates
@@ -470,6 +471,22 @@ class FillResult:
             lines.append(f"{labels[k]}: {outcome}" + (f", {detail.describe()}" if detail else ""))
         return lines
 
+    def pulled_apart(
+        self, join_fit: Sequence[dict | None] | None
+    ) -> list[tuple[int, float, float]]:
+        """``(interface, pull, limit)`` (Å) for each kept fill that still pulls a joined pair
+        apart further than right joins are (:func:`_pin_radius`, from ``join_fit`` as passed to
+        :func:`image_residual_warps`): where the guard refused the refit that would hold it
+        (:func:`_hold_far_joins`)."""
+        out = []
+        for k, detail in enumerate(self.details):
+            if detail is None or detail.pull_left is None or join_fit is None:
+                continue
+            limit = _pin_radius(join_fit[k])
+            if limit is not None and detail.pull_left > limit:
+                out.append((k, detail.pull_left, limit))
+        return out
+
 
 def fill_settings(
     pixel_size: float | None,
@@ -578,16 +595,23 @@ def _mt_mask(pts_px: np.ndarray, shape_hw, radius_px: int) -> np.ndarray:
 
 
 def _first_of_each(points: np.ndarray, flags: np.ndarray, tol: float = 1.0):
-    """The indices, in order, of the first point of each group of near-coincident points (within
-    ``tol`` Å), and for each whether any point of its group is flagged. A thin-plate-spline
-    system is singular if two control points coincide (an image match landing on a pin, a
-    repeated pin)."""
-    key = np.round(points / tol).astype(np.int64)
-    _, idx, group = np.unique(key, axis=0, return_index=True, return_inverse=True)
-    flagged = np.zeros(len(idx), bool)
-    np.logical_or.at(flagged, group.ravel(), np.asarray(flags, bool))
-    order = np.argsort(idx)
-    return idx[order], flagged[order]
+    """The indices, in order, of the points kept when each point within ``tol`` Å of an earlier
+    kept point is dropped, and for each kept point whether it or a point it dropped is flagged.
+    A thin-plate-spline system is singular if two control points coincide (an image match
+    landing on a pin, a repeated pin). By distance, not by rounding to a grid: two points on
+    either side of a grid line would both be kept."""
+    points = np.asarray(points, float)
+    keep = np.ones(len(points), bool)
+    owner = np.arange(len(points))
+    if len(points) > 1:
+        pairs = cKDTree(points).query_pairs(tol, output_type="ndarray")
+        for i, j in pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))]:
+            if keep[i] and keep[j]:  # pairs come by their first point: i is settled here
+                keep[j], owner[j] = False, i
+    flagged = np.zeros(len(points), bool)
+    np.logical_or.at(flagged, owner, np.asarray(flags, bool))
+    idx = np.flatnonzero(keep)
+    return idx, flagged[idx]
 
 
 def _dedupe(src: np.ndarray, dst: np.ndarray, tol: float = 1.0):
@@ -695,10 +719,14 @@ def _pin_radius(fit: dict | None) -> float | None:
     """How far apart (Å) the join decision finds right joins at the face in all but
     :data:`_PIN_ALPHA` of cases: the radius its fitted offset, a 2-D Student-t of scale
     ``offset_sd`` (:func:`.matcher._continuation_log_ratio`), exceeds with that chance (about
-    3.7 times the scale); ``None`` without the fit."""
+    3.7 times the scale); ``None`` without the fit. A spread that is not a positive number of Å
+    is refused: it would hold no pair (not a number) or every pair (zero or less)."""
     if not fit or "offset_sd" not in fit:
         return None
-    return _t_radius(_PIN_ALPHA, _T_DOF) * float(fit["offset_sd"])
+    sd = fit["offset_sd"]
+    if not isinstance(sd, Real) or not 0 < sd < np.inf:
+        raise ValueError(f"join_fit: offset_sd must be a positive number of Å, not {sd!r}")
+    return _t_radius(_PIN_ALPHA, _T_DOF) * float(sd)
 
 
 def _join_pull(warp: GuardedWarp, pins_A, n: int) -> np.ndarray:
@@ -716,7 +744,7 @@ def _hold_far_joins(fit, warp: GuardedWarp, pins_A, n: int, radius_A, held: np.n
     pin; the first ``2 n`` pins are the pairs' ends) and ``fit(held)`` refits, until no pair is
     added; the set only grows, so this ends. Where the guard refuses a refit, the last fill
     it accepted stays, with the pins it held (:attr:`FillDetail.pull_left` shows what is
-    left)."""
+    left, and the command line warns: :meth:`FillResult.pulled_apart`)."""
     while radius_A is not None and n:
         far = _join_pull(warp, pins_A, n) > radius_A
         more = held.copy()

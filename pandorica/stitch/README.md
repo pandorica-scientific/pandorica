@@ -351,7 +351,7 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    further than 3.73 times the cut's fitted offset spread, where right joins lie 1 time in 20,
    is held exactly on every rung and the fill refitted until none is left: `_hold_far_joins`,
    the half-fits and scrambled fills holding the same pairs, the last fill kept if the guard
-   refuses a refit); and
+   refuses a refit, with a warning in the log when a pair is left beyond); and
    a fill is kept only when, fitted on half of its matches, it makes the other half of the face
    agree better, by more than 1.645 times the noise and by more than 4 fills fitted to the same
    matches with scrambled directions reach at the same cut (their mean plus a margin;

@@ -276,3 +276,12 @@ def test_exact_points_cannot_be_softened():
     held[0] = True
     with pytest.raises(ValueError, match="cannot be softened"):
         warp.fit_guarded_warp(src, src + 0.1, exact=held, soften=True)
+
+
+@pytest.mark.parametrize("extra", [-1, 1])
+def test_exact_of_the_wrong_length_is_refused_by_name(extra):
+    src = _grid_xy(n=6)
+    held = np.zeros(len(src) + extra, bool)
+    held[0] = True
+    with pytest.raises(ValueError, match="exact has shape"):
+        warp.fit_guarded_warp(src, src + 0.1, exact=held)

@@ -1378,6 +1378,12 @@ def _run_stitch(
                 _say(f"  note: {note}")
             for line in fill.cut_lines([ds.interface_label(k) for k in range(len(ds.names) - 1)]):
                 _dev(f"  {line}")
+            for k, pull, limit in fill.pulled_apart(chain_fit):
+                journal.warn(
+                    f"{ds.interface_label(k)}: the image fill pulls a joined pair apart by "
+                    f"{pull:.0f} Å, more than right joins are ({limit:.0f} Å): the guard refused "
+                    "the fit that would hold it. Check the joins at this seam"
+                )
             _say("")
         faces = None  # the export reads the volumes itself: free the faces before it
         rep["pool"] = None

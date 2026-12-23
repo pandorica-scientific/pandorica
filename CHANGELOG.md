@@ -16,13 +16,16 @@ The five items 1.17.0 left open, each studied on single cuts and each change mea
 on the full tier: the four test stacks and the four shared cases (EXP-023, EXP-024).
 
 📊 Against 1.17.0: the two sections' faces agree better at 5 of the 101 seams (case 1, cut 7→8:
-0.077 → 0.103) and worse at 3: case 1, cut 5→6 (0.185 → 0.167), where holding three joined
-pairs moved the fill to a smoother rung; case 2, cut 20→21 (0.066 → 0.043), where a fill that
-only just passed its check is no longer kept; case 3, cut 16→17 (0.149 → 0.144). On the shared
-cases no kept fill now pulls a joined pair apart further than right joins are (before: up to
-1,248 Å). The joins
-are the same but one. Curated stack: F1 0.942, unchanged, its graph byte-identical; the other
-three test stacks move by at most 0.4 Å in a seam's median tip gap.
+0.077 → 0.103) and worse at 3 (a seam counts when it moves by more than 0.005): case 1, cut
+5→6 (0.185 → 0.167), where holding three joined pairs moved the fill to a smoother rung; case
+2, cut 20→21 (0.066 → 0.043), where a fill that only just passed its check is no longer kept;
+case 3, cut 16→17 (0.149 → 0.144). Measured one after the other, the region step and the vote
+centre made 4 seams better and 1 worse, and the pins 1 better and 3 worse; the pins' third
+loss (case 4, cut 3→4: 0.178 → 0.173) undoes a small gain of the first step and ends within
+0.005 of 1.17.0 (0.175). On the shared cases no kept fill now pulls a joined pair apart further
+than right joins are (before: up to 1,248 Å). The joins are the same but one. Curated stack: F1
+0.942, unchanged, its graph byte-identical; the other three test stacks move by at most 0.4 Å
+in a seam's median tip gap.
 
 * **🧵 Stitcher:**
   * *✨ New*: **a kept image fill is held at zero where it does harm**: a fill that helps the face
@@ -48,11 +51,16 @@ three test stacks move by at most 0.4 Å in a seam's median tip gap.
     pulled apart further than right joins lie in 19 of 20 cases (3.73 times the cut's fitted
     offset spread) is now held exactly on every rung, and the fill is refitted until none is
     left; the held-out check holds the same pairs. On the shared cases it held 1 to 11 pairs at
-    21 cuts, and the largest pull left is 491 Å, inside its cut's 869 Å; the faces agree worse
+    21 cuts. Where it held pairs, the largest pull left is 392 Å (before: up to 1,248 Å); at any
+    cut it is 491 Å, at a cut where no pair was beyond that cut's 869 Å; the faces agree worse
     at 3 seams (case 1, cut 5→6: 0.185 → 0.167) and better at 1, where a fill that did not pass
     its check now does (holding every pin exactly made 7 seams worse, EXP-023). The record's
     `image_fill_check` gains `held` and `pull_left`; `image_residual_warps` takes each cut's
-    join fit (`join_fit`). Kept at the maintainer's decision.
+    join fit (`join_fit`; an offset spread that is not a positive number is refused). The log
+    warns where the guard refused to hold a pair, so it stays beyond (on none of the data here).
+    Kept at the maintainer's decision.
+  * *🐛 Fixed*: a fill's near points are merged by distance: rounding to a 1 Å grid kept two
+    points 0.02 Å apart on either side of a grid line, which can make the first rung fail.
   * *📝 Docs*: the shift vote's gate: its docstring gives the measured share of mismatched faces
     that pass it (55 to 61%) and what decides after it.
   * *⚠️ Known issues*: where a cut's images carry no information (four cuts of one shared case),

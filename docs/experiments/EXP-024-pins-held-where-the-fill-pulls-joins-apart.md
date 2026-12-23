@@ -127,6 +127,28 @@ held-out halves and scrambled fills holding the same pairs, the region step's re
 them, a refused second refit, and no radius without joins. Their full check against the build
 came out IDENTICAL.
 
+A review on the pull request before the release raised six points, none blocking:
+
+- The changelog now names both pull figures: the largest pull left is 392 Å at the cuts where
+  pairs were held, and 491 Å at any cut (at a cut where no pair was beyond its 869 Å).
+- The seam count against 1.17.0 (5 better, 3 worse) is not the sum of the two commits' counts:
+  the pins' third loss, case 4 cut 3→4 (0.178 → 0.173), undoes a gain of the first commit and
+  ends within 0.005 of 1.17.0 (0.175). The changelog says so.
+- An offset spread that is not a positive number is refused by name; it held no pair (not a
+  number) or every pair (zero or less), silently. The join decision never gives one (it keeps
+  the spread within 30 to 600 Å); a caller from Python could.
+- `fit_guarded_warp` refuses an `exact` list of the wrong length by name (SciPy refused it,
+  naming the smoothing).
+- Near points are merged by distance, not by rounding to a 1 Å grid, which kept two points
+  0.02 Å apart on either side of a grid line. Unchanged since the first version; a pin and a
+  match there that disagree make the first rung fail and the fill one rung smoother.
+- The command line warns when a kept fill leaves a joined pair beyond its limit because the
+  guard refused the refit that would hold it. No fill does on the 101 seams or the four test
+  stacks (the largest pull left on a stack is 88% of its limit), so the behaviour itself, the
+  last accepted fill kept, stays as it was.
+
+The two refusals' full check came out IDENTICAL; the merge's and the warning's, IDENTICAL.
+
 ## What shipped
 
 The rule as described, kept at the maintainer's decision although the full check came out
@@ -134,5 +156,6 @@ MIXED: the joins are what the stitch delivers, and the three seams that lose agr
 worse and look the same by eye. In the code: `fit_guarded_warp` takes `exact` (points held with
 smoothing 0); the fill finds the pairs beyond the cut's radius and refits
 (`image_warp.py`); `image_residual_warps` takes each cut's join fit (`join_fit`), which the
-command line passes; the record's `image_fill_check` gains `held` and `pull_left`. Tests in
-`tests/test_image_fill.py` and `tests/test_warp.py`.
+command line passes, and warns where a pair is left beyond its limit; the record's
+`image_fill_check` gains `held` and `pull_left`. Near points of a fill are merged by distance.
+Tests in `tests/test_image_fill.py` and `tests/test_warp.py`.

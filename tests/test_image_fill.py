@@ -500,6 +500,19 @@ def test_near_coincident_points_keep_the_first_and_any_flag():
     np.testing.assert_array_equal(flagged, [True, False, False])
 
 
+def test_near_points_are_merged_by_distance_not_by_grid_cell():
+    # 0.02 Å apart on either side of a 1 Å grid line: one point. 1.27 Å apart in one grid
+    # cell: two points. A chain 0.9 Å apart: each point is measured against those kept.
+    idx, _ = iw._first_of_each(np.array([[0.49, 0.0], [0.51, 0.0]]), np.zeros(2, bool))
+    np.testing.assert_array_equal(idx, [0])
+    idx, _ = iw._first_of_each(np.array([[0.55, 0.55], [1.45, 1.45]]), np.zeros(2, bool))
+    np.testing.assert_array_equal(idx, [0, 1])
+    chain = np.array([[0.0, 0.0], [0.9, 0.0], [1.8, 0.0]])
+    idx, flagged = iw._first_of_each(chain, np.array([False, True, False]))
+    np.testing.assert_array_equal(idx, [0, 2])
+    np.testing.assert_array_equal(flagged, [True, False])
+
+
 def test_far_joins_are_held_until_none_is_left(monkeypatch):
     _smoothed_rung(monkeypatch)
     src, dst, pins = _pulled_pairs()
@@ -559,6 +572,30 @@ def test_the_pin_radius_is_where_right_joins_are_in_19_of_20():
     t = rng.normal(size=(200_000, 2)) / np.sqrt(rng.chisquare(nu, size=(200_000, 1)) / nu)
     assert np.mean(np.linalg.norm(t, axis=1) * 100.0 > radius) == pytest.approx(0.05, abs=0.003)
     assert iw._pin_radius(None) is None and iw._pin_radius({}) is None
+
+
+def test_a_kept_fill_that_leaves_a_pair_beyond_its_limit_is_named():
+    # The guard refused the refit that would hold the pair: the command line warns.
+    detail = SimpleNamespace
+    details = [
+        None,
+        detail(pull_left=None),
+        detail(pull_left=100.0),
+        detail(pull_left=400.0),
+        detail(pull_left=400.0),
+    ]
+    fill = iw.FillResult(warps=[], settings=iw.fill_settings(None), outcomes=[], details=details)
+    join_fit = [{"offset_sd": 50.0}] * 4 + [{}]
+    ((k, pull, limit),) = fill.pulled_apart(join_fit)
+    assert (k, pull) == (3, 400.0) and limit == pytest.approx(iw._pin_radius({"offset_sd": 50.0}))
+    assert fill.pulled_apart(None) == []
+
+
+@pytest.mark.parametrize("sd", [None, float("nan"), float("inf"), 0.0, -5.0, "100"])
+def test_a_spread_that_is_not_a_positive_number_is_refused(sd):
+    # Not a number would hold no pair, zero or less every pair: both silently.
+    with pytest.raises(ValueError, match="offset_sd must be a positive number"):
+        iw._pin_radius({"offset_sd": sd})
 
 
 @pytest.mark.parametrize(

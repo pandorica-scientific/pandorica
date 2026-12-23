@@ -458,10 +458,14 @@ def fit_guarded_warp(
     check = (grid_pts, dx, dy, grid_n, mesh_pts)
 
     held = None  # per fitted point (tangent extras are never held)
-    if exact is not None and np.any(exact):
+    if exact is not None:
+        exact = np.asarray(exact, bool)
+        if exact.shape != (len(srcn),):
+            raise ValueError(f"exact has shape {exact.shape}, not one flag per point ({len(srcn)})")
+    if exact is not None and exact.any():
         if soften:
             raise ValueError("exact points cannot be softened: pass exact or soften, not both")
-        held = np.r_[np.asarray(exact, bool), np.zeros(len(fit_srcn) - len(srcn), bool)]
+        held = np.r_[exact, np.zeros(len(fit_srcn) - len(srcn), bool)]
     last: GuardedWarp | None = None
     for s in smoothings:
         # Degenerate correspondences (≥4 points but ~collinear / duplicated) make the
