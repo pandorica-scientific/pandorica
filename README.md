@@ -21,8 +21,7 @@ against four cases users shared with `--share`
 1.17.0 also against 30 altered copies of a demo specimen whose poses and joins are known.
 More curated stacks are needed before the numbers can be called general. A new version is published to
 PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every package with a
-GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado). Open: how to
-credit the Bepler group's origin of the stitching work.
+GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado).
 
 ## Bundled tools
 
