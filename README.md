@@ -16,8 +16,9 @@ Its track clean-up is checked against hand reviews of two more stacks
 ([EXP-017](docs/experiments/EXP-017-track-clean-up.md)), and each change in 1.17.0 and 1.18.0
 against four cases users shared with `--share`
 ([EXP-022](docs/experiments/EXP-022-release-1.17.0-each-change-measured.md),
-[EXP-023](docs/experiments/EXP-023-release-1.18.0-open-items.md)); those of 1.17.0 also against 30
-altered copies of a demo specimen whose poses and joins are known.
+[EXP-023](docs/experiments/EXP-023-release-1.18.0-open-items.md),
+[EXP-024](docs/experiments/EXP-024-pins-held-where-the-fill-pulls-joins-apart.md)); those of
+1.17.0 also against 30 altered copies of a demo specimen whose poses and joins are known.
 More curated stacks are needed before the numbers can be called general. A new version is published to
 PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every package with a
 GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado). Open: how to

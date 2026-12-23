@@ -110,6 +110,16 @@ code, running both changes on synthetic faces, and one the documents against the
 measured results. One code fix (no verdict on a zero noise) had its own full check; the documents'
 findings, numbers that did not match their source among them, were corrected.
 
+After that commit, while the pull request waited for its tests, the maintainer chose to build
+the pins at the joins into the same release, through the same steps. The full check had scored
+the shared cases by the faces only, so it saw what holding a pin costs and not what it gains: a
+measure of how far the fill pulls joined pairs apart was added first, and the committed state
+rerun with it came out identical. A narrower rule was designed from that measure (hold only the
+pairs pulled apart further than right joins are), reviewed by a fresh reviewer on Fable before
+it was built (the review changed its tolerance and two parts of the check), built with its
+tests, checked in full alone, reviewed again on the code by another, and the review's fixes
+checked in full again (EXP-024).
+
 ## Branches and versions
 
 ```mermaid
@@ -157,6 +167,7 @@ gitGraph
     branch release-1.18.0
     checkout release-1.18.0
     commit id: "open items measured (EXP-023), 1.18.0"
+    commit id: "pins held where the fill pulls joins apart (EXP-024)"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass

@@ -452,9 +452,12 @@ are looked at again with the half-fits: where they lose there too, by more than 
 fill is held at zero (the microtubule warp alone) and fitted once more. On a shared case this
 lifted a seam's agreement from 0.077 to 0.103.
 
-Both tips of every joined pair are pinned, so the fill should not pull a join apart. The pins
-hold exactly only when the fill needs no smoothing; a fill that must be smoothed to stay safe
-smooths the pins too and can move a joined tip (a known issue).
+Both tips of every joined pair are pinned, so the fill should not pull a join apart. But a fill
+that must be smoothed to stay safe smooths the pins too, and on the shared cases it pulled a few
+joined pairs apart by up to 1,248 Å. So a pair the fill pulls apart further than right joins
+are found apart in 19 cases out of 20 (measured on each cut's own joins) is held exactly, and
+the fill is fitted again, until no pair is left that far apart. That holds a few pairs a cut;
+holding every pin exactly made the faces agree worse at 7 seams.
 
 ---
 

@@ -96,7 +96,8 @@ keeps every pin at 0 Å. Full check: MIXED. The stacks' tip gaps fell slightly o
 F1 unchanged), but the faces agreed worse at 7 shared-case seams and better at 1 (largest:
 case 2, cut 20→21, 0.066 → 0.045, a fill on the highest rung). Saved as
 `flagged/qc-pins-exact-pins-with-tests.patch`. The documents now say what the code does: the
-pins are exact only when the fill needs no smoothing.
+pins are exact only when the fill needs no smoothing. A narrower rule, holding only the pairs the
+fill pulls apart further than right joins are, measured with the pull itself: EXP-024.
 
 ### D20c: smoothing chosen by the held-out gain — not built
 
@@ -209,7 +210,7 @@ byte-identical, FemalePN's one tip gap 74.25 → 74.2 Å.
 
 ## What was not shipped
 
-The exact pins (MIXED; a patch for the maintainer); D20c, R1, a new vote gate and a contrast
+The exact pins (MIXED; a patch for the maintainer; followed up in EXP-024); D20c, R1, a new vote gate and a contrast
 margin (above). If a section stored inverted ever meets cuts whose images carry no
 information, the next step for the contrast check is a chance level from many decoys (as the
 vote's 19 turned copies), measured on that case.

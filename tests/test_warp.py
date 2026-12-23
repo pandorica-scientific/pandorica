@@ -12,6 +12,7 @@ The two critical behaviours: recover a benign smooth non-rigid field, and
 """
 
 import numpy as np
+import pytest
 
 from pandorica.stitch.transform import warp
 from tests import serial_stitching_utils as syn
@@ -249,3 +250,29 @@ def test_refuses_a_fold_between_close_conflicting_correspondences():
     assert w.accepted, "a single outlier can be smoothed over"
     assert w.smoothing > 0.0, "the exact interpolant folds and must not be accepted"
     assert _fine_min_det_j(w, *box) > 0.0
+
+
+def test_points_held_exactly_stay_exact_on_every_rung():
+    # A smoothed rung follows the matches loosely; the points it is told to hold it still
+    # passes through exactly (the image fill's held join pins: zero displacement).
+    rng = np.random.default_rng(5)
+    src = _grid_xy(n=10)
+    dst = src + rng.normal(scale=0.3, size=src.shape)
+    held = np.zeros(len(src), bool)
+    held[::7] = True
+    dst[held] = src[held]  # held at zero displacement
+    loose = warp.fit_guarded_warp(src, dst, smoothings=(20.0,))
+    assert np.abs(loose.displacement(src[held])).max() > 0.01, "test setup: rung 20 is loose"
+    w = warp.fit_guarded_warp(src, dst, smoothings=(20.0,), exact=held)
+    assert w.accepted and w.smoothing == 20.0
+    np.testing.assert_allclose(w.displacement(src[held]), 0.0, atol=1e-6)
+    # the other points are still smoothed, not interpolated
+    assert np.abs(w.displacement(src[~held]) - (dst - src)[~held]).max() > 0.01
+
+
+def test_exact_points_cannot_be_softened():
+    src = _grid_xy(n=6)
+    held = np.zeros(len(src), bool)
+    held[0] = True
+    with pytest.raises(ValueError, match="cannot be softened"):
+        warp.fit_guarded_warp(src, src + 0.1, exact=held, soften=True)

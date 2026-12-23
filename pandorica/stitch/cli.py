@@ -1343,7 +1343,8 @@ def _run_stitch(
             journal.begin("image-fill", "Image fill", header=False)
             t = time.perf_counter()
             # The fill is held at zero at both ends of every join the export makes (exactly on
-            # the guard's first rung only; see pandorica.stitch.image_warp).
+            # the guard's first rung, and on every rung for a pair it would pull apart further
+            # than the join decision finds right joins apart; see pandorica.stitch.image_warp).
             fill_joins = (
                 None
                 if chain_pairs is None
@@ -1361,6 +1362,7 @@ def _run_stitch(
                 joins=fill_joins,
                 faces=faces,
                 pool=pool,
+                join_fit=chain_fit,
             )
             image_warps = fill.warps
             fill_outcomes = [str(o) for o in fill.outcomes]

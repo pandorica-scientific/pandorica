@@ -933,7 +933,7 @@ my_stack/                       the same with MRC and IMOD
       <li><strong>Mask the microtubule area.</strong> Every tip of both faces, grown by 24 px, marks where the microtubules already hold the alignment.</li>
       <li><strong>Match patches outside the mask.</strong> On a grid of 16 × 16 cells, find where each patch of the upper face lies on the lower one. A match is kept only if its correlation peak stands at least 4 standard deviations above the median of its map.</li>
       <li><strong>Check the matches.</strong> The whole-face shift, rotation, scale and shear are taken out, and each match is compared with its 8 nearest matches. It disagrees when it lies more than 3 times further from their median than they do, allowing 2 px of noise, or when its peak sits on the edge of the search region. Such a match is left out: a few false matches can pull the smooth fit far from the rest. Matches whose windows nearly coincide count as one.</li>
-      <li><strong>Fit a second guarded warp</strong> from the matches that are left, with both tips of every join of step 8 added as points held at zero. So the fill is meant to be zero at the joins, and the two warps add up without working against each other. The points are held exactly only when the fill needs no smoothing; a smoother fill smooths them too and can move a joined tip (a known issue).</li>
+      <li><strong>Fit a second guarded warp</strong> from the matches that are left, with both tips of every join of step 8 added as points held at zero. So the fill is meant to be zero at the joins, and the two warps add up without working against each other. A fill that needs smoothing smooths these points too and can move a joined tip, so a pair the fill pulls apart further than right joins are found apart 19 times in 20 is held exactly, and the fill is fitted again until no pair is left that far apart.</li>
       <li><strong>Keep the fill only if it helps.</strong> The cells are split like a chessboard. A fill fitted on the matches of one colour must make the face agree better on the cells of the other colour, by more than 1.645 times the noise, and by more than 4 fills fitted to the same matches with their directions scrambled reach at the same cut (their mean plus a margin). Otherwise the cut gets no fill (<code>not shown to help</code>).</li>
       <li><strong>Hold it at zero where it harms.</strong> A kept fill can still spoil one part of the face. Groups of neighbouring matches whose areas agree worse with the kept fill, where the half-fits also lose by more than 1.645 times the noise of that loss, become points held at zero, and the fill is fitted once more (kept as it was if the guard refuses the new fit).</li>
     </ol>
@@ -1222,7 +1222,7 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
     <div><dt>Recall, precision, F1</dt><dd>The share of true joins found, the share of made joins that are true, and one number that combines both.</dd></div>
   </dl>
   <footer>
-    <p>Written from the code of pandorica 1.18.0 on 22 December 2026.</p>
+    <p>Written from the code of pandorica 1.18.0 on 23 December 2026.</p>
     <p>For every default in one table and the evidence behind each design choice, see <code>docs/stitch-map.html</code>. For a shorter tour without numbers, see <code>pandorica/stitch/HOW_IT_WORKS.md</code>. For what changed in each version, see <code>CHANGELOG.md</code>.</p>
   </footer>
 </section>

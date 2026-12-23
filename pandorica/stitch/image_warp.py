@@ -55,15 +55,20 @@ again: the guard must accept it, and it may sit on another rung of the ladder.
 **The fill is zero at the joins.** The export moves the upper face's ends by half the fill and
 the lower face's by minus half, each at its own position, so a joined pair stays joined only if
 the fill is zero at both of its ends: both ends of every chained join are pinned (``joins`` of
-:func:`image_residual_warps`). The pins are met exactly only on the first rung of the guard's
-smoothing ladder; a smoother rung smooths them like the matches, so there the fill can move a
-joined end (a known issue: a fix that holds them exactly came out mixed, EXP-023).
+:func:`image_residual_warps`). The pins are met exactly on the first rung of the guard's
+smoothing ladder; a smoother rung smooths them like the matches, so there the fill can pull a
+joined pair apart. Where it pulls one further than the join decision finds right joins apart in
+19 of 20 cases (:func:`_pin_radius`, from the cut's own fitted offsets), the pair is held exactly
+at both ends and the fill refitted, until no pair is beyond (:func:`_hold_far_joins`). Holding
+every pin exactly instead made the faces agree worse at 7 seams of the shared cases (EXP-023);
+holding only the pairs pulled that far changes a few pairs a cut (EXP-024).
 """
 
 from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 
 import numpy as np
 from scipy.ndimage import binary_dilation, binary_erosion, gaussian_filter, map_coordinates
@@ -91,6 +96,8 @@ from pandorica.stitch.matching.mt_endpoints import face_endpoints
 from pandorica.stitch.stitch import FramedWarp
 from pandorica.stitch.dataset import Dataset
 from pandorica.stitch.match import block_match, disagreeing_matches
+from pandorica.stitch.matching.matcher import _T_DOF
+from pandorica.stitch.pipeline.core import _t_radius
 from pandorica.stitch.pipeline.parallel import CutPool, cut_pool
 
 __all__ = [
@@ -157,6 +164,9 @@ _CHECK_SEED = 0
 _NULL_FILLS = 4
 # Fewer tiles than this and the resampling cannot measure the spread: no standard error.
 _CHECK_MIN_TILES = 10
+# A fill may pull a joined pair apart by no more than the join decision finds right joins apart
+# in all but this share of cases (:func:`_pin_radius`): the same 1 in 20 as _CHECK_Z, a choice.
+_PIN_ALPHA = 0.05
 
 
 @dataclass(frozen=True)
@@ -279,6 +289,12 @@ class FillDetail:
     # kept matches held at zero in regions where the kept fill did harm, and the fill refitted
     # without them; the halves, noise and scores above are those of the fill before the refit
     pinned: int = 0
+    # joined pairs held exactly at both ends because the fill pulled them apart by more than
+    # the join decision finds right joins apart (:func:`_hold_far_joins`; counted whether the
+    # fill is kept or not), and the largest pull of a joined pair the kept fill leaves (Å; None
+    # without a radius for its joins or without a kept fill)
+    held: int = 0
+    pull_left: float | None = None
 
     @property
     def gain(self) -> float | None:
@@ -317,8 +333,8 @@ class FillDetail:
         return self.z is not None and self.bar is not None and self.z > self.bar
 
     def as_dict(self) -> dict | None:
-        """``{"gain", "noise", "z", "null_z", "centre", "bar", "kept", "pinned"}`` for the record;
-        ``None`` where the fill was not scored."""
+        """``{"gain", "noise", "z", "null_z", "centre", "bar", "kept", "pinned", "held",
+        "pull_left"}`` for the record; ``None`` where the fill was not scored."""
         if self.z is None:
             return None
         return {
@@ -330,6 +346,8 @@ class FillDetail:
             "bar": self.bar,
             "kept": self.passes,
             "pinned": self.pinned,
+            "held": self.held,
+            "pull_left": self.pull_left,
         }
 
     def describe(self) -> str:
@@ -358,6 +376,11 @@ class FillDetail:
             text += (
                 f"; held at zero around {self.pinned} match{'' if self.pinned == 1 else 'es'}, "
                 "where it made the faces agree worse"
+            )
+        if self.held:
+            text += (
+                f"; {self.held} joined pair{'' if self.held == 1 else 's'} held exactly, "
+                "where it pulled them apart more than right joins are"
             )
         return text
 
@@ -554,15 +577,25 @@ def _mt_mask(pts_px: np.ndarray, shape_hw, radius_px: int) -> np.ndarray:
     return mask
 
 
+def _first_of_each(points: np.ndarray, flags: np.ndarray, tol: float = 1.0):
+    """The indices, in order, of the first point of each group of near-coincident points (within
+    ``tol`` Å), and for each whether any point of its group is flagged. A thin-plate-spline
+    system is singular if two control points coincide (an image match landing on a pin, a
+    repeated pin)."""
+    key = np.round(points / tol).astype(np.int64)
+    _, idx, group = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    flagged = np.zeros(len(idx), bool)
+    np.logical_or.at(flagged, group.ravel(), np.asarray(flags, bool))
+    order = np.argsort(idx)
+    return idx[order], flagged[order]
+
+
 def _dedupe(src: np.ndarray, dst: np.ndarray, tol: float = 1.0):
-    """Drop near-coincident source points (within ``tol`` Å) — a TPS RBF system is
-    singular if any control points duplicate (image matches landing on / repeated
-    MT anchors). Keeps the first of each."""
+    """Drop near-coincident source points (within ``tol`` Å): keeps the first of each
+    (:func:`_first_of_each`)."""
     if len(src) == 0:
         return src, dst
-    key = np.round(src / tol).astype(np.int64)
-    _, idx = np.unique(key, axis=0, return_index=True)
-    idx = np.sort(idx)
+    idx, _ = _first_of_each(src, np.zeros(len(src), bool), tol)
     return src[idx], dst[idx]
 
 
@@ -639,14 +672,62 @@ def _match_rho(src: np.ndarray, near: float, pxf: float) -> float | None:
     return geo.median_nn_spacing(src[first]) * pxf if len(first) >= 2 else None
 
 
-def _fit_fill(src, dst, pxf, pins_A, rho, omega_max) -> GuardedWarp | None:
+def _fit_fill(src, dst, pxf, pins_A, rho, omega_max, held=None) -> GuardedWarp | None:
     """The guarded fit of image matches ``src -> dst`` (face pixels) with ``pins_A`` (Å) held
-    at zero displacement (exactly on the guard's first rung only: a smoother rung smooths them
-    like the matches); ``None`` with fewer than 4 points after near-duplicates are removed."""
-    fit_src, fit_dst = _dedupe(np.vstack([src * pxf, pins_A]), np.vstack([dst * pxf, pins_A]))
-    if len(fit_src) < 4:
+    at zero displacement; ``None`` with fewer than 4 points after near-duplicates are removed.
+    The pins are met exactly on the guard's first rung only (a smoother rung smooths them like
+    the matches), except those marked in ``held`` (one boolean per pin), met exactly on every
+    rung; with any held, a pin wins over a match at the same place."""
+    if held is None or not np.any(held):
+        fit_src, fit_dst = _dedupe(np.vstack([src * pxf, pins_A]), np.vstack([dst * pxf, pins_A]))
+        if len(fit_src) < 4:
+            return None
+        return fit_guarded_warp(fit_src, fit_dst, omega_max=omega_max, rho=rho)
+    at = np.vstack([pins_A, src * pxf])
+    to = np.vstack([pins_A, dst * pxf])
+    keep, exact = _first_of_each(at, np.r_[np.asarray(held, bool), np.zeros(len(src), bool)])
+    if len(keep) < 4:
         return None
-    return fit_guarded_warp(fit_src, fit_dst, omega_max=omega_max, rho=rho)
+    return fit_guarded_warp(at[keep], to[keep], omega_max=omega_max, rho=rho, exact=exact)
+
+
+def _pin_radius(fit: dict | None) -> float | None:
+    """How far apart (Å) the join decision finds right joins at the face in all but
+    :data:`_PIN_ALPHA` of cases: the radius its fitted offset, a 2-D Student-t of scale
+    ``offset_sd`` (:func:`.matcher._continuation_log_ratio`), exceeds with that chance (about
+    3.7 times the scale); ``None`` without the fit."""
+    if not fit or "offset_sd" not in fit:
+        return None
+    return _t_radius(_PIN_ALPHA, _T_DOF) * float(fit["offset_sd"])
+
+
+def _join_pull(warp: GuardedWarp, pins_A, n: int) -> np.ndarray:
+    """How far ``warp`` pulls each of ``n`` joined pairs apart (Å). The first ``2 n`` pins are
+    the pairs' top-face ends, then their partners (:func:`_join_pins`); the export moves the
+    upper end by half the fill and the lower end by minus half, each at its own place, so the
+    pair moves apart by half the sum of the fill at its two ends."""
+    d = warp.displacement(np.asarray(pins_A[: 2 * n], float))
+    return np.linalg.norm(d[:n] + d[n:], axis=1) / 2
+
+
+def _hold_far_joins(fit, warp: GuardedWarp, pins_A, n: int, radius_A, held: np.ndarray):
+    """``(warp, held)``: the fill with every joined pair it would pull apart by more than
+    ``radius_A`` held exactly at both ends. A pair beyond is added to ``held`` (one boolean per
+    pin; the first ``2 n`` pins are the pairs' ends) and ``fit(held)`` refits, until no pair is
+    added; the set only grows, so this ends. Where the guard refuses a refit, the last fill
+    it accepted stays, with the pins it held (:attr:`FillDetail.pull_left` shows what is
+    left)."""
+    while radius_A is not None and n:
+        far = _join_pull(warp, pins_A, n) > radius_A
+        more = held.copy()
+        more[: 2 * n] |= np.r_[far, far]
+        if (more == held).all():
+            break
+        refit = fit(more)
+        if refit is None or not refit.accepted:
+            break
+        warp, held = refit, more
+    return warp, held
 
 
 def _cell_parity(src: np.ndarray, shape_hw, st: FillSettings) -> np.ndarray:
@@ -842,10 +923,13 @@ class _CheckFrame:
         return moved_bp, binary_erosion(self.usable & cover, erode)
 
 
-def _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_FillCut"):
+def _held_out_scorer(
+    fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_FillCut", held_pins=None
+):
     """``score(dst)``: the held-out check of the fill of matches ``src -> dst``, prepared once
     for a cut and its match positions, so fills fitted to other displacements at the same
-    positions (the scrambled fills) cost only their fit and their score.
+    positions (the scrambled fills) cost only their fit and their score. Every fill it fits
+    holds the pins in ``held_pins`` exactly, the joined pairs the cut's own fill holds.
 
     The held-out check of one cut's fill: for each half of the kept matches (a chessboard of
     their grid cells), the faces' agreement on the pixels nearest to the *other* half's
@@ -871,7 +955,7 @@ def _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_
         all_scored = np.zeros(f.fixed_bp.shape, bool)
         fitted = 0
         for half in (0, 1):
-            fill = _half_fill(f, src, dst, half, pins_A, rho, cfg)
+            fill = _half_fill(f, src, dst, half, pins_A, rho, cfg, held_pins)
             if fill is None:
                 halves.append(None)
                 continue
@@ -901,13 +985,15 @@ def _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_
     return score
 
 
-def _half_fill(f: _CheckFrame, src, dst, half: int, pins_A, rho, cfg) -> GuardedWarp | None:
+def _half_fill(
+    f: _CheckFrame, src, dst, half: int, pins_A, rho, cfg, held_pins=None
+) -> GuardedWarp | None:
     """The fill fitted on one chessboard half of the matches alone; ``None`` where it cannot be
     (fewer than 4 matches in the half, or the other half empty) or the guard refuses it."""
     train = f.parity == half
     if not 4 <= train.sum() < len(train):
         return None
-    fill = _fit_fill(src[train], dst[train], f.pxf, pins_A, rho, cfg.omega_max)
+    fill = _fit_fill(src[train], dst[train], f.pxf, pins_A, rho, cfg.omega_max, held_pins)
     return fill if fill is not None and fill.accepted else None
 
 
@@ -1129,7 +1215,17 @@ def check_mt_warps(
 
 
 def _fill_cut(
-    fixed, moving, pxf, rel, mt_warp, top_xy, bottom_xy, pins_A, seed: int, cfg: _FillCut
+    fixed,
+    moving,
+    pxf,
+    rel,
+    mt_warp,
+    top_xy,
+    bottom_xy,
+    pins_A,
+    seed: int,
+    cfg: _FillCut,
+    pin_radius_A: float | None = None,
 ) -> tuple[GuardedWarp | None, FillOutcome, FillDetail | None]:
     """The fill of one cut: its warp (``None`` when there is none to keep), its outcome and what
     it measured. A fill that gains on its held-out halves is compared with
@@ -1138,10 +1234,17 @@ def _fill_cut(
     its bar (:attr:`FillDetail.passes`). Where the kept fill does harm (:func:`_harmful_matches`),
     those matches become pins and the fill is refitted once without them; the refit replaces it
     when the guard accepts it and at least 4 matches remain, and the detail counts them
-    (:attr:`FillDetail.pinned`).
+    (:attr:`FillDetail.pinned`). A joined pair the fill pulls apart by more than
+    ``pin_radius_A`` is held exactly at both ends (:func:`_hold_far_joins`); the halves and the
+    scrambled fills hold the same pairs, and the region step's refit holds them too and may add
+    more. The detail counts them (:attr:`FillDetail.held`) with the largest pull of a joined pair
+    the kept fill leaves (:attr:`FillDetail.pull_left`).
 
     :param pins_A: the points (Å, the lower section's frame) where the fill must be zero: both
-        ends of the cut's chained joins; ``None`` pins every microtubule end of both faces.
+        ends of the cut's chained joins (the top-face ends, then their partners, as
+        :func:`_join_pins` gives them); ``None`` pins every microtubule end of both faces.
+    :param pin_radius_A: how far the fill may pull a joined pair apart (:func:`_pin_radius`);
+        ``None``: no pair is held beyond the first rung (with ``pins_A`` ``None`` always).
     """
     st = cfg.settings
     if min(fixed.shape) < 2 * (st.half + st.search):  # a window and its search on a side
@@ -1149,8 +1252,11 @@ def _fill_cut(
     moving_al, mask, anchors_A = _interface_prep(
         fixed, moving, pxf, rel, mt_warp, top_xy, bottom_xy, st.mask_radius_px
     )
+    n_pairs = 0
     if pins_A is None:
         pins_A = anchors_A
+    elif pin_radius_A is not None:
+        n_pairs = len(pins_A) // 2
     src, dst, _ = block_match(
         fixed,
         moving_al,
@@ -1184,7 +1290,11 @@ def _fill_cut(
         return None, FillOutcome.TOO_FEW, detail
     if not warp.accepted:
         return warp, FillOutcome.REFUSED, detail
-    score = _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg)
+    fill_with = partial(_fit_fill, src, dst, pxf, pins_A, rho, cfg.omega_max)
+    held = np.zeros(len(pins_A), bool)
+    warp, held = _hold_far_joins(fill_with, warp, pins_A, n_pairs, pin_radius_A, held)
+    detail = replace(detail, held=int(held[:n_pairs].sum()))
+    score = _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg, held)
     kept: dict = {}
     halves, noise = score(dst, kept)
     detail = replace(detail, halves=halves, noise=noise)
@@ -1204,9 +1314,19 @@ def _fill_cut(
     harmful = _harmful_matches(kept, src, warp)
     if harmful.any() and (~harmful).sum() >= 4:
         held_at = np.vstack([pins_A, src[harmful] * pxf])
-        refit = _fit_fill(src[~harmful], dst[~harmful], pxf, held_at, rho, cfg.omega_max)
+        refit_with = partial(
+            _fit_fill, src[~harmful], dst[~harmful], pxf, held_at, rho, cfg.omega_max
+        )
+        held_too = np.r_[held, np.zeros(int(harmful.sum()), bool)]
+        refit = refit_with(held_too)
         if refit is not None and refit.accepted:
-            warp, detail = refit, replace(detail, pinned=int(harmful.sum()))
+            refit, held_too = _hold_far_joins(
+                refit_with, refit, held_at, n_pairs, pin_radius_A, held_too
+            )
+            warp, held = refit, held_too[: len(pins_A)]
+            detail = replace(detail, pinned=int(harmful.sum()), held=int(held[:n_pairs].sum()))
+    if n_pairs:
+        detail = replace(detail, pull_left=float(_join_pull(warp, pins_A, n_pairs).max()))
     return warp, FillOutcome.FILLED, detail
 
 
@@ -1247,6 +1367,7 @@ def image_residual_warps(
     workers: int = 1,
     progress=None,
     pool: CutPool | None = None,
+    join_fit: Sequence[dict | None] | None = None,
 ) -> FillResult:
     """
     Per-interface image-fill warps (length ``n-1``), in each section-k Å frame.
@@ -1293,11 +1414,17 @@ def image_residual_warps(
     :param joins: per interface, the ``(reference id, moving id)`` of its chained joins
         (extra items, such as a cost, are ignored; empty at a cut that is not chained). The
         fill is held at zero at both ends of each, so the export keeps the pair joined (exactly
-        on the guard's first rung only, see the module notes); a pair whose ends the fill does
-        not find at the faces is skipped. ``None`` holds the fill at
-        zero at every microtubule end of both faces.
+        on the guard's first rung, and on every rung for a pair the fill would pull apart by
+        more than ``join_fit`` allows; see the module notes); a pair whose ends the fill does
+        not find at the faces is skipped. ``None`` holds the fill at zero at every microtubule
+        end of both faces.
     :param faces: the faces already read by :func:`read_faces` with the same ``n_slices`` and
         ``proj_downscale``; ``None`` reads them here.
+    :param join_fit: per interface, what the join decision fitted there (``offset_sd``, the
+        scale of a right join's offset; ``None`` or an empty dict where it fitted nothing): a
+        joined pair the fill would pull apart by more than right joins are found apart
+        (:func:`_pin_radius`) is held exactly at both ends on every rung. ``None``: no pair is
+        held beyond the first rung.
     :return: a :class:`FillResult`: one ``GuardedWarp`` per interface (accepted only where
         the interface was filled), the settings used, what happened at each interface and what
         each measured.
@@ -1316,11 +1443,13 @@ def image_residual_warps(
     )
     if joins is not None and len(joins) != n - 1:
         raise ValueError(f"joins has {len(joins)} entries; the stack has {n - 1} cuts")
+    if join_fit is not None and len(join_fit) != n - 1:
+        raise ValueError(f"join_fit has {len(join_fit)} entries; the stack has {n - 1} cuts")
     if faces is None:
         faces = _faces(dataset, st.n_slices, st.proj_downscale)
     # The faces are read once; each task gets its cut's two faces, its relative pose,
     # its microtubule warp and the microtubule ends at the two faces.
-    cuts, tasks = [], []
+    cuts, tasks, radii = [], [], []
     for k in range(n - 1):
         fixed, _, pxf = faces[k]
         _, moving, _ = faces[k + 1]
@@ -1343,6 +1472,7 @@ def image_residual_warps(
                 k,
             ]
         )
+        radii.append(None if joins is None or join_fit is None else _pin_radius(join_fit[k]))
     with nullcontext(pool) if pool is not None else cut_pool(workers) as pool:
         in_workers = pool.workers > 1 and len(tasks) > 1
         cfg = _FillCut(
@@ -1363,7 +1493,7 @@ def image_residual_warps(
 
         filled = pool.map(
             _fill_cut,
-            [(*t, cfg) for t in tasks],
+            [(*t, cfg, r) for t, r in zip(tasks, radii, strict=True)],
             labels=[dataset.interface_label(k) for k in cuts],
             done=done,
         )

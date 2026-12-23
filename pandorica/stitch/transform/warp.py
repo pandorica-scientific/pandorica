@@ -390,6 +390,7 @@ def fit_guarded_warp(
     tangent_step: float = 0.2,
     tangent_min_xy: float = 0.2,
     soften: bool = False,
+    exact: np.ndarray | None = None,
 ) -> GuardedWarp:
     """
     Fit a foldover/vorticity-guarded TPS warp mapping ``src_xy`` onto ``dst_xy``.
@@ -421,6 +422,10 @@ def fit_guarded_warp(
     :param soften: when no rung of the ladder passes, try to pass by following only the pairs
         that break the field less closely (:func:`_soften_locally`). A field that passes on the
         ladder is returned as without it.
+    :param exact: ``[m]`` booleans: the points the field passes through exactly on every rung
+        (smoothing 0 on them, the rung's on the rest), such as the image fill's pins at the
+        joins. ``None``: every point takes the rung's smoothing. Not with ``soften``, which
+        would smooth them again.
     :return: a ``GuardedWarp``. ``accepted=False`` means no safe field was found
         within the (capped) ladder and the warp must not be applied.
     """
@@ -452,6 +457,11 @@ def fit_guarded_warp(
     mesh_pts = _mesh_check_points(fit_srcn)
     check = (grid_pts, dx, dy, grid_n, mesh_pts)
 
+    held = None  # per fitted point (tangent extras are never held)
+    if exact is not None and np.any(exact):
+        if soften:
+            raise ValueError("exact points cannot be softened: pass exact or soften, not both")
+        held = np.r_[np.asarray(exact, bool), np.zeros(len(fit_srcn) - len(srcn), bool)]
     last: GuardedWarp | None = None
     for s in smoothings:
         # Degenerate correspondences (≥4 points but ~collinear / duplicated) make the
@@ -459,7 +469,12 @@ def fit_guarded_warp(
         # resolve it, so skip to the next rung rather than crashing; if every rung is
         # singular the warp is not identifiable -> identity (trivially safe).
         try:
-            rbf = RBFInterpolator(fit_srcn, fit_dispn, kernel="thin_plate_spline", smoothing=s)
+            rbf = RBFInterpolator(
+                fit_srcn,
+                fit_dispn,
+                kernel="thin_plate_spline",
+                smoothing=s if held is None else np.where(held, 0.0, s),
+            )
         except np.linalg.LinAlgError:
             continue
         cert = _certify(rbf, *check, eps, omega_max)
