@@ -105,6 +105,9 @@ in a seam's median tip gap.
     its bug put back where one can be, and the tests run the same package lines as before, but
     those of the removed code. Python 3.14 on a Mac: 284 s → 216 s in one process, 72 s on four
     workers.
+  * *🐛 Fixed*: a half-precision volume no longer prints numpy's "overflow encountered in cast"
+    warning when its contrast mirror is chosen; the mirrors too large for the type were already
+    refused, and still are.
   * *🐛 Fixed* (tests): two tests that were to show that no volume is ever read whole guarded a
     method nothing calls, so they could not fail; they now fail on any read of all of a
     volume's slices at once. The resource monitor's tests assumed the process got most of a core,
