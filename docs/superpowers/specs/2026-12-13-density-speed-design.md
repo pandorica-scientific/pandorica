@@ -80,7 +80,7 @@ memory once, while it writes it, in Z order.
   the number of crops read back from the file. The progress messages change order on every path
   (the microtubules are merged before the volume is warped): named in the changelog.
 
-## Decided by the builder (Claude), to be checked by Robert
+## Decided by the builder, to be checked by Robert
 
 - The spare windows (×1.5 per kind) and the 256 MiB budget are module constants, not settings:
   settings go to the record, and these change no result.

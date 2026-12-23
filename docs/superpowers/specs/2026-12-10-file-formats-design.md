@@ -2,8 +2,8 @@
 
 Date: 2026-12-10. Branch: `release/1.11.0` (the one-warp change of EXP-010 is committed on it as
 `8f7b342`). Status: revised twice, after a builder check (six questions) and a rubber-duck review
-(both by agents, checked against IMOD 5.1 on this machine; their evidence is in
-`/private/tmp/claude-501/s/512898037265/scratchpad/` under `tifcheck/` and `duck/`). Decisions that
+(both by agents, checked against IMOD 5.1 on this machine; their evidence was kept in
+a temporary folder, under `tifcheck/` and `duck/`). Decisions that
 are mine rather than Robert's are marked *[call]*. Robert asked for the review and then
 implementation, without a separate approval step.
 

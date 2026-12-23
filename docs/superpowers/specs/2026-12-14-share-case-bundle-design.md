@@ -397,7 +397,7 @@ Measured on our stacks before the build (uncompressed, uint8; scripts in
   2. with `--share`: the same outputs byte-identical to the run without it;
   3. the replay of each bundle: graphs and record byte-identical to its run;
   4. the bundle's size per piece, the run's extra time and memory;
-  5. the inspector opening one bundle (run by Claude, who opens the window; a reviewer does not).
+  5. the inspector opening one bundle (run by the main session, which opens the window; a reviewer does not).
 - Without `--share`, the run's time unchanged within noise.
 
 ## Release

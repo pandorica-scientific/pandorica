@@ -216,7 +216,7 @@ Version 1.10.0 in `pandorica/_version.py`, then `scripts/sync_version.py`, the r
 `CITATION.cff`, a `1.10.0 (2026-12-09)` block in `CHANGELOG.md`, and every doc that states the
 curated numbers or describes the join decision (list in the plan). The date is the day of
 writing; if the merge is on another day it changes in the changelog and `CITATION.cff`. No
-commit, push or pull request by Claude: Robert makes all commits.
+commit, push or pull request by the assistant: Robert makes all commits.
 
 ## Risks
 

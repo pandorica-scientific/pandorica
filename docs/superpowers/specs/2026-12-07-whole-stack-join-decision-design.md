@@ -279,7 +279,7 @@ plainly that the joins are what is being judged. Answers are kept between visits
 exported. The page holds no mapping and no score breakdown, so it stays blind for anyone Robert
 shares it with.
 
-**Publishing:** a private claude.ai artifact that Robert can share. Image crops are stored as
+**Publishing:** a private web page that Robert can share. Image crops are stored as
 files, within 64 MB in all.
 
 **Analysis:** after Robert exports his answers, unblind them from the mapping kept outside the

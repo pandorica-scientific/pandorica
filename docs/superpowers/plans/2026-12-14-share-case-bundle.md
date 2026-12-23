@@ -522,7 +522,7 @@ def test_without_pandorica_the_message_says_how_to_install_it(monkeypatch):
 - [ ] **Step 2–4:** fail, implement, `uv run pytest` in `napari_general` all pass (not gui).
 - [ ] **Step 5: Snapshot** (see Global Constraints; nothing is committed in `napari_general`).
 
-### Task 11: Validation on the four stacks (EXP-021) — Claude, not a subagent
+### Task 11: Validation on the four stacks (EXP-021) — main session, not a subagent
 
 **Data:** `/Volumes/Home Drive/pandorica_data/` (read only; outputs under `/Volumes/Home Drive/pandorica_data/scratch-workspace/share/`, never in an `output_*` folder). Frozen code copy run with `PYTHONPATH`, starting inside the copy's folder.
 
@@ -530,7 +530,7 @@ def test_without_pandorica_the_message_says_how_to_install_it(monkeypatch):
 - [ ] Replay each bundle: `comparison.same` true.
 - [ ] Record sizes per kind, the extra time and peak memory, the zip write time.
 - [ ] Builder against the written volume: 20 boxes per stack across seams, equal to the bit on volumes written on the processor (`--no-use-gpu` runs of curated and FemalePN); on the default MPS-made ones at most one grey level.
-- [ ] Open one bundle in the seam inspector (Claude opens the window and looks; then closes it).
+- [ ] Open one bundle in the seam inspector (the main session opens the window and looks; then closes it).
 - [ ] Write `docs/experiments/EXP-021-share-case-bundle.md` and its `index.yaml` entry.
 
 ### Task 12: Docs, version, release commits

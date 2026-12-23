@@ -9,7 +9,7 @@ describes the process as it ran for 1.8.0 to 1.18.1.
 - **The maintainer** (Robert Kiewisz) decides what is built, approves every design, chooses version
   numbers, makes the commits (an assistant commits only when he says so for that task) and merges
   pull requests. Merging to `main` publishes a release.
-- **Coding assistants** (Claude Code, Codex) write designs, plans, code, tests and documentation
+- **Coding assistants** write designs, plans, code, tests and documentation
   under the maintainer's rules, and run the reviews and measurements described below. Every
   decision an assistant takes on the maintainer's behalf is written down as a *ruling* and reported.
 - **Outside contributors** follow [CONTRIBUTING.md](../CONTRIBUTING.md): an issue first for larger
