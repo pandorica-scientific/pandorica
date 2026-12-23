@@ -12,6 +12,7 @@ The two critical behaviours: recover a benign smooth non-rigid field, and
 """
 
 import numpy as np
+import pytest
 
 from pandorica.stitch.transform import warp
 from tests import serial_stitching_utils as syn
@@ -46,19 +47,13 @@ def test_refuses_vortex_foldover():
     src = _grid_xy()
     d = syn.vortex(center=(0.0, 0.0), strength=5.0, radius=3.0)
     dst = d.apply_xy(src)
+    unguarded = warp.fit_guarded_warp(src, dst, smoothings=(0.0,))
+    assert unguarded.certificate.min_det_j < 0.0, "test setup: at smoothing 0 the field folds"
     # Bounded smoothing ladder: a genuine foldover cannot be made safe without
     # destroying the fit, so the warp must be rejected, not silently applied.
     w = warp.fit_guarded_warp(src, dst, smoothings=(0.0, 0.5, 2.0))
     assert not w.accepted
     assert not w.certificate.passed
-
-
-def test_unguarded_vortex_field_folds():
-    """Sanity: at smoothing 0 the vortex correspondences do produce det J < 0."""
-    src = _grid_xy()
-    dst = syn.vortex((0.0, 0.0), strength=5.0, radius=3.0).apply_xy(src)
-    w = warp.fit_guarded_warp(src, dst, smoothings=(0.0,))
-    assert w.certificate.min_det_j < 0.0
 
 
 # --------------------------------------------------------------------------- #
@@ -78,10 +73,12 @@ def _local_swirl(n_out=8, jump=4.0):
 
 
 def test_softening_passes_a_few_conflicting_joins():
+    # Both fits go through WarpSettings, which must pass the softening on.
     src, dst, near = _local_swirl()
-    plain = warp.fit_guarded_warp(src, dst, omega_max=0.2)
+    settings = warp.WarpSettings(omega_max=0.2)
+    plain = settings.fit(src, dst, None)
     assert not plain.accepted and plain.softened == 0, "test setup: the ladder refuses it"
-    soft = warp.fit_guarded_warp(src, dst, omega_max=0.2, soften=True)
+    soft = settings.fit(src, dst, None, soften=True)
     assert soft.accepted and soft.certificate.passed
     assert 0 < soft.softened <= len(near)
     assert soft.smoothing == 100.0
@@ -133,13 +130,6 @@ def test_softening_needs_a_smoothing_to_raise():
     src, dst, _ = _local_swirl()
     w = warp.fit_guarded_warp(src, dst, smoothings=(0.0,), omega_max=0.2, soften=True)
     assert not w.accepted and w.softened == 0
-
-
-def test_warp_settings_pass_softening_on():
-    src, dst, _ = _local_swirl()
-    settings = warp.WarpSettings(omega_max=0.2)
-    assert not settings.fit(src, dst, None).accepted
-    assert settings.fit(src, dst, None, soften=True).accepted
 
 
 # --------------------------------------------------------------------------- #
@@ -249,3 +239,38 @@ def test_refuses_a_fold_between_close_conflicting_correspondences():
     assert w.accepted, "a single outlier can be smoothed over"
     assert w.smoothing > 0.0, "the exact interpolant folds and must not be accepted"
     assert _fine_min_det_j(w, *box) > 0.0
+
+
+def test_points_held_exactly_stay_exact_on_every_rung():
+    # A smoothed rung follows the matches loosely; the points it is told to hold it still
+    # passes through exactly (the image fill's held join pins: zero displacement).
+    rng = np.random.default_rng(5)
+    src = _grid_xy(n=10)
+    dst = src + rng.normal(scale=0.3, size=src.shape)
+    held = np.zeros(len(src), bool)
+    held[::7] = True
+    dst[held] = src[held]  # held at zero displacement
+    loose = warp.fit_guarded_warp(src, dst, smoothings=(20.0,))
+    assert np.abs(loose.displacement(src[held])).max() > 0.01, "test setup: rung 20 is loose"
+    w = warp.fit_guarded_warp(src, dst, smoothings=(20.0,), exact=held)
+    assert w.accepted and w.smoothing == 20.0
+    np.testing.assert_allclose(w.displacement(src[held]), 0.0, atol=1e-6)
+    # the other points are still smoothed, not interpolated
+    assert np.abs(w.displacement(src[~held]) - (dst - src)[~held]).max() > 0.01
+
+
+def test_exact_points_cannot_be_softened():
+    src = _grid_xy(n=6)
+    held = np.zeros(len(src), bool)
+    held[0] = True
+    with pytest.raises(ValueError, match="cannot be softened"):
+        warp.fit_guarded_warp(src, src + 0.1, exact=held, soften=True)
+
+
+@pytest.mark.parametrize("extra", [-1, 1])
+def test_exact_of_the_wrong_length_is_refused_by_name(extra):
+    src = _grid_xy(n=6)
+    held = np.zeros(len(src) + extra, bool)
+    held[0] = True
+    with pytest.raises(ValueError, match="exact has shape"):
+        warp.fit_guarded_warp(src, src + 0.1, exact=held)

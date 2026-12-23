@@ -9,13 +9,16 @@
 
 Analytical tools for electron microscopy.
 
-Status (2026-12-22): version 1.17.0 is measured against one curated ground truth, an expert-reviewed
+Status (2026-12-23): version 1.18.1 is measured against one curated ground truth, an expert-reviewed
 five-section Amira stitch: the stitcher finds 98% of its microtubule joins (1,199 of 1,226), and 91%
 of the joins it makes are curated ones (F1 0.94; F1 is one number that combines the two shares).
 Its track clean-up is checked against hand reviews of two more stacks
-([EXP-017](docs/experiments/EXP-017-track-clean-up.md)), and each change in 1.17.0 against four cases
-users shared with `--share` and 30 altered copies of a demo specimen whose poses and joins are known
-([EXP-022](docs/experiments/EXP-022-release-1.17.0-each-change-measured.md)).
+([EXP-017](docs/experiments/EXP-017-track-clean-up.md)), and each change in 1.17.0 and 1.18.1
+against four cases users shared with `--share`
+([EXP-022](docs/experiments/EXP-022-release-1.17.0-each-change-measured.md),
+[EXP-023](docs/experiments/EXP-023-release-1.18.0-open-items.md),
+[EXP-024](docs/experiments/EXP-024-pins-held-where-the-fill-pulls-joins-apart.md)); those of
+1.17.0 also against 30 altered copies of a demo specimen whose poses and joins are known.
 More curated stacks are needed before the numbers can be called general. A new version is published to
 PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every package with a
 GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado). Open: how to
@@ -152,7 +155,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.17.0},
+  version = {1.18.1},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

@@ -5,19 +5,25 @@
 # See LICENSE for details.
 
 """
-The case bundle's test helpers: the demo stack, a consent, and one shared and one plain run.
+The case bundle's test helpers: the demo stacks, a consent, and the runs several test files
+share.
 
-The 640 px MRC demo stack stitches truly through ``run_stitch`` with its default settings (the
-true joins on both cuts, the rotations within 0.1 degree, the gap join measured); at the
-default 256 px the image pose step places no cells. So one 640 px stack is made per test
+At the default 256 px the demo stack's default stitch already makes every true join on both
+cuts and measures the gap join (:func:`assert_true_case` holds), but its image steps fail: the
+image pose step places no cells (the microtubules' pose rescue sets the poses), and a section
+stored inverted is not confirmed as flipped from the images. Of the sizes tried (256, 384, 512
+and 640 px), 640 px is the smallest where both succeed. So one 640 px stack is made per test
 session and stitched twice, with and without sharing (:func:`shared_case`, :func:`plain_case`,
-registered in ``tests/conftest.py``). Tests that need a case whose joins are right read those
-runs; failure paths may use the 256 px demo.
+registered in ``tests/conftest.py``), for the tests that need those steps or the run a user
+would share. The other tests use the 256 px stack and its runs, also made once per session
+(:func:`small_stack`, :func:`small_case`, :func:`small_case_at_downscale_two`), and copies of its
+bundle (:func:`small_bundle_copy`).
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,7 +41,7 @@ from pandorica.share._demo import (  # noqa: F401 (re-exported)
     make_demo_stack,
 )
 
-TRUE_SIZE = 640  # the smallest demo the default stitch gets right
+TRUE_SIZE = 640  # the smallest demo tried whose image pose step and contrast check succeed
 FORM_URL = "https://example.org/pandorica-upload"
 CONTACT = "cases@example.org"
 SECTIONS = [f"sec{k + 1:02d}" for k in range(N_SECTIONS)]
@@ -135,3 +141,48 @@ def plain_case(tmp_path_factory, share_demo) -> Case:
     case = run_case(share_demo, tmp_path_factory.mktemp("plain") / "out")
     assert_true_case(case.record())
     return case
+
+
+# --------------------------------------------------------------------------- #
+# The 256 px stack and its runs, made once per session
+# --------------------------------------------------------------------------- #
+_SESSION: dict = {}
+
+
+def _once(factory, name: str, build):
+    """``build(folder)`` once per test session (per worker process under pytest-xdist), in a
+    folder ``name`` of the session's temporary folder, for the fixtures of every module that
+    asks. A fixture of ``scope="session"`` imported into several modules would run once per
+    module; only one registered in ``tests/conftest.py`` runs once."""
+    key = (str(factory.getbasetemp()), name)
+    if key not in _SESSION:
+        _SESSION[key] = build(factory.mktemp(name))
+    return _SESSION[key]
+
+
+def small_stack(factory) -> Path:
+    """The 256 px MRC demo stack. Read only: a test that changes a file copies the stack."""
+    return _once(factory, "small_stack", lambda tmp: make_demo_stack(tmp / "in", "mrc"))
+
+
+def small_case(factory) -> Case:
+    """:func:`small_stack` stitched with sharing. Read only: a test that needs the bundle takes
+    a copy (:func:`small_bundle_copy`)."""
+    stack = small_stack(factory)
+    return _once(factory, "small_case", lambda tmp: run_case(stack, tmp / "out", share=True))
+
+
+def small_case_at_downscale_two(factory) -> Case:
+    """:func:`small_stack` stitched with sharing at ``downscale=2``. Read only."""
+    stack = small_stack(factory)
+    return _once(
+        factory,
+        "small_case_d2",
+        lambda tmp: run_case(stack, tmp / "out", share=True, downscale=2),
+    )
+
+
+def small_bundle_copy(factory) -> Path:
+    """A copy of :func:`small_case`'s bundle, under its own name, in a new folder."""
+    bundle = small_case(factory).bundle
+    return Path(shutil.copy2(bundle, factory.mktemp("small_bundle") / bundle.name))

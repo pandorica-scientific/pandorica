@@ -100,7 +100,8 @@ def mirror_constant(dtype, largest: float, level: float) -> float:
         cands = [c for c in MIRRORS if info.min <= c <= info.max and (c >= largest or c == 0)]
         cands = [c for c in cands if c or info.min < 0] + [own]
     else:  # half precision holds 0 to 1023 exactly, not 4095 and up
-        cands = [c for c in MIRRORS if float(dtype.type(c)) == c and (c >= largest or c == 0)]
+        with np.errstate(over="ignore"):  # a mirror too large for the type reads as inf: refused
+            cands = [c for c in MIRRORS if float(dtype.type(c)) == c and (c >= largest or c == 0)]
     return float(min(cands, key=lambda c: (abs(c - level), c)))
 
 

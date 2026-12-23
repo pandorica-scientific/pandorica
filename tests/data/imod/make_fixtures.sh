@@ -96,5 +96,6 @@ EOF
 tif2mrc blank.tif half.mrc > /dev/null
 point2model -scat -sphere 3 half_pts.txt half.mod > /dev/null
 imodmop -3dscat -mask 255 -mode 0 half.mod half.mrc half_painted.mrc > /dev/null
-rm -f blank.tif ./*~
+# Intermediates no test reads.
+rm -f blank.tif half.mrc half_pts.txt mesh_pts.txt pts_rot.txt pts_sub.txt ./*~
 echo "fixtures made in $HERE"

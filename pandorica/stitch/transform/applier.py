@@ -5,18 +5,13 @@
 # See LICENSE for details.
 
 """
-Slice-wise, memmap-friendly, dtype-safe volume warp applier.
-
-Replaces an eager full-stack RAM load with a streaming applier that reads and
-writes one Z-slice at a time, so peak memory is one slice — not the whole
-multi-GB stack.
+The in-plane resampling of a pose (and an accepted warp), slice by slice.
 
 The serial-section warp is **2-D in-plane and identical across Z** within a
 section (EM-confirmed: the warp aligns the XY plane), so the (inverse) sampling
-coordinates are computed **once** and reused for every slice.
-
-Output dtype is **uint8** by default, matching the byte-only ``to_am``
-contract — never int8 (which corrupted voxels ≥ 128).
+coordinates are computed **once** and reused for every slice. The image pose step and the
+image fill use it to draw one section's face on another's frame; the export warps its
+volumes with its own slab-wise code (:mod:`pandorica.stitch.stitch`).
 """
 
 from collections.abc import Callable
@@ -60,31 +55,27 @@ def warp_volume_slicewise(
     volume,
     inverse_map: Callable[[np.ndarray], np.ndarray],
     out_hw: tuple[int, int] | None = None,
-    output=None,
+    *,
     order: int = 1,
-    dtype=np.uint8,
+    dtype=np.float32,
     cval: float = 0.0,
-):
+) -> np.ndarray:
     """
     Apply a 2-D in-plane ``inverse_map`` to every Z-slice of a ``[Z, Y, X]`` volume.
 
-    Reads and writes one slice at a time, so ``volume`` and ``output`` may be
-    ``np.memmap`` and the full stack is never materialised in RAM.
+    Each slice is resampled in its own type, then cast to ``dtype``.
 
-    :param volume: input ``[Z, Y, X]`` array or memmap.
+    :param volume: input ``[Z, Y, X]`` array, read one slice at a time.
     :param inverse_map: callable ``[M, 2]`` output ``(x, y)`` → input ``(x, y)``.
     :param out_hw: output ``(H, W)`` (default: same as input slice).
-    :param output: optional preallocated ``[Z, H, W]`` array/memmap to write into.
     :param order: spline interpolation order for ``map_coordinates``.
-    :param dtype: output dtype (default uint8 — the ``to_am`` byte contract).
+    :param dtype: output dtype.
     :param cval: fill value outside the input.
-    :return: the warped ``[Z, H, W]`` volume (``output`` if supplied).
+    :return: the warped ``[Z, H, W]`` volume.
     """
     z, in_h, in_w = volume.shape
     h, w = out_hw if out_hw is not None else (in_h, in_w)
-
-    if output is None:
-        output = np.empty((z, h, w), dtype=dtype)
+    output = np.empty((z, h, w), dtype=dtype)
 
     # Output grid (x, y), mapped once — identical for every slice.
     yy, xx = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")

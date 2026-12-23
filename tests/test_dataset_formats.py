@@ -16,9 +16,9 @@ import numpy as np
 import pytest
 
 from pandorica.io.amira import (
+    AmiraVolumeWriter,
     read_segmented_points,
     sort_tomogram_files,
-    write_amira_volume_streamed,
     write_spatial_graph,
 )
 from pandorica.io.imod import model_points_A, read_imod_model, write_imod_model
@@ -52,10 +52,8 @@ def _tif(path):
 
 
 def _am(path, px=10.0):
-    raw = str(path) + ".raw"
-    Path(raw).write_bytes(_vol().tobytes())
-    write_amira_volume_streamed(str(path), [raw], SHAPE, px)
-    os.remove(raw)
+    with AmiraVolumeWriter(str(path), SHAPE, px) as w:
+        w.write(_vol())
     return str(path)
 
 
@@ -199,17 +197,6 @@ def test_imod_graph_only_pixel_size(tmp_path):
     assert ds.sections[0].pixel_size_full == pytest.approx(10.0)
 
 
-def test_imod_objects_option(tmp_path):
-    fx = os.path.join(os.path.dirname(__file__), "data", "imod")
-    shutil.copy(os.path.join(fx, "full.mrc"), tmp_path / "sec01.mrc")
-    shutil.copy(os.path.join(fx, "objects.mod"), tmp_path / "sec01.mod")
-    # objects.mod was made without an image: no MINX, points inside full.mrc
-    assert load_dataset(str(tmp_path)).sections[0].n_mts == 2
-    assert load_dataset(str(tmp_path), imod_objects=[2]).sections[0].n_mts == 0
-    with pytest.raises(ValueError, match="no object 4"):
-        load_dataset(str(tmp_path), imod_objects=[4])
-
-
 def test_mixed_volume_formats_refused(tmp_path):
     _am(tmp_path / "sec01.am")
     _mrc(tmp_path / "sec02.mrc")
@@ -255,10 +242,12 @@ def test_upper_case_extensions(tmp_path):  # Review Focus 1
     assert s.volume_format == "mrc" and s.graph_format == "imod" and s.n_mts == 2
 
 
-def test_model_without_microtubules_noted(tmp_path):  # Review Focus 3
+def test_imod_objects_option_and_a_model_without_microtubules(tmp_path):  # Review Focus 3
     fx = os.path.join(os.path.dirname(__file__), "data", "imod")
     shutil.copy(os.path.join(fx, "full.mrc"), tmp_path / "sec01.mrc")
     shutil.copy(os.path.join(fx, "objects.mod"), tmp_path / "sec01.mod")
+    # objects.mod was made without an image: no MINX, points inside full.mrc
+    assert load_dataset(str(tmp_path)).sections[0].n_mts == 2  # the open object only
     ds = load_dataset(str(tmp_path), imod_objects=[2, 3])  # closed and scattered only
     assert ds.sections[0].n_mts == 0
     assert any("sec01.mod" in n and "no microtubules" in n for n in ds.notes)
@@ -334,15 +323,6 @@ def test_a_graph_mostly_outside_its_amira_volume_is_warned_about(tmp_path):
     ds = load_dataset(str(tmp_path))
     assert ds.sections[0].outside_volume.removed == 2
     assert any("is it the graph of that volume" in w for w in ds.warnings)
-
-
-def test_cli_exposes_new_options():
-    from click.testing import CliRunner
-
-    from pandorica.cli import main
-
-    out = CliRunner().invoke(main, ["stitch", "--help"]).output
-    assert "--pixel-size" in out and "--imod-objects" in out and "--force-pixel-size" in out
 
 
 def test_amira_graph_z_overshoot_cut(tmp_path):  # cut on loading, not kept

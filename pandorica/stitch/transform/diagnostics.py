@@ -80,19 +80,6 @@ def curl(U: np.ndarray, dx: float = 1.0, dy: float = 1.0) -> np.ndarray:
     return duy_dx - dux_dy
 
 
-def okubo_weiss(U: np.ndarray, dx: float = 1.0, dy: float = 1.0) -> np.ndarray:
-    """
-    Okubo-Weiss field ``W = s_n^2 + s_s^2 - omega^2``.
-
-    ``W < 0`` is rotation-dominated (a vortex core); ``W > 0`` strain-dominated.
-    """
-    dux_dx, dux_dy, duy_dx, duy_dy = _partials(U, dx, dy)
-    s_n = dux_dx - duy_dy  # normal strain
-    s_s = duy_dx + dux_dy  # shear strain
-    omega = duy_dx - dux_dy  # vorticity
-    return s_n**2 + s_s**2 - omega**2
-
-
 def _trim(a: np.ndarray, border: int) -> np.ndarray:
     """Drop a ``border``-wide frame to avoid one-sided edge-difference artefacts."""
     if border <= 0 or min(a.shape[:2]) <= 2 * border:
@@ -119,13 +106,11 @@ class FieldCertificate:
     Pass/fail record for a warp field against the diffeomorphism invariant.
 
     ``passed`` is True iff ``min_det_j >= eps`` AND ``max_abs_vorticity <=
-    omega_max``. ``ow_min < 0`` flags the presence of a rotation-dominated
-    (vortex) region; it is informational, not part of the gate.
+    omega_max``.
     """
 
     min_det_j: float
     max_abs_vorticity: float
-    ow_min: float
     eps: float
     omega_max: float
     passed: bool
@@ -143,6 +128,5 @@ class FieldCertificate:
         """Compute the certificate from a sampled displacement field ``U``."""
         mdj = min_det_j(U, dx, dy, border)
         vmax = vorticity_max(U, dx, dy, border)
-        ow_min = float(_trim(okubo_weiss(U, dx, dy), border).min())
         passed = (mdj >= eps) and (vmax <= omega_max)
-        return cls(mdj, vmax, ow_min, eps, omega_max, passed)
+        return cls(mdj, vmax, eps, omega_max, passed)

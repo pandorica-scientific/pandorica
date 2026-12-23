@@ -14,7 +14,6 @@ along x and climb 1 Å in z for every 10 Å in x, so each crosses the cut at a s
 as the swapped joins Robert found do.
 """
 
-import copy
 import pickle
 from dataclasses import replace
 
@@ -356,21 +355,11 @@ def test_with_xy_shifts_each_trace_by_its_tip_shift():
     np.testing.assert_array_equal(got.trace[..., 2], e.trace[..., 2])
 
 
-def test_take_pickling_and_copies_keep_the_traces_read_only():
+def test_take_and_pickling_keep_the_traces():
+    # Read-only in every copy: test_face_ends.py::test_face_ends_cannot_be_changed_in_place.
     e = face_endpoints(_random_graph(np.random.default_rng(6)), "top", with_trace=True)
     np.testing.assert_array_equal(e.take([3, 0]).trace, e.trace[[3, 0]])
-    made = {
-        "face_endpoints": e,
-        "take": e.take([2, 0]),
-        "moved": e.moved(make_pose(10.0, 5.0, -3.0)),
-        "with_xy": e.with_xy(e.xy + 1.0),
-        "pickled": pickle.loads(pickle.dumps(e)),
-        "pickled with protocol 4": pickle.loads(pickle.dumps(e, protocol=4)),
-        "deep copy": copy.deepcopy(e),
-    }
-    for how, got in made.items():
-        assert got.trace is not None and not got.trace.flags.writeable, how
-    np.testing.assert_array_equal(made["pickled with protocol 4"].trace, e.trace)
+    np.testing.assert_array_equal(pickle.loads(pickle.dumps(e, protocol=4)).trace, e.trace)
     # A FaceEnds without traces stays without them through the same steps.
     plain = face_endpoints(_random_graph(np.random.default_rng(6)), "top")
     assert pickle.loads(pickle.dumps(plain, protocol=4)).trace is None

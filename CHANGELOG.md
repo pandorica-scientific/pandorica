@@ -10,6 +10,113 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.18.1 (2026-12-23)</b></summary>
+
+1.18.0 was not released: its changes are part of 1.18.1, with a clean-up of the tests and of
+the package code that only the tests used (no change to what a run does: the full check of the
+four test stacks and the four shared cases came out byte-identical).
+
+The five items 1.17.0 left open, each studied on single cuts and each change measured on its own
+on the full tier: the four test stacks and the four shared cases (EXP-023, EXP-024).
+
+📊 Against 1.17.0: the two sections' faces agree better at 5 of the 101 seams (case 1, cut 7→8:
+0.077 → 0.103) and worse at 3 (a seam counts when it moves by more than 0.005): case 1, cut
+5→6 (0.185 → 0.167), where holding three joined pairs moved the fill to a smoother rung; case
+2, cut 20→21 (0.066 → 0.043), where a fill that only just passed its check is no longer kept;
+case 3, cut 16→17 (0.149 → 0.144). Measured one after the other, the region step and the vote
+centre made 4 seams better and 1 worse, and the pins 1 better and 3 worse; the pins' third
+loss (case 4, cut 3→4: 0.178 → 0.173) undoes a small gain of the first step and ends within
+0.005 of 1.17.0 (0.175). On the shared cases no kept fill now pulls a joined pair apart further
+than right joins are (before: up to 1,248 Å). The joins are the same but one. Curated stack: F1
+0.942, unchanged, its graph byte-identical; the other three test stacks move by at most 0.4 Å
+in a seam's median tip gap.
+
+* **🧵 Stitcher:**
+  * *✨ New*: **a kept image fill is held at zero where it does harm**: a fill that helps the face
+    as a whole can spoil one part of it, around a false match whose neighbours disagree among
+    themselves. Groups of neighbouring matches whose areas agree worse with the kept fill,
+    where the held-out half-fits also lose by more than 1.645 times the noise of that loss,
+    become pins and the fill is refitted once (kept as it was if the guard refuses the refit).
+    No new fixed number; it acted at 31 of the 62 kept fills of the shared cases (a median of
+    5 matches) and 2 of the 12 of the test stacks; finding the regions takes 0.2 to 0.6 s a
+    fill, plus the refit. The record's
+    `image_fill_check` gains `pinned`, and the log says around how many matches the fill was
+    held at zero.
+  * *🐛 Fixed*: **the shift vote's shift sits on its votes**: it was the centre of the highest
+    summed bin, and when the votes fall in one bin the nine sums around it tie, so the first in row
+    order won: on synthetic faces up to 140 Å to one side. It is now the vote-weighted centre of
+    the 3 × 3 bins around the peak; the rule that a voted shift lies more than 100 Å from zero now
+    measures a true distance. On the shared cases it moves the four adopted shifts by 9 to 100 Å
+    and keeps their joins but one; the fill of one cut, which had only just passed, is no longer
+    kept. Kept at the maintainer's decision.
+  * *🐛 Fixed*: **a kept fill no longer pulls a joined pair far apart**: both ends of every
+    chained join are pins, but they were met exactly only on the guard's first rung, and a fill
+    that needed smoothing pulled joined pairs apart by up to 1,248 Å on the shared cases. A pair
+    pulled apart further than right joins lie in 19 of 20 cases (3.73 times the cut's fitted
+    offset spread) is now held exactly on every rung, and the fill is refitted until none is
+    left; the held-out check holds the same pairs. On the shared cases it held 1 to 11 pairs at
+    21 cuts. Where it held pairs, the largest pull left is 392 Å (before: up to 1,248 Å); at any
+    cut it is 491 Å, at a cut where no pair was beyond that cut's 869 Å; the faces agree worse
+    at 3 seams (case 1, cut 5→6: 0.185 → 0.167) and better at 1, where a fill that did not pass
+    its check now does (holding every pin exactly made 7 seams worse, EXP-023). The record's
+    `image_fill_check` gains `held` and `pull_left`; `image_residual_warps` takes each cut's
+    join fit (`join_fit`; an offset spread that is not a positive number is refused). The log
+    warns where the guard refused to hold a pair, so it stays beyond (on none of the data here).
+    Kept at the maintainer's decision.
+  * *🐛 Fixed*: a fill's near points are merged by distance: rounding to a 1 Å grid kept two
+    points 0.02 Å apart on either side of a grid line, which can make the first rung fail.
+  * *📝 Docs*: the shift vote's gate: its docstring gives the measured share of mismatched faces
+    that pass it (55 to 61%) and what decides after it.
+  * *⚠️ Known issues*: where a cut's images carry no information (four cuts of one shared case),
+    the contrast check's image confirmation can go either way; it runs only for a section whose
+    faces lean bright among dark ones, which no stack here has.
+  * *📊 Studied, not changed*: the fill's smoothing chosen by its held-out gain (differences
+    under the noise), an image check on a pose the shift vote moved (it would refuse none of
+    the four adopted), a stricter vote gate, a margin for the contrast flip (EXP-023).
+* **📦 General:**
+  * *🗑️ Removed* (Python; nothing in pandorica, its commands or its scripts called them):
+    * `Section.load_volume`: `np.asarray(section.open_volume(d))` reads a section whole.
+    * `pandorica.io.amira.read_amira_volume`: `np.asarray(LazyAmiraVolume(path))` gives the same
+      array, and the lazy volume's `pixel_size`, `physical_size` and `origin` the same header
+      values.
+    * `write_amira_volume_streamed`, `write_mrc_volume_streamed` and `copy_slab_files`: write
+      with `AmiraVolumeWriter` or `MrcVolumeWriter`, the export's writers, which give the same
+      bytes.
+    * `refine.end.refine_merged`: `prepare_merged(...).finish(density)` runs the same steps, as
+      the command line does.
+    * `applier.warp_volume_slicewise(output=)`; its result is `float32` unless `dtype` says
+      otherwise (was `uint8`).
+    * `qc.tangent_discontinuity_deg`, `InterfaceQC.tangent_discontinuity_deg`, the two
+      direction arguments of `qc.assess_interface` and the `tangent_deg` key of
+      `stitch.interface_rows`: advisory since 1.8.0, in no log and no file.
+  * *🔧 Changed* (Python): parameters that moved up a place when one before them was removed
+    are now passed by name only, so an older call fails with an error instead of setting the
+    wrong one: `assess_interface(..., *, min_match_fraction, max_shift_incoherence_rho)`,
+    `InterfaceQC(..., *, reasons)` and `warp_volume_slicewise(..., out_hw, *, order, dtype,
+    cval)`.
+    * `diagnostics.okubo_weiss` and `FieldCertificate.ow_min`: computed for every warp
+      certificate and read by nothing.
+  * *🔧 Changed*: **the tests take about a quarter less time, and on GitHub they run on every
+    core** (`pytest -n auto --dist loadfile --no-loadscope-reorder`; `pytest-xdist` joins the
+    dev dependencies). 1,592 tests → 1,489: tests that repeated another's check, the tests of
+    the test harness, and the tests of the removed code went; slow tests share their runs or
+    run on smaller inputs where that reaches the same code. Each removed or merged test was
+    mapped to the test that now covers it, each made smaller or merged was checked to fail with
+    its bug put back where one can be, and the tests run the same package lines as before, but
+    those of the removed code. Python 3.14 on a Mac: 284 s → 216 s in one process, 72 s on four
+    workers.
+  * *🐛 Fixed*: a half-precision volume no longer prints numpy's "overflow encountered in cast"
+    warning when its contrast mirror is chosen; the mirrors too large for the type were already
+    refused, and still are.
+  * *🐛 Fixed* (tests): two tests that were to show that no volume is ever read whole guarded a
+    method nothing calls, so they could not fail; they now fail on any read of all of a
+    volume's slices at once. The resource monitor's tests assumed the process got most of a core,
+    which a machine busy with other tests does not give; they now compare the monitor with the
+    processor time the process really got.
+
+</details>
+
+<details>
     <summary><b>1.17.0 (2026-12-22)</b></summary>
 
 1.16.0 was not released: its changes, the fixes from four cases that users shared with

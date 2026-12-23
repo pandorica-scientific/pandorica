@@ -33,7 +33,7 @@ from pandorica.io.amira import read_segmented_points, read_spatial_graph, write_
 from pandorica.share.bundle import Bundle
 from pandorica.share.truth import marks_to_truth
 from pandorica.stitch.score import load_truth, record_joins
-from tests.share_helpers import make_demo_stack, run_case
+from tests.share_helpers import run_case, small_stack
 from tests.test_share_replay import _rewrite as _rewrite_bundle
 
 WIDE = {"COLUMNS": "200"}
@@ -75,8 +75,9 @@ def _split(edge: int, new: int):
     return change
 
 
-def _stack(folder: Path, split: bool) -> Path:
-    make_demo_stack(folder, "mrc")
+def _stack(demo: Path, folder: Path, split: bool) -> Path:
+    """A copy of the 256 px demo stack ``demo`` in ``folder``, its graphs changed."""
+    shutil.copytree(demo, folder)
     for k, m in TURNED.items():
         _change_graph(folder / f"sec{k + 1:02d}_spatialGraph.am", _turn(m))
     if split:
@@ -109,7 +110,7 @@ def split_cases(tmp_path_factory) -> dict:
     """The stack with the split piece: unjoined with its volumes (the stubs go through the
     overlay) and without them."""
     base = tmp_path_factory.mktemp("truth_split")
-    stack = _stack(base / "stack", split=True)
+    stack = _stack(small_stack(tmp_path_factory), base / "stack", split=True)
     graphs = _graphs_only(stack, base / "graphs")
     return {
         "stack": stack,
@@ -123,7 +124,8 @@ def plain_cases(tmp_path_factory) -> dict:
     """The stack without the split piece, without volumes: unjoined and stitched as it comes,
     each with and without the track clean-up."""
     base = tmp_path_factory.mktemp("truth_plain")
-    stack = _graphs_only(_stack(base / "stack", split=False), base / "graphs")
+    demo = small_stack(tmp_path_factory)
+    stack = _graphs_only(_stack(demo, base / "stack", split=False), base / "graphs")
     return {
         "stack": stack,
         "unjoined": _bundle(stack, base / "out_unjoined", **UNJOINED),

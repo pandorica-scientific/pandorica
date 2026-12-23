@@ -443,8 +443,21 @@ envelope out of line.
 
 The fill must also earn its place. It is fitted on half of the matches and must make the other
 half of the face agree better, and by more than fills fitted to the same matches with their
-directions scrambled, which carry no information. A fill that does not pass is not used. Both
-tips of every joined pair are held fixed, so the fill cannot pull a join apart.
+directions scrambled, which carry no information. A fill that does not pass is not used.
+
+A fill that helps the face as a whole can still spoil one part of it, for example around a
+single false match whose neighbours disagree among themselves, so that the neighbour test above
+cannot single it out. So once a fill is kept, the places where it makes the faces agree worse
+are looked at again with the half-fits: where they lose there too, by more than the noise, the
+fill is held at zero (the microtubule warp alone) and fitted once more. On a shared case this
+lifted a seam's agreement from 0.077 to 0.103.
+
+Both tips of every joined pair are pinned, so the fill should not pull a join apart. But a fill
+that must be smoothed to stay safe smooths the pins too, and on the shared cases it pulled a few
+joined pairs apart by up to 1,248 Å. So a pair the fill pulls apart further than right joins
+are found apart in 19 cases out of 20 (measured on each cut's own joins) is held exactly, and
+the fill is fitted again, until no pair is left that far apart. That holds a few pairs a cut;
+holding every pin exactly made the faces agree worse at 7 seams.
 
 ---
 
@@ -591,7 +604,7 @@ listed in the record and the log only.)
 
 On a hand-curated stitch of five serial sections, made with the earlier Amira
 Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.17.0 finds **98%** of the curated joins (1,199),
+43 disputed cases), version 1.18.1 finds **98%** of the curated joins (1,199),
 and about nine in ten of the joins it makes are curated ones. One curated
 stack is still a small test: the numbers say the method works on this kind of
 data, not that every stack will look the same.

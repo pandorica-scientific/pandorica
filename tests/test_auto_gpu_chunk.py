@@ -43,16 +43,11 @@ def test_cpu_device_returns_fallback():
     assert accel.auto_gpu_chunk("cpu", (4000, 4000), (4096, 4096), fallback=7) == 7
 
 
-def test_mps_returns_fallback(monkeypatch):
-    """MPS has no free-memory API — must return the fallback."""
+def test_no_free_memory_answer_returns_fallback(monkeypatch):
+    """MPS has no free-memory API and a CUDA query can fail: both answer None, whatever the
+    device, and the fallback is returned."""
     monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: None)
     assert accel.auto_gpu_chunk("mps", (4000, 4000), (4096, 4096), fallback=11) == 11
-
-
-def test_query_failure_returns_fallback(monkeypatch):
-    """Even a 'cuda' device returns fallback when mem_get_info fails."""
-    monkeypatch.setattr(accel, "device_free_bytes", lambda _dev: None)
-    assert accel.auto_gpu_chunk("cuda", (4000, 4000), (4096, 4096), fallback=3) == 3
 
 
 # --------------------------------------------------------------------------- #

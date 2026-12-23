@@ -16,7 +16,7 @@ import pytest
 from scipy.ndimage import gaussian_filter, shift as nd_shift
 
 from pandorica.io import amira
-from pandorica.io.amira import AmiraFormatError, LazyAmiraVolume, read_amira_volume
+from pandorica.io.amira import AmiraFormatError, LazyAmiraVolume
 from pandorica.stitch import dataset as io
 from pandorica.stitch import geometry as geo
 from pandorica.stitch import image_pose as ip
@@ -32,18 +32,30 @@ _KIND = {
 _ASCII_KIND = {"ascii": "byte", "ascii_sbyte": "sbyte", "ascii_float": "float"}
 
 
+def _raw_values(kind, shape, seed=None):
+    """The values :func:`_write_lattice` stores for these arguments, in the file's type."""
+    rng = np.random.default_rng(sum(shape) if seed is None else seed)
+    dtype = _KIND[_ASCII_KIND.get(kind, kind)][1]
+    if np.dtype(dtype).kind == "f":
+        return rng.normal(size=shape).astype(dtype)
+    info = np.iinfo(dtype)
+    return rng.integers(info.min, info.max, size=shape, endpoint=True).astype(dtype)
+
+
+def _values(kind, shape, seed=None):
+    """The values a reader of :func:`_write_lattice`'s file returns: an ``sbyte`` lattice
+    shifted to ``uint8`` (``-128`` → 0), as Amira shows it."""
+    data = _raw_values(kind, shape, seed)
+    return (data.astype(np.int16) + 128).astype(np.uint8) if data.dtype == np.int8 else data
+
+
 def _write_lattice(tmp_path, kind, shape, name=None, sep=" ", seed=None):
     """Write a small Amira lattice of ``shape`` (z, y, x); ``kind`` byte/sbyte/float, or
     ascii/ascii_sbyte/ascii_float for text values separated by ``sep``."""
     nz, ny, nx = shape
-    rng = np.random.default_rng(sum(shape) if seed is None else seed)
     ascii_ = kind in _ASCII_KIND
     amira_type, dtype = _KIND[_ASCII_KIND.get(kind, kind)]
-    if np.dtype(dtype).kind == "f":
-        data = rng.normal(size=shape).astype(dtype)
-    else:
-        info = np.iinfo(dtype)
-        data = rng.integers(info.min, info.max, size=shape, endpoint=True).astype(dtype)
+    data = _raw_values(kind, shape, seed)
     magic = "# AmiraMesh 3D ASCII 2.0" if ascii_ else "# AmiraMesh BINARY-LITTLE-ENDIAN 2.1"
     head = "\n".join(
         [
@@ -69,9 +81,10 @@ def _write_lattice(tmp_path, kind, shape, name=None, sep=" ", seed=None):
     p = str(tmp_path / (name or f"{kind}_{nz}x{ny}x{nx}.am"))
     with open(p, "wb") as f:
         f.write(head.encode("latin-1"))
-        if ascii_:
-            fmt = "%.9g" if np.dtype(dtype).kind == "f" else "%d"
-            f.write(sep.join(fmt % v for v in data.ravel()).encode())
+        if ascii_:  # Python numbers format faster than NumPy scalars, to the same text
+            values = data.ravel().tolist()
+            text = map("%.9g".__mod__, values) if np.dtype(dtype).kind == "f" else map(str, values)
+            f.write(sep.join(text).encode())
         else:
             f.write(data.tobytes())
         f.write(b"\n")
@@ -96,7 +109,7 @@ KEYS = [
 @pytest.mark.parametrize("d", [1, 2, 3])
 def test_lazy_volume_equals_whole_read(tmp_path, kind, d):
     p = _write_lattice(tmp_path, kind, shape=(11, 13, 17))
-    ref = read_amira_volume(p)[0][::d, ::d, ::d]
+    ref = _values(kind, (11, 13, 17))[::d, ::d, ::d]
     lv = LazyAmiraVolume(p, downscale=d)
     assert lv.shape == ref.shape and lv.dtype == ref.dtype and len(lv) == ref.shape[0]
     assert lv.ndim == 3
@@ -108,13 +121,12 @@ def test_lazy_volume_equals_whole_read(tmp_path, kind, d):
     assert np.array_equal(np.asarray(lv), ref)
 
 
-def test_lazy_volume_header_matches_read_amira_volume(tmp_path):
-    p = _write_lattice(tmp_path, "byte", shape=(11, 13, 17))
-    _, px, phys, origin = read_amira_volume(p)
-    lv = LazyAmiraVolume(p)
-    assert lv.pixel_size == px
-    np.testing.assert_array_equal(lv.physical_size, phys)
-    np.testing.assert_array_equal(lv.origin, origin)
+def test_lazy_volume_header_gives_the_pixel_size_and_corners_in_angstrom(tmp_path):
+    # the header's BoundingBox in nm: x 5..37, y 0..24, z 1..21 (2 nm a voxel)
+    lv = LazyAmiraVolume(_write_lattice(tmp_path, "byte", shape=(11, 13, 17)))
+    assert lv.pixel_size == 20.0
+    np.testing.assert_array_equal(lv.physical_size, [370.0, 240.0, 210.0])
+    np.testing.assert_array_equal(lv.origin, [50.0, 0.0, 10.0])
 
 
 def test_lazy_volume_reads_one_slab_not_the_volume(tmp_path):
@@ -127,19 +139,11 @@ def test_lazy_volume_reads_one_slab_not_the_volume(tmp_path):
     assert peak < 1_000_000
 
 
-def test_lazy_volume_ascii_equals_whole_read(tmp_path):
-    p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7))
-    ref = read_amira_volume(p)[0]
-    lv = LazyAmiraVolume(p, downscale=2)
-    assert np.array_equal(np.asarray(lv), ref[::2, ::2, ::2])
-    assert np.array_equal(lv[-1], ref[::2, ::2, ::2][-1])
-
-
 @pytest.mark.parametrize("kind", ["ascii", "ascii_sbyte", "ascii_float"])
 @pytest.mark.parametrize("d", [1, 2, 3])
 def test_lazy_ascii_volume_equals_whole_read(tmp_path, kind, d):
     p = _write_lattice(tmp_path, kind, shape=(11, 13, 17))
-    ref = read_amira_volume(p)[0][::d, ::d, ::d]
+    ref = _values(kind, (11, 13, 17))[::d, ::d, ::d]
     lv = LazyAmiraVolume(p, downscale=d)
     assert lv.shape == ref.shape and lv.dtype == ref.dtype
     for key in KEYS:
@@ -153,7 +157,7 @@ def test_lazy_ascii_volume_equals_whole_read(tmp_path, kind, d):
 def test_lazy_ascii_volume_other_whitespace(tmp_path, sep):
     p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7), sep=sep)
     lv = LazyAmiraVolume(p)
-    ref = read_amira_volume(p)[0]
+    ref = _values("ascii", (5, 6, 7))
     assert np.array_equal(lv[2:4], ref[2:4]) and np.array_equal(np.asarray(lv), ref)
 
 
@@ -183,7 +187,7 @@ def test_lazy_ascii_volume_ignores_a_second_block(tmp_path):
     p = _write_lattice(tmp_path, "ascii", shape=(5, 6, 7))
     with open(p, "ab") as f:
         f.write(b"\n@2\n9 9 9\n")
-    assert np.array_equal(np.asarray(LazyAmiraVolume(p)), read_amira_volume(p)[0])
+    assert np.array_equal(np.asarray(LazyAmiraVolume(p)), _values("ascii", (5, 6, 7)))
 
 
 def test_lazy_ascii_volume_scans_a_file_once(tmp_path, monkeypatch):  # Review Focus 2
@@ -191,13 +195,13 @@ def test_lazy_ascii_volume_scans_a_file_once(tmp_path, monkeypatch):  # Review F
     calls = []
     real = amira._scan_ascii_offsets  # the scan behind the cached _ascii_slice_offsets
     monkeypatch.setattr(amira, "_scan_ascii_offsets", lambda *a: calls.append(1) or real(*a))
-    ref = read_amira_volume(p)[0]
+    ref = _values("ascii", (9, 6, 7))
     for d in (2, 4, 1):
         assert np.array_equal(np.asarray(LazyAmiraVolume(p, downscale=d)), ref[::d, ::d, ::d])
     assert len(calls) == 1
     _write_lattice(tmp_path, "ascii", shape=(9, 6, 7), name=os.path.basename(p), seed=99)
     os.utime(p, ns=(1, 1))  # a rewritten file: a new modification time
-    new = read_amira_volume(p)[0]
+    new = _values("ascii", (9, 6, 7), seed=99)
     assert not np.array_equal(new, ref)
     assert np.array_equal(np.asarray(LazyAmiraVolume(p)), new)
     assert len(calls) == 2
@@ -210,7 +214,7 @@ def test_lazy_ascii_offsets_belong_to_the_layout(tmp_path):  # Review Focus 2
     os.utime(p, ns=(1, 1))  # rewritten with other dimensions
     with contextlib.suppress(AmiraFormatError):
         old[0]  # the old view reads the new file with its old layout
-    new = read_amira_volume(p)[0]
+    new = _values("ascii", (4, 9, 7), seed=5)
     fresh = LazyAmiraVolume(p)
     for k in range(4):
         assert np.array_equal(fresh[k], new[k]), k
@@ -226,7 +230,7 @@ def test_ascii_text_that_is_not_a_number_names_the_file(tmp_path, whole):
     with open(p, "wb") as f:
         f.write(raw[:cut] + b" ".join(vals))
     with pytest.raises(AmiraFormatError, match=r"bad\.am"):
-        read_amira_volume(p) if whole else LazyAmiraVolume(p)[0]
+        np.asarray(LazyAmiraVolume(p)) if whole else LazyAmiraVolume(p)[0]
 
 
 def test_lazy_ascii_short_lattice_before_a_second_block_names_the_file(tmp_path):
@@ -276,15 +280,13 @@ def _file_section(p, name="a"):
     return io.Section(name=name, index=0, image_path=p, coord_path=None, coords=np.zeros((0, 4)))
 
 
-def test_open_volume_sets_pixel_size_and_origin_like_load_volume(tmp_path):
-    p = _write_lattice(tmp_path, "byte", shape=(11, 13, 17))
-    a, b = _file_section(p, "a"), _file_section(p, "b")
+def test_open_volume_sets_pixel_size_and_origin(tmp_path):
+    a = _file_section(_write_lattice(tmp_path, "byte", shape=(11, 13, 17)))
     lv = a.open_volume(downscale=2)
-    ref = b.load_volume(downscale=2)
     assert isinstance(lv, LazyAmiraVolume)
-    assert np.array_equal(np.asarray(lv), ref)
-    assert a.pixel_size == b.pixel_size
-    np.testing.assert_array_equal(a.origin, b.origin)
+    assert np.array_equal(np.asarray(lv), _values("byte", (11, 13, 17))[::2, ::2, ::2])
+    assert a.pixel_size == 40.0  # 20 Å voxels, every second one
+    np.testing.assert_array_equal(a.origin, [50.0, 0.0, 10.0])
 
 
 def test_open_volume_returns_in_memory_array():
@@ -363,11 +365,22 @@ def _coarse(ds):
     )
 
 
+def _no_whole_reads(monkeypatch):
+    """Fail any read of every slice of a volume at once (``np.asarray``, ``volume[:]`` ...):
+    every read of a lazy volume goes through ``_read``."""
+    real = LazyAmiraVolume._read
+
+    def guarded(self, ks):
+        if len(self) > 1 and len(ks) == len(self):
+            pytest.fail(f"whole volume read: {os.path.basename(self.path)}")
+        return real(self, ks)
+
+    monkeypatch.setattr(LazyAmiraVolume, "_read", guarded)
+
+
 def test_coarse_and_image_fill_do_not_load_whole_volumes(tmp_path, monkeypatch):
     ds = _textured_stack(tmp_path)
-    monkeypatch.setattr(
-        io.Section, "load_volume", lambda *a, **k: pytest.fail("whole volume loaded")
-    )
+    _no_whole_reads(monkeypatch)
     assert len(_coarse(ds)) == 2
     faces = iw._faces(ds, 4, 2)
     assert faces[0][0].shape == (64, 64) and faces[1][1].shape == (64, 64)
@@ -376,8 +389,8 @@ def test_coarse_and_image_fill_do_not_load_whole_volumes(tmp_path, monkeypatch):
 def test_coarse_poses_same_from_lazy_and_whole(tmp_path):
     lazy = _coarse(_textured_stack(tmp_path))
     ds = _textured_stack(tmp_path)
-    for s in ds.sections:
-        s.load_volume(downscale=2)
+    for s in ds.sections:  # in-memory sections, read whole
+        s._volume = np.asarray(s.open_volume(downscale=2))
     whole = _coarse(ds)
     assert lazy == whole
 
@@ -424,7 +437,7 @@ _BOXES = [
 @pytest.mark.parametrize("box", _BOXES)
 def test_crop_equals_the_same_block_of_a_whole_read(tmp_path, kind, box):
     p = _write_lattice(tmp_path, kind, shape=(11, 13, 17))
-    ref = read_amira_volume(p)[0]
+    ref = _values(kind, (11, 13, 17))
     lo, hi = np.array(box[0]), np.array(box[1])
     got, at = LazyAmiraVolume(p).crop(lo, hi)
     clo = np.clip(lo, 0, ref.shape)

@@ -45,13 +45,30 @@ def _log(tmp_path) -> list[str]:
     return (tmp_path / "out" / "stitch_log.txt").read_text(encoding="utf-8").splitlines()
 
 
-def test_a_run_writes_the_page_and_the_log(tmp_path):
-    written, _ = _run(tmp_path)
+@pytest.fixture(scope="module")
+def default_run(tmp_path_factory) -> tuple[Path, dict, list[str]]:
+    """One run of the graphs-only stack with the default settings, for the tests that only
+    read its outputs: ``(folder, written, terminal lines)``; ``folder / "out"`` is the output
+    folder. Read only."""
+    folder = tmp_path_factory.mktemp("default_run")
+    written, lines = _run(folder)
+    return folder, written, lines
+
+
+@pytest.fixture
+def default(default_run) -> tuple[Path, dict, list[str]]:
+    """:func:`default_run`, its returned values copied."""
+    folder, written, lines = default_run
+    return folder, dict(written), list(lines)
+
+
+def test_a_run_writes_the_page_and_the_log(default):
+    folder, written, _ = default
     page = Path(written["page"])
-    assert page == tmp_path / "out" / "stitch_report.html"
+    assert page == folder / "out" / "stitch_report.html"
     html = page.read_text(encoding="utf-8")
     assert "All 2 cuts joined." in html and "Microtubules per section" in html
-    log = _log(tmp_path)
+    log = _log(folder)
     assert log[0].startswith("#")
     timed = [line for line in log if line and not line.startswith("#")]
     assert timed and all(_TIMED.match(line) for line in timed)
@@ -60,12 +77,12 @@ def test_a_run_writes_the_page_and_the_log(tmp_path):
     assert any(line.startswith("  merged graph:") for line in text)
     assert "--- Resources ---" in text
     assert "merged graph:" in written["report"]
-    assert written["log"] == str(tmp_path / "out" / "stitch_log.txt")
+    assert written["log"] == str(folder / "out" / "stitch_log.txt")
 
 
-def test_the_settings_list_every_run_stitch_argument(tmp_path):
-    _run(tmp_path)
-    text = [strip_time(line) for line in _log(tmp_path)]
+def test_the_settings_list_every_run_stitch_argument(default):
+    folder = default[0]
+    text = [strip_time(line) for line in _log(folder)]
     head = text.index("--- Settings (every value, for reproducing the run) ---")
     block = text[head + 1 : text.index("", head)]
     names = [line.split(":")[0].strip() for line in block]
@@ -76,32 +93,32 @@ def test_the_settings_list_every_run_stitch_argument(tmp_path):
     assert re.search(r"^share +: no$", "\n".join(text), re.M)
 
 
-def test_the_log_names_pairs_per_cut_and_the_worker_processes(tmp_path):
-    _run(tmp_path)
-    text = "\n".join(strip_time(line) for line in _log(tmp_path))
+def test_the_log_names_pairs_per_cut_and_the_worker_processes(default):
+    folder = default[0]
+    text = "\n".join(strip_time(line) for line in _log(folder))
     assert re.search(r"sec01 → sec02: \d+ pairs joined by the decision", text)
     assert "worker processes: none, the cuts run in this process" in text
     assert "--- Environment ---" in text and "psutil" in text
 
 
-def test_the_default_terminal_view_gets_no_new_lines(tmp_path):
-    _, lines = _run(tmp_path)
+def test_the_default_terminal_view_gets_no_new_lines(default):
+    _, _, lines = default
     assert not any(line.startswith("[") for line in lines)  # no times on the terminal
     for hidden in ("--- Resources ---", "--- Environment ---", "pairs joined by the decision"):
         assert not any(hidden in line for line in lines), hidden
     assert any(line.startswith("  refine end:") for line in lines)
 
 
-def test_every_cut_line_has_a_mark_and_says_joined(tmp_path):
-    _, lines = _run(tmp_path)
+def test_every_cut_line_has_a_mark_and_says_joined(default):
+    _, _, lines = default
     cuts = [line for line in lines if re.match(r"^  [✓!✗] sec\d+ → sec\d+   ", line)]
     assert len(cuts) == 2
     assert all(re.search(r"   (not )?joined · \d+% matched", line) for line in cuts)
     assert not any("connected" in line for line in lines)
 
 
-def test_the_headings_get_their_explanation_once(tmp_path):
-    _, lines = _run(tmp_path)
+def test_the_headings_get_their_explanation_once(default):
+    _, _, lines = default
     joints = lines.index("--- Joints ---")
     assert lines[joints + 1].startswith(HINT_PREFIX + "matched: the share of microtubule ends")
     assert sum(line.startswith(HINT_PREFIX + "matched:") for line in lines) == 1
@@ -109,18 +126,18 @@ def test_the_headings_get_their_explanation_once(tmp_path):
     assert lines[loaded + 1] == HINT_PREFIX + "MTs: microtubules traced in each section's graph."
 
 
-def test_the_log_has_no_terminal_only_lines(tmp_path):
-    _run(tmp_path)
-    log = "\n".join(_log(tmp_path))
+def test_the_log_has_no_terminal_only_lines(default):
+    folder = default[0]
+    log = "\n".join(_log(folder))
     assert HINT_PREFIX not in log and "the share of microtubule ends" not in log
     assert not any(mark in log for mark in ("✓", "✗"))
 
 
-def test_the_run_returns_the_page_s_verdict(tmp_path):
-    written, lines = _run(tmp_path)
+def test_the_run_returns_the_page_s_verdict(default):
+    folder, written, lines = default
     assert written["verdict"]["headline"] == "All 2 cuts joined."
     assert written["verdict"]["to_check"] == []
-    assert not any("verdict" in line for line in _log(tmp_path) + lines)
+    assert not any("verdict" in line for line in _log(folder) + lines)
 
 
 def test_the_command_shows_the_result_before_the_done_panel(tmp_path):
@@ -274,15 +291,15 @@ def test_a_graph_that_cannot_be_read_is_kept_as_a_load_error(tmp_path):
     assert ds.load_errors[0].startswith("sec02_spatialGraph.am: ")
 
 
-def test_the_run_returns_its_numbers_once(tmp_path):
-    written, _ = _run(tmp_path)
+def test_the_run_returns_its_numbers_once(default):
+    _, written, _ = default
     assert written["seconds"] > 0
     assert np.isfinite(written["seconds"])
 
 
-def test_the_report_s_own_cost_counts_the_page_builds(tmp_path):
-    _run(tmp_path)
-    text = [strip_time(line) for line in _log(tmp_path)]
+def test_the_report_s_own_cost_counts_the_page_builds(default):
+    folder = default[0]
+    text = [strip_time(line) for line in _log(folder)]
     (line,) = [x for x in text if x.startswith("  the report's own cost")]
     assert re.search(
         r": seam pictures [\d.]+ s, page [\d.]+ s \(\d+ builds\), "

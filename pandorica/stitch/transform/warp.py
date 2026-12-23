@@ -83,7 +83,6 @@ def _identity_warp() -> GuardedWarp:
     cert = FieldCertificate(
         min_det_j=1.0,
         max_abs_vorticity=0.0,
-        ow_min=0.0,
         eps=0.0,
         omega_max=np.inf,
         passed=True,
@@ -180,9 +179,7 @@ def _certify(rbf, grid_pts, dx, dy, grid_n, mesh_pts, eps, omega_max) -> FieldCe
     det_m, curl_m = _det_j_and_curl_at(rbf, mesh_pts)
     mdj = min(cert.min_det_j, float(det_m.min()))
     vmax = max(cert.max_abs_vorticity, float(np.abs(curl_m).max()))
-    return FieldCertificate(
-        mdj, vmax, cert.ow_min, eps, omega_max, (mdj >= eps) and (vmax <= omega_max)
-    )
+    return FieldCertificate(mdj, vmax, eps, omega_max, (mdj >= eps) and (vmax <= omega_max))
 
 
 def _points_over_the_limit(rbf, grid_pts, dx, dy, grid_n, mesh_pts, eps, omega_max) -> np.ndarray:
@@ -390,6 +387,7 @@ def fit_guarded_warp(
     tangent_step: float = 0.2,
     tangent_min_xy: float = 0.2,
     soften: bool = False,
+    exact: np.ndarray | None = None,
 ) -> GuardedWarp:
     """
     Fit a foldover/vorticity-guarded TPS warp mapping ``src_xy`` onto ``dst_xy``.
@@ -421,6 +419,10 @@ def fit_guarded_warp(
     :param soften: when no rung of the ladder passes, try to pass by following only the pairs
         that break the field less closely (:func:`_soften_locally`). A field that passes on the
         ladder is returned as without it.
+    :param exact: ``[m]`` booleans: the points the field passes through exactly on every rung
+        (smoothing 0 on them, the rung's on the rest), such as the image fill's pins at the
+        joins. ``None``: every point takes the rung's smoothing. Not with ``soften``, which
+        would smooth them again.
     :return: a ``GuardedWarp``. ``accepted=False`` means no safe field was found
         within the (capped) ladder and the warp must not be applied.
     """
@@ -452,6 +454,15 @@ def fit_guarded_warp(
     mesh_pts = _mesh_check_points(fit_srcn)
     check = (grid_pts, dx, dy, grid_n, mesh_pts)
 
+    held = None  # per fitted point (tangent extras are never held)
+    if exact is not None:
+        exact = np.asarray(exact, bool)
+        if exact.shape != (len(srcn),):
+            raise ValueError(f"exact has shape {exact.shape}, not one flag per point ({len(srcn)})")
+    if exact is not None and exact.any():
+        if soften:
+            raise ValueError("exact points cannot be softened: pass exact or soften, not both")
+        held = np.r_[exact, np.zeros(len(fit_srcn) - len(srcn), bool)]
     last: GuardedWarp | None = None
     for s in smoothings:
         # Degenerate correspondences (≥4 points but ~collinear / duplicated) make the
@@ -459,7 +470,12 @@ def fit_guarded_warp(
         # resolve it, so skip to the next rung rather than crashing; if every rung is
         # singular the warp is not identifiable -> identity (trivially safe).
         try:
-            rbf = RBFInterpolator(fit_srcn, fit_dispn, kernel="thin_plate_spline", smoothing=s)
+            rbf = RBFInterpolator(
+                fit_srcn,
+                fit_dispn,
+                kernel="thin_plate_spline",
+                smoothing=s if held is None else np.where(held, 0.0, s),
+            )
         except np.linalg.LinAlgError:
             continue
         cert = _certify(rbf, *check, eps, omega_max)

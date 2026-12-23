@@ -194,29 +194,14 @@ class Section:
     def has_volume(self) -> bool:
         return self.image_path is not None
 
-    def load_volume(self, downscale: int = 1, force: bool = False) -> np.ndarray:
-        """
-        Load (and cache) this section's ``[Z, Y, X]`` volume, optionally downsampled.
-
-        ``downscale`` decimates all three axes by that integer step (cheap, lossy)
-        — use it to preview/export a multi-GB stack quickly. The pixel size and origin are
-        set as :meth:`open_volume` sets them.
-        """
-        if self.image_path is None:
-            raise ValueError(f"section {self.name!r} has no image volume")
-        if self._volume is not None and not force:
-            return self._volume
-        self._volume = np.asarray(self._open(downscale))
-        return self._volume
-
     def open_volume(self, downscale: int = 1):
         """
         This section's ``[Z, Y, X]`` volume for slab-wise reading, optionally downsampled.
 
-        Returns the loaded array when one is cached (in-memory sections, or after
-        :meth:`load_volume`), unchanged. Otherwise returns the lazy volume of the file's type
-        (Amira, MRC or TIFF; see :func:`pandorica.io.volume.open_volume_file`), which reads
-        only the slices asked for. Sets :attr:`pixel_size` (the full-resolution pixel size
+        Returns the in-memory array when the section holds one, unchanged. Otherwise returns
+        the lazy volume of the file's type (Amira, MRC or TIFF; see
+        :func:`pandorica.io.volume.open_volume_file`), which reads only the slices asked for.
+        Sets :attr:`pixel_size` (the full-resolution pixel size
         × ``downscale``) and :attr:`origin` (Amira: the BoundingBox corner; MRC and TIFF: 0,
         the index frame).
 

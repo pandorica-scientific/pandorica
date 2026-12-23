@@ -6,6 +6,7 @@
 
 """Tests for the density method of the clean-up: templates, scores, re-centring (1.14.0)."""
 
+import functools
 import json
 import re
 from pathlib import Path
@@ -109,9 +110,10 @@ def test_a_step_outside_the_volume_is_not_measured(probe, templates):
     assert dn.score_step(probe, templates, p0, p1, S) is None
 
 
-def test_the_same_input_gives_the_same_output(probe):
+def test_the_same_input_gives_the_same_output(probe, templates):
+    # The fixture's templates are the first build from this run, the second is built here.
     run = [line((300.0, Y0, Z0), (2900.0, Y0, Z0))]
-    t1, t2 = dn.build_templates(probe, run, S), dn.build_templates(probe, run, S)
+    t1, t2 = templates, dn.build_templates(probe, run, S)
     assert np.array_equal(t1.flat, t2.flat)
     p0, p1 = np.array([600.0, Y0 + 40, Z0]), np.array([2600.0, Y0 + 40, Z0])
     r1, r2 = dn.score_step(probe, t1, p0, p1, S), dn.score_step(probe, t2, p0, p1, S)
@@ -123,6 +125,7 @@ def test_the_same_input_gives_the_same_output(probe):
 # --------------------------------------------------------------------------- #
 from pandorica.stitch.refine import end as en  # noqa: E402
 from tests.density_helpers import column  # noqa: E402
+from tests.test_refine_end import _refine_merged  # noqa: E402
 
 T = 1200.0  # section depth
 XA, XB, YC = 500.0, 1500.0, 500.0  # microtubule A (joined across gaps) and B (traced)
@@ -132,6 +135,13 @@ def _stack_volume(n_sec, a_in_gap_x=None):
     """A volume of ``n_sec`` sections: B runs through all of them at ``XB``; A runs through
     the even sections at ``XA`` and, when ``a_in_gap_x`` is given, through the odd ones at
     that x (untraced there)."""
+    return ArrayVolume(_stack_data(n_sec, a_in_gap_x))
+
+
+@functools.cache
+def _stack_data(n_sec, a_in_gap_x):
+    """The data of :func:`_stack_volume`, built once per arguments and read-only: the tests
+    share it (the volume's crops are copies)."""
     nz = int(n_sec * T / VOXEL_A) + 4
     tubes = [((XB, YC, 0.0), (XB, YC, n_sec * T))]
     for k in range(n_sec):
@@ -139,7 +149,9 @@ def _stack_volume(n_sec, a_in_gap_x=None):
             tubes.append(((XA, YC, k * T), (XA, YC, (k + 1) * T)))
         elif a_in_gap_x is not None:
             tubes.append(((a_in_gap_x, YC, k * T), (a_in_gap_x, YC, (k + 1) * T)))
-    return ArrayVolume(tube_volume(shape=(nz, 40, 80), tubes=tubes))
+    data = tube_volume(shape=(nz, 40, 80), tubes=tubes)
+    data.flags.writeable = False
+    return data
 
 
 def _stack_rows(n_sec):
@@ -170,7 +182,7 @@ def _stack_rows(n_sec):
 def _run(n_sec, volume, density=True):
     merged, rows, faces, chained = _stack_rows(n_sec)
     probe = dn.Probe(volume, (0.0, 0.0, 0.0), VOXEL_A, S) if density else None
-    return en.refine_merged(merged, rows, faces, chained, S, 1e9, density=probe)
+    return _refine_merged(merged, rows, faces, chained, S, 1e9, density=probe)
 
 
 @pytest.fixture(scope="module")
@@ -205,8 +217,14 @@ def test_a_gap_join_on_visible_density_is_drawn_along_it(bent):
     assert report.density["voxel_A"] == VOXEL_A
 
 
-def test_a_gap_join_with_no_visible_density_stays_straight_and_is_flagged():
-    out, info, report, _ = _run(3, _stack_volume(3, a_in_gap_x=None))
+@pytest.fixture(scope="module")
+def weak():
+    """A is traced in sections 0 and 2 and has no density in section 1."""
+    return _run(3, _stack_volume(3, a_in_gap_x=None))
+
+
+def test_a_gap_join_with_no_visible_density_stays_straight_and_is_flagged(weak):
+    out, info, report, _ = weak
     a = out[:, 0] == 0
     flags = info.flags[a]
     assert not np.any(flags & en.FLAG_GAP_PATH)
@@ -219,11 +237,11 @@ def test_a_gap_join_with_no_visible_density_stays_straight_and_is_flagged():
 
 def test_without_a_volume_the_end_steps_are_as_before():
     merged, rows, faces, chained = _stack_rows(3)
-    out, _, report, _ = en.refine_merged(merged, rows, faces, chained, S, 1e9)
+    out, _, report, _ = _refine_merged(merged, rows, faces, chained, S, 1e9)
     assert report.gap_joins == [[0, 0, 1, 2, 0, 0]]
     assert len(out) == len(merged) and report.gap_density == []
     assert report.density == {"skipped": "no volume"}
-    _, _, report2, _ = en.refine_merged(
+    _, _, report2, _ = _refine_merged(
         merged, rows, faces, chained, S, 1e9, density_skipped="no volume written"
     )
     assert report2.density == {"skipped": "no volume written"}
@@ -235,8 +253,8 @@ def test_traced_rows_are_the_same_with_and_without_the_density_step():
     merged = merged.copy()
     merged[::7, 1] += 40.0  # jerks for the smoothing to take out
     probe = dn.Probe(_stack_volume(3, a_in_gap_x=XA + 60.0), (0.0, 0.0, 0.0), VOXEL_A, S)
-    out0, info0, rep0, _ = en.refine_merged(merged, rows, faces, chained, S, None)
-    out1, info1, rep1, _ = en.refine_merged(merged, rows, faces, chained, S, None, density=probe)
+    out0, info0, rep0, _ = _refine_merged(merged, rows, faces, chained, S, None)
+    out1, info1, rep1, _ = _refine_merged(merged, rows, faces, chained, S, None, density=probe)
     assert rep0.smoothed_points > 0 and rep1.smoothed_points == rep0.smoothed_points
     traced = (info1.flags & en.FLAG_GAP_PATH) == 0
     assert np.array_equal(out1[traced], out0)
@@ -246,7 +264,7 @@ def test_traced_rows_are_the_same_with_and_without_the_density_step():
 def test_a_join_whose_sections_were_not_all_imaged_is_not_measured():
     probe = dn.Probe(_stack_volume(3, a_in_gap_x=XA), (0.0, 0.0, 0.0), VOXEL_A, S, sections={0, 2})
     merged, rows, faces, chained = _stack_rows(3)
-    _, info, report, _ = en.refine_merged(merged, rows, faces, chained, S, 1e9, density=probe)
+    _, info, report, _ = _refine_merged(merged, rows, faces, chained, S, 1e9, density=probe)
     assert report.gap_density == [{"join": [0, 0, 1, 2, 0, 0], "measured": False}]
     assert not np.any(info.flags & (en.FLAG_GAP_PATH | en.FLAG_GAP_WEAK))
 
@@ -276,8 +294,8 @@ def test_two_gap_joins_on_one_chain_are_both_drawn():
     assert set(point["PieceId"][a][path].tolist()) == {-1}
 
 
-def test_fields_of_a_weak_join():
-    out, info, _, _ = _run(3, _stack_volume(3, a_in_gap_x=None))
+def test_fields_of_a_weak_join(weak):
+    out, info, _, _ = weak
     point, edge = en.refine_fields(out, info)
     assert int((point["RefineJoin"] == 3).sum()) == 2
     assert not np.any(point["RefineJoin"] == 4)
@@ -369,10 +387,32 @@ def _export_stack(tmp_path, monkeypatch, **kw):
     return written, sc.load_record(str(out))["refine"]["end"]
 
 
-def test_the_export_draws_a_gap_join_along_the_volume_it_wrote(tmp_path, monkeypatch):
+def _progress_into(ticks):
+    """A progress callback that keeps each message with its fraction (to two places)."""
+
+    def progress(message, fraction):
+        ticks.append((message, round(fraction, 2)))
+
+    return progress
+
+
+@pytest.fixture(scope="module")
+def exported(tmp_path_factory):
+    """The export of :func:`_volume_stack` with its volume, written once: what it returns, its
+    record's end steps, every volume file it opened and its progress. The tests only read it."""
+    ticks = []
+    with pytest.MonkeyPatch.context() as mp:
+        opened = _watch_opened(mp)
+        written, end = _export_stack(
+            tmp_path_factory.mktemp("export"), mp, write_volume=True, progress=_progress_into(ticks)
+        )
+    return written, end, opened, ticks
+
+
+def test_the_export_draws_a_gap_join_along_the_volume_it_wrote(exported):
     from pandorica.io.amira import read_spatial_graph
 
-    written, end = _export_stack(tmp_path, monkeypatch, write_volume=True)
+    written, end, _, _ = exported
     assert end["gap_joins"] == [[0, 0, 1, 2, 0, 0]]
     assert end["density"]["volume"] == "stitched_volume.am"
     assert end["density"]["voxel_A"] == pytest.approx(VOXEL_A)
@@ -393,10 +433,15 @@ def test_the_export_draws_a_gap_join_along_the_volume_it_wrote(tmp_path, monkeyp
 
 
 def test_without_a_written_volume_the_density_step_is_skipped(tmp_path, monkeypatch):
-    written, end = _export_stack(tmp_path, monkeypatch, write_volume=False)
+    ticks = []
+    written, end = _export_stack(
+        tmp_path, monkeypatch, write_volume=False, progress=_progress_into(ticks)
+    )
     assert end["density"] == {"skipped": "no volume written"}
     assert end["gap_density"] == []
     assert "refine density: skipped (no volume written)" in Path(written["log"]).read_text()
+    # With no volume to warp, the progress goes from the merge straight to the graph.
+    assert ticks == [("merging microtubules", 0.0), ("writing the graph", 0.95), ("done", 1.0)]
 
 
 def test_a_decimated_volume_is_not_measured(tmp_path, monkeypatch):
@@ -506,6 +551,14 @@ STEPS = [
 ]
 
 
+@functools.cache
+def _flat_and_steep():
+    """The volume with both tubes, built once and read-only: the tests share it."""
+    data = tube_volume(shape=(100, 64, 128), tubes=[FLAT, STEEP])
+    data.flags.writeable = False
+    return data
+
+
 def _key(lo, hi):
     return tuple(int(v) for v in np.r_[lo, hi])
 
@@ -525,14 +578,14 @@ def _read_by_the_step(vol, runs, steps, s=S):
 
 
 def test_the_density_crops_hold_every_crop_the_step_reads():
-    vol = _CountingVolume(tube_volume(shape=(100, 64, 128), tubes=[FLAT, STEEP]))
+    vol = _CountingVolume(_flat_and_steep())
     crops, tpl = _read_by_the_step(vol, RUNS, STEPS)
     assert tpl.counts == {"flat": S.density_windows, "steep": S.density_windows}
     assert len(vol.boxes) > 2 * S.density_windows and not _not_listed(vol.boxes, crops)
 
 
 def test_spare_windows_cover_windows_lost_to_empty_data():
-    data = tube_volume(shape=(100, 64, 128), tubes=[FLAT, STEEP])
+    data = _flat_and_steep().copy()
     # Padding beside the flat tube from x = 2000 Å on: a fifth of the cross-section of a flat
     # window that lies wholly there is empty, so that window is not used and another drawn.
     data[:, : int(560 / VOXEL_A), int(2000 / VOXEL_A) :] = 0
@@ -545,8 +598,8 @@ def test_spare_windows_cover_windows_lost_to_empty_data():
 
 def test_the_window_list_does_not_depend_on_the_image():
     a, b = (
-        dn.Probe(ArrayVolume(tube_volume(shape=(100, 64, 128), tubes=t)), (0.0,) * 3, VOXEL_A, S)
-        for t in ([FLAT, STEEP], [])
+        dn.Probe(ArrayVolume(data), (0.0,) * 3, VOXEL_A, S)
+        for data in (_flat_and_steep(), tube_volume(shape=(100, 64, 128), tubes=[]))
     )
     wa, wb = list(dn.template_windows(a, RUNS, S)), list(dn.template_windows(b, RUNS, S))
     assert len(wa) == len(wb) > 0
@@ -565,9 +618,7 @@ def test_the_window_list_stops_at_the_draw_limit():
 
 
 def test_the_joins_come_before_the_spare_windows():
-    probe = dn.Probe(
-        ArrayVolume(tube_volume(shape=(100, 64, 128), tubes=[FLAT, STEEP])), (0.0,) * 3, VOXEL_A, S
-    )
+    probe = dn.Probe(ArrayVolume(_flat_and_steep()), (0.0,) * 3, VOXEL_A, S)
     crops = dn.density_crops(probe, RUNS, STEPS, S)
     n = 2 * S.density_windows
     assert [_key(*c) for c in crops[n : n + len(STEPS)]] == [
@@ -578,7 +629,7 @@ def test_the_joins_come_before_the_spare_windows():
     )
 
 
-def test_the_end_steps_list_every_crop_their_density_step_reads():
+def test_the_end_steps_list_every_crop_their_density_step_reads(bent):
     merged, rows, faces, chained = _stack_rows(3)
     data = _stack_volume(3, a_in_gap_x=XA + 60.0).data
     vol = _CountingVolume(data)
@@ -587,15 +638,7 @@ def test_the_end_steps_list_every_crop_their_density_step_reads():
     out, info, report, removed = run.finish(dn.Probe(vol, (0.0, 0.0, 0.0), VOXEL_A, S))
     assert report.gap_density and report.gap_density[0]["moved"]
     assert vol.boxes and not _not_listed(vol.boxes, crops)
-    ref = en.refine_merged(
-        merged,
-        rows,
-        faces,
-        chained,
-        S,
-        1e9,
-        density=dn.Probe(ArrayVolume(data), (0.0, 0.0, 0.0), VOXEL_A, S),
-    )
+    ref = bent  # the same end steps in one call, on the same rows and volume
     assert np.array_equal(out, ref[0]) and np.array_equal(info.flags, ref[1].flags)
     assert report.to_dict() == ref[2].to_dict() and len(removed) == len(ref[3])
 
@@ -639,37 +682,30 @@ def _same_export(a, b):
     assert ra["refine"] == rb["refine"]
 
 
-def test_the_export_reads_nothing_back_for_the_density_step(tmp_path, monkeypatch):
-    opened = _watch_opened(monkeypatch)
-    written, end = _export_stack(tmp_path, monkeypatch, write_volume=True)
+def test_the_export_reads_nothing_back_for_the_density_step(exported):
+    written, end, opened, _ = exported
     assert written["volume"] not in opened
     (g,) = end["gap_density"]
     assert g["moved"] and g["median_shift_A"] == pytest.approx(60, abs=VOXEL_A)
     assert "read back" not in Path(written["log"]).read_text()
 
 
-def test_the_export_is_the_same_when_every_crop_is_read_back(tmp_path, monkeypatch):
-    a, _ = _export_stack(tmp_path / "a", monkeypatch, write_volume=True)
+def test_the_export_is_the_same_when_every_crop_is_read_back(exported, tmp_path, monkeypatch):
+    a = exported[0]
     _keep_nothing(monkeypatch)
-    b, _ = _export_stack(tmp_path / "b", monkeypatch, write_volume=True)
+    b, _ = _export_stack(tmp_path, monkeypatch, write_volume=True)
     _same_export(a, b)
     m = re.search(r", (\d+) crops read back from the file", Path(b["log"]).read_text())
     assert m and int(m.group(1)) >= 1
 
 
-def test_the_log_lists_the_volume_before_the_graph(tmp_path, monkeypatch):
-    log = Path(_export_stack(tmp_path, monkeypatch, write_volume=True)[0]["log"]).read_text()
+def test_the_log_lists_the_volume_before_the_graph(exported):
+    log = Path(exported[0]["log"]).read_text()
     assert 0 <= log.index("stitched volume:") < log.index("merged graph:")
 
 
-def test_the_export_s_progress_merges_before_it_warps(tmp_path, monkeypatch):
-    ticks = []
-
-    def progress(message, fraction):
-        ticks.append((message, round(fraction, 2)))
-
-    _export_stack(tmp_path / "a", monkeypatch, write_volume=True, progress=progress)
-    assert ticks == [
+def test_the_export_s_progress_merges_before_it_warps(exported):
+    assert exported[3] == [
         ("merging microtubules", 0.0),
         ("warping s0", 0.0),
         ("warping s1", 0.33),
@@ -678,9 +714,6 @@ def test_the_export_s_progress_merges_before_it_warps(tmp_path, monkeypatch):
         ("writing the graph", 0.95),
         ("done", 1.0),
     ]
-    ticks.clear()
-    _export_stack(tmp_path / "b", monkeypatch, write_volume=False, progress=progress)
-    assert ticks == [("merging microtubules", 0.0), ("writing the graph", 0.95), ("done", 1.0)]
 
 
 def test_an_mrc_export_reads_nothing_back(tmp_path, monkeypatch):

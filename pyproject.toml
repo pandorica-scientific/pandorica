@@ -56,6 +56,7 @@ Changelog = "https://github.com/pandorica-scientific/pandorica/blob/main/CHANGEL
 dev = [
     # Code testing
     "pytest>=9.1.1",
+    "pytest-xdist>=3.9.0",  # the tests on several cores (CI: -n auto)
     # PEP-8
     "flake8>=7.4.1",
     "black>=26.10.1",

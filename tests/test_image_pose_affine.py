@@ -5,14 +5,14 @@
 # See LICENSE for details.
 
 """
-Tests for the anisotropic/shear affine refine in ``image_pose`` (task #13).
+Tests for the anisotropic/shear affine refine in ``image_pose``.
 
 Three layers:
-  * ``_fit_affine`` / ``_ransac_affine`` recover a known affine and reject outliers;
+  * ``mt_transform.fit_affine_2d`` / ``image_pose._ransac_affine`` recover a known affine and
+    reject outliers;
   * ``_affine_refine`` on a synthetic textured face injects ~no anisotropy on a pure
     rotation (the iso primary case) and recovers a planted ``(sx, sy)`` on an aniso
-    plant — both validated against real EM faces in tmp/verify_affine_refine.py, here
-    pinned with reproducible synthetic texture;
+    plant, with reproducible synthetic texture;
   * an end-to-end ``image_only_poses`` run commits the planted anisotropy into the
     pose and surfaces ``(sx, sy)`` through ``on_interface``.
 """

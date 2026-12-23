@@ -2,7 +2,7 @@
 
 This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
 release on PyPI, which checks it passes on the way, and where each record of it is kept. It
-describes the process as it ran for 1.8.0 to 1.17.0.
+describes the process as it ran for 1.8.0 to 1.18.1.
 
 ## Who does what
 
@@ -40,6 +40,7 @@ flowchart TB
         C2 --> PR[Pull request<br/>CI on three Pythons]
         PR --> MG[Maintainer<br/>merges]
         MG --> REL[CI publishes<br/>PyPI + GitHub release]
+        REL --> CL[Space clean-up<br/>scratch and drive;<br/>data always kept]
     end
     S1 --> S2 --> S3
 ```
@@ -58,6 +59,7 @@ The rubber-duck review sends questions that only the maintainer can answer back 
 | Documentation | The changelog block, the READMEs, `HOW_IT_WORKS.md`, the workflow page, the stitch map, the diagrams and this document describe what the code now does. | the files themselves |
 | Production scan | The branch is searched for duplicated code, compatibility shims nothing uses any more, names that no longer exist, and leftovers from the work. | a clean-up commit |
 | Pull request | One pull request per release, from `release/X.Y.Z` to `main`. CI must pass. The maintainer merges. | the pull request |
+| Space clean-up | After the release, the outputs and copies the work made that nothing needs any more are listed with their sizes, by the rules under *Data, scratch work and privacy*. The maintainer approves the list before anything is deleted. | the list and what it freed |
 
 1.15.0 (sharing a case) ran the build task by task. The design was approved with the maintainer's
 own words kept in it (the flag's name, the wording of the terms, the upload by form). The plan was
@@ -96,6 +98,42 @@ and each that could change an output with its own full check; the two that came 
 dropped by the maintainer. A production scan then removed what no run reaches, and the documents
 were checked against the code once more. A review comment on the pull request was checked claim by
 claim before anything was changed; what it got wrong was answered in the pull request.
+
+1.18.0 began with the five items 1.17.0 left for the maintainer. Two investigators, each given one
+area (the image fill; the pose rescue and its shift vote), studied the items on single cuts, with
+each cut's exact inputs dumped and checked to reproduce its recorded outcome, and reported what to
+build and what not, with numbers; the contrast item was measured over all 101 cuts. Their findings
+were checked against their own output files before use, and one proposal was changed before it was
+built (it marked the wrong matches). Each change then went through the same full check, alone: one
+came out better and was kept (a refactor of it came out identical); one came out mixed and waits as
+a patch; one came out worse again, for a single fragile fill, and the maintainer kept it. Then two
+fresh reviewers on another model (Fable) than the one that built the code read the release: one the
+code, running both changes on synthetic faces, and one the documents against the code and the
+measured results. One code fix (no verdict on a zero noise) had its own full check; the documents'
+findings, numbers that did not match their source among them, were corrected.
+
+After that commit, while the pull request waited for its tests, the maintainer chose to build
+the pins at the joins into the same release, through the same steps. The full check had scored
+the shared cases by the faces only, so it saw what holding a pin costs and not what it gains: a
+measure of how far the fill pulls joined pairs apart was added first, and the committed state
+rerun with it came out identical. A narrower rule was designed from that measure (hold only the
+pairs pulled apart further than right joins are), reviewed by a fresh reviewer on Fable before
+it was built (the review changed its tolerance and two parts of the check), built with its
+tests, checked in full alone, reviewed again on the code by another, and the review's fixes
+checked in full again (EXP-024).
+
+While that pull request waited, the maintainer asked for a shorter test run. Four reviewers, one
+per area, read every test file and the code it tests, and listed what repeats, what is slow and
+what guards nothing; a design from their findings was reviewed on Fable before anything was
+built (the review dropped two savings that did not hold and added rules). The work went on its
+own branch, to be merged into the release branch, so the release became 1.18.1 and 1.18.0 was
+never published. The package code that only tests used was removed first, at the maintainer's
+decision, and checked in full (identical). Four build agents then each took one area of the
+test files, with rules: a test made smaller still reaches its code, a regression test made
+smaller still fails with its bug put back, and every removed or merged test is mapped to the
+test that covers it. Their work was checked against the package lines the tests run before and
+after, and their planted faults were run again. Then the tests were spread over every core,
+and two fresh reviewers on Fable read the change.
 
 ## Branches and versions
 
@@ -139,6 +177,16 @@ gitGraph
     commit id: "docs and clean-up 1.17.0"
     commit id: "review comment fixes"
     commit id: "maintainer's decisions"
+    checkout main
+    merge release-1.17.0 id: "1.17.0 on PyPI"
+    branch release-1.18.0
+    checkout release-1.18.0
+    commit id: "open items measured (EXP-023), 1.18.0"
+    commit id: "pins held where the fill pulls joins apart (EXP-024)"
+    commit id: "review comment fixes"
+    branch tests-clean-up-1.18.1
+    checkout tests-clean-up-1.18.1
+    commit id: "test clean-up, 1.18.1"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
@@ -151,7 +199,8 @@ gitGraph
   1.11.0 was never published; its changelog block became part of 1.12.0's. In the same way
   `release/1.14.0` grew the run report (1.14.1) and then the case bundle, and is released as
   1.15.0: 1.14.1 was not published on its own, and its changes ship in 1.15.0. Likewise 1.16.0,
-  the fixes from the first shared cases, ships inside 1.17.0.
+  the fixes from the first shared cases, ships inside 1.17.0, and 1.18.0 inside 1.18.1, which
+  adds a clean-up of the tests from its own branch (`tests/clean-up-1.18.1`).
 - Work that was measured and not shipped stays on its own branch with its experiment record (for
   example `item3/whole-stack-decision`, EXP-008).
 - The version lives in one place, `pandorica/_version.py`. `python scripts/sync_version.py` copies
@@ -213,8 +262,9 @@ with a GitHub security alert.
 - **Odd inputs have a known truth.** Altered copies of a small demo specimen, whose true poses
   and joins are known, are stitched to find inputs that break the stitcher before a user does
   (EXP-022).
-- **The oldest Python too.** CI tests Python 3.11, 3.12 and 3.14; before a pull request the suite
-  also runs locally on 3.11, because the local environment is 3.14.
+- **Every supported Python, on GitHub.** CI tests Python 3.11, 3.12 and 3.14 on Linux, in
+  parallel jobs. Locally the suite runs on 3.14 only, on macOS, so the two together cover both
+  systems; a failure on an older Python is reproduced locally when CI shows one.
 - **Users' cases can be rerun** (1.15.0). A case bundle from `pandorica stitch --share` reruns
   without its volumes (`pandorica replay`), to the same bytes on the machine that made it;
   `pandorica bench` reruns a folder of bundles with the current code and scores them against a
@@ -226,6 +276,16 @@ with a GitHub security alert.
 - Datasets and heavy outputs live on an external drive, never in git. The curated truth and the
   measurement scripts are referenced from the experiment records by path.
 - Throwaway work goes to `scratch-workspace/` in the repository, which git ignores.
+- After each release the space the work used is cleaned up (the last step of the life cycle).
+  **Never deleted:** the raw datasets and their volumes, the curated ground truths and hand
+  reviews, the case bundles users shared (only when the user asks), test fixtures, and any data
+  that may be used to test or improve pandorica, such as altered or demo stacks that are slow to
+  make again; the outputs of the current baseline of the full check and of the last published
+  version, which later changes are compared with; experiment records and the result summaries
+  and notes behind them. **Deleted:** outputs of runs whose results are recorded and that a
+  newer baseline has replaced (their result summaries stay), copies of code now in git,
+  coverage databases, and environments that can be made again in a minute. When in doubt, a
+  file stays.
 - Designs and plans are kept in git with the code (`docs/superpowers/`); the build ledger stays
   local. The experiment records, the changelog and the pull request carry what others need.
 - Case bundles that users upload hold their unpublished data under the terms they agreed to

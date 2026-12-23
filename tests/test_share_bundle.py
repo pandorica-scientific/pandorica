@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import json
 import zipfile
 
 import numpy as np
@@ -68,6 +67,7 @@ def test_the_manifest_holds_the_consent_and_the_status(tmp_path):
         assert m["notes"] == ["full-resolution boxes left out"]
         assert m["size_by_kind"] == {"quarter": 2 * 256 * 256 * 2}
         assert "inputs/a.am" in b.names() and "README.txt" in b.names()
+        assert set(m["entries"]) <= set(b._zf.namelist())  # every listed entry is in the ZIP
         assert b.read_bytes("inputs/a.am") == b"abc"
         r = b.array("volumes/s1/quarter")
         assert r.read((0, 0, 0), (2, 4, 4)).sum() == 32
@@ -149,17 +149,6 @@ def test_a_posix_name_that_only_starts_like_the_home_is_kept():
     assert redact_home("/Users/jane2/x /Users/jane/x", home="/Users/jane") == ("/Users/jane2/x ~/x")
 
 
-def test_the_manifest_is_valid_json_and_names_every_entry(tmp_path):
-    path = tmp_path / "case.zip"
-    w = BundleWriter(path, CONSENT)
-    w.add_bytes("inputs/a.bin", b"1")
-    w.finish("failed")
-    with zipfile.ZipFile(path) as zf:
-        m = json.loads(zf.read("manifest.json"))
-        assert set(m["entries"]) <= set(zf.namelist())
-        assert m["status"] == "failed"
-
-
 def test_size_by_kind_and_nbytes_are_running_totals(tmp_path):
     w = BundleWriter(tmp_path / "case.zip", CONSENT)
     assert w.nbytes == 0 and w.size_by_kind == {}
@@ -235,9 +224,8 @@ def test_duplicate_entry_names_are_refused(tmp_path):
 def test_finish_failing_partway_then_abort_leaves_nothing(tmp_path):
     path = tmp_path / "case.zip"
     w = BundleWriter(path, CONSENT)
-    w.manifest["bad"] = object()
-    w.manifest["x"] = {1, 2}
-    # a manifest json cannot hold a bare object() once default=str is gone; force a failure
+    # finish writes terms.txt and README.txt, then fails at the consent (the manifest's own
+    # values cannot fail it: json.dumps writes any value it does not know with default=str)
     w.consent = None
     with pytest.raises(AttributeError):
         w.finish("finished")

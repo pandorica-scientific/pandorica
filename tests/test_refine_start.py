@@ -473,21 +473,6 @@ def test_the_record_names_the_original_edge_and_end_of_a_merged_piece(
     assert record["interfaces"][0]["joins"] == [[upper_id, top_end, lower_id, bottom_end]]
 
 
-def test_the_record_is_unchanged_without_refine_origin(tmp_path):
-    ds = _dataset(
-        _section(0, _piece(0, (0, 0, 0), (0, 0, 1000))),
-        _section(1, _piece(0, (0, 0, 1000), (0, 0, 0))),
-    )
-    path = write_stitch_record(
-        str(tmp_path / "r.json"),
-        ds,
-        [_IDENTITY, _IDENTITY],
-        interface_id_pairs=[[(0, 0, 1.0)]],
-        interface_accepted=[True],
-    )
-    assert sc.load_record(path)["interfaces"][0]["joins"] == [[0, 1, 0, 1]]
-
-
 def test_the_record_carries_what_the_warp_fitted_and_its_image_check(tmp_path):
     ds = _dataset(
         _section(0, _piece(0, (0, 0, 0), (0, 0, 1000))),

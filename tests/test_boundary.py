@@ -17,12 +17,6 @@ import pytest
 from pandorica.stitch.matching.mt_endpoints import face_endpoints
 
 
-def _line_mt(mt_id, xy, z_vals):
-    """One straight MT: column-0 id, fixed (x, y), varying z → [n, 4]."""
-    x, y = xy
-    return np.array([[mt_id, x, y, z] for z in z_vals], dtype=float)
-
-
 # --------------------------------------------------------------------------- #
 # face_endpoints (lengths in Å; the section spans z = 0 .. 2000)
 # --------------------------------------------------------------------------- #

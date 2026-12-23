@@ -36,7 +36,8 @@ def test_stitch_options_have_plain_types():
 def test_stitch_help_runs():
     result = CliRunner().invoke(cli.main, ["stitch", "--help"])
     assert result.exit_code == 0, result.output
-    assert "--workers" in result.output
+    for option in ("--workers", "--pixel-size", "--force-pixel-size", "--imod-objects"):
+        assert option in result.output
 
 
 def test_a_stitch_error_names_the_cut_it_happened_in(monkeypatch, tmp_path):

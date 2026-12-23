@@ -4,9 +4,15 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-"""Image-fill settings from the pixel size (:mod:`pandorica.stitch.image_warp`)."""
+"""
+The image fill (:mod:`pandorica.stitch.image_warp`): its settings from the pixel size, its
+outcomes, the matches it drops, the joins it holds, and the image checks that keep a fill or a
+microtubule warp.
+"""
 
+import hashlib
 import warnings
+from functools import partial
 
 from types import SimpleNamespace
 
@@ -15,7 +21,7 @@ import pytest
 
 from pandorica.stitch import image_warp as iw
 from pandorica.stitch.dataset import Dataset, Section
-from pandorica.stitch.match import disagreeing_matches
+from pandorica.stitch.match import block_match, disagreeing_matches
 from pandorica.stitch.transform.solver import IDENTITY
 from pandorica.stitch.transform.warp import fit_guarded_warp
 
@@ -68,14 +74,23 @@ def test_fill_settings_describe_names_the_values():
         assert part in text, part
 
 
-def test_stack_pixel_size_notes_a_mismatch():
-    px, note = iw.stack_pixel_size(Dataset(folder=".", sections=[_sec(0, 25.72), _sec(1, 26.5)]))
-    assert px == 25.72 and "26.5" in note
-
-
-def test_stack_pixel_size_agreeing_sections_no_note():
-    px, note = iw.stack_pixel_size(Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.25)]))
-    assert px == 23.2 and note is None
+@pytest.mark.parametrize(
+    "sizes, want, note",
+    [
+        ((25.72, 26.5), 25.72, "26.5"),  # sections that differ: the first, the other noted
+        ((23.2, 23.25), 23.2, None),  # agreeing sections: no note
+        ((1.0, 1.0), None, "no calibrated pixel size"),  # placeholders only
+        ((23.2, 1.0), 23.2, "s1"),  # a placeholder is skipped and named
+    ],
+)
+def test_stack_pixel_size_takes_the_first_and_notes_the_others(sizes, want, note):
+    sections = [_sec(i, size) for i, size in enumerate(sizes)]
+    px, text = iw.stack_pixel_size(Dataset(folder=".", sections=sections))
+    assert px == want
+    if note is None:
+        assert text is None
+    else:
+        assert text is not None and note in text
 
 
 def test_image_fill_uses_the_scaled_settings(monkeypatch):
@@ -190,8 +205,6 @@ def _texture(size, seed=0):
 
 
 def test_block_match_face_smaller_than_window_and_search_gives_no_cells():
-    from pandorica.stitch.match import block_match
-
     face = _texture(100)
     src, dst, conf = block_match(face, face, None, half=30, search=30)  # needs 120 pixels
     assert src.shape == (0, 2) and dst.shape == (0, 2) and conf.shape == (0,)
@@ -211,13 +224,6 @@ def test_image_fill_face_smaller_than_the_window_is_no_fill(monkeypatch, px, siz
 # --------------------------------------------------------------------------- #
 # a placeholder pixel size (an uncalibrated volume) is no pixel size
 # --------------------------------------------------------------------------- #
-def test_stack_pixel_size_skips_a_placeholder():
-    px, note = iw.stack_pixel_size(Dataset(folder=".", sections=[_sec(0, 1.0), _sec(1, 1.0)]))
-    assert px is None and "no calibrated pixel size" in note
-    px, note = iw.stack_pixel_size(Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 1.0)]))
-    assert px == 23.2 and "s1" in note
-
-
 def test_image_fill_placeholder_pixel_size_uses_the_tuned_settings(monkeypatch):
     seen = {}
 
@@ -459,6 +465,176 @@ def test_image_fill_pins_the_joins(monkeypatch, joins, n_pins):
     assert len(fits[0]) == 30 + n_pins
 
 
+def _smoothed_rung(monkeypatch, rung=20.0):
+    """Every guarded fit on one smoothed rung, so pins are not met exactly unless held."""
+    fit = iw.fit_guarded_warp
+    monkeypatch.setattr(iw, "fit_guarded_warp", lambda *a, **k: fit(*a, smoothings=(rung,), **k))
+
+
+def _pulled_pairs(n_side=8, seed=2):
+    """Matches (face pixels, 10 Å each) that move a patch of the face by 40 px, and 6 joined
+    pairs (Å: the top-face ends, then their partners 5 Å away), 3 inside the patch."""
+    rng = np.random.default_rng(seed)
+    src = _lattice(n_side, 100.0) + rng.normal(scale=3.0, size=(n_side**2, 2))
+    dst = src + rng.normal(scale=6.0, size=src.shape)
+    dst[20:28] += 40.0
+    top = src[[3, 10, 45, 21, 23, 25]] * 10.0 + 150.0
+    return src, dst, np.vstack([top, top + 5.0])
+
+
+def test_a_held_pin_is_met_exactly_on_a_smoothed_rung(monkeypatch):
+    # A pin marked held is met exactly on every rung, and wins over a match at the same place;
+    # the others keep the rung's smoothing.
+    _smoothed_rung(monkeypatch)
+    rng = np.random.default_rng(2)
+    src = _lattice(6, 100.0) + rng.normal(scale=3.0, size=(36, 2))
+    dst = src + rng.normal(scale=4.0, size=src.shape)
+    pins = np.vstack([src[[3, 17]] * 10.0, [[2550.0, 1250.0]]])  # two on a match, one between
+    soft = iw._fit_fill(src, dst, 10.0, pins, rho=1000.0, omega_max=1.0)
+    warp = iw._fit_fill(src, dst, 10.0, pins, 1000.0, 1.0, np.array([True, True, False]))
+    assert warp.accepted and warp.smoothing == 20.0
+    assert np.abs(soft.displacement(pins[:2])).max() > 0.01, "setup: the rung moves them"
+    np.testing.assert_allclose(warp.displacement(pins[:2]), 0.0, atol=1e-6)
+    assert np.abs(warp.displacement(pins[2:])).max() > 1e-4
+
+
+def test_near_coincident_points_keep_the_first_and_any_flag():
+    pts = np.array([[0.0, 0.0], [5.0, 5.0], [0.2, 0.1], [9.0, 0.0]])
+    idx, flagged = iw._first_of_each(pts, np.array([False, False, True, False]))
+    np.testing.assert_array_equal(idx, [0, 1, 3])
+    np.testing.assert_array_equal(flagged, [True, False, False])
+
+
+def test_near_points_are_merged_by_distance_not_by_grid_cell():
+    # 0.02 Å apart on either side of a 1 Å grid line: one point. 1.27 Å apart in one grid
+    # cell: two points. A chain 0.9 Å apart: each point is measured against those kept.
+    idx, _ = iw._first_of_each(np.array([[0.49, 0.0], [0.51, 0.0]]), np.zeros(2, bool))
+    np.testing.assert_array_equal(idx, [0])
+    idx, _ = iw._first_of_each(np.array([[0.55, 0.55], [1.45, 1.45]]), np.zeros(2, bool))
+    np.testing.assert_array_equal(idx, [0, 1])
+    chain = np.array([[0.0, 0.0], [0.9, 0.0], [1.8, 0.0]])
+    idx, flagged = iw._first_of_each(chain, np.array([False, True, False]))
+    np.testing.assert_array_equal(idx, [0, 2])
+    np.testing.assert_array_equal(flagged, [True, False])
+
+
+def test_far_joins_are_held_until_none_is_left(monkeypatch):
+    _smoothed_rung(monkeypatch)
+    src, dst, pins = _pulled_pairs()
+    n = len(pins) // 2
+    fit = partial(iw._fit_fill, src, dst, 10.0, pins, 1000.0, 1.0)
+    soft = fit(None)
+    pull = iw._join_pull(soft, pins, n)
+    radius = 80.0
+    assert (pull > radius).sum() == 3 and (pull <= radius).sum() == 3, "setup"
+    warp, held = iw._hold_far_joins(fit, soft, pins, n, radius, np.zeros(2 * n, bool))
+    assert warp.accepted and warp is not soft
+    np.testing.assert_array_equal(held[:n], held[n:])  # a pair is held at both ends
+    assert held[:n][pull > radius].all() and not held[:n].all()
+    after = iw._join_pull(warp, pins, n)
+    np.testing.assert_allclose(after[held[:n]], 0.0, atol=1e-6)
+    assert (after <= radius).all()
+
+
+def test_a_refused_refit_keeps_the_last_fill_and_without_a_radius_nothing_is_held(monkeypatch):
+    _smoothed_rung(monkeypatch)
+    src, dst, pins = _pulled_pairs()
+    n = len(pins) // 2
+    soft = partial(iw._fit_fill, src, dst, 10.0, pins, 1000.0, 1.0)(None)
+    none = np.zeros(2 * n, bool)
+
+    def refused(held):
+        return SimpleNamespace(accepted=False)
+
+    for radius in (80.0, None):
+        warp, held = iw._hold_far_joins(refused, soft, pins, n, radius, none)
+        assert warp is soft and not held.any()
+
+
+def _pulling(pulls):
+    """A stand-in fill that pulls each joined pair apart by ``pulls`` (Å, along x)."""
+    d = np.r_[pulls, pulls]
+    return SimpleNamespace(
+        accepted=True, displacement=lambda xy: np.c_[d[: len(xy)], np.zeros(len(xy))]
+    )
+
+
+def test_a_refit_refused_after_one_accepted_keeps_the_accepted_one():
+    first, second = _pulling([10.0, 0.0, 0.0]), _pulling([0.0, 10.0, 0.0])
+    fits = iter([second, SimpleNamespace(accepted=False)])
+    pins, none = np.zeros((6, 2)), np.zeros(6, bool)
+    warp, held = iw._hold_far_joins(lambda h: next(fits), first, pins, 3, 5.0, none)
+    assert warp is second
+    np.testing.assert_array_equal(held, [True, False, False, True, False, False])
+
+
+def test_the_pin_radius_is_where_right_joins_are_in_19_of_20():
+    # The join decision's offset is a 2-D Student-t of scale offset_sd (4 degrees of freedom):
+    # a right join lies farther apart than the radius 1 time in 20.
+    radius = iw._pin_radius({"offset_sd": 100.0, "offset_growth": 0.2})
+    rng = np.random.default_rng(0)
+    nu = 4.0
+    t = rng.normal(size=(200_000, 2)) / np.sqrt(rng.chisquare(nu, size=(200_000, 1)) / nu)
+    assert np.mean(np.linalg.norm(t, axis=1) * 100.0 > radius) == pytest.approx(0.05, abs=0.003)
+    assert iw._pin_radius(None) is None and iw._pin_radius({}) is None
+
+
+def test_a_kept_fill_that_leaves_a_pair_beyond_its_limit_is_named():
+    # The guard refused the refit that would hold the pair: the command line warns.
+    detail = SimpleNamespace
+    details = [
+        None,
+        detail(pull_left=None),
+        detail(pull_left=100.0),
+        detail(pull_left=400.0),
+        detail(pull_left=400.0),
+    ]
+    fill = iw.FillResult(warps=[], settings=iw.fill_settings(None), outcomes=[], details=details)
+    join_fit = [{"offset_sd": 50.0}] * 4 + [{}]
+    ((k, pull, limit),) = fill.pulled_apart(join_fit)
+    assert (k, pull) == (3, 400.0) and limit == pytest.approx(iw._pin_radius({"offset_sd": 50.0}))
+    assert fill.pulled_apart(None) == []
+
+
+@pytest.mark.parametrize("sd", [None, float("nan"), float("inf"), 0.0, -5.0, "100"])
+def test_a_spread_that_is_not_a_positive_number_is_refused(sd):
+    # Not a number would hold no pair, zero or less every pair: both silently.
+    with pytest.raises(ValueError, match="offset_sd must be a positive number"):
+        iw._pin_radius({"offset_sd": sd})
+
+
+@pytest.mark.parametrize(
+    "joins, join_fit, radius",
+    [
+        ([[(10, 10)]], None, None),
+        ([[(10, 10)]], [{"offset_sd": 50.0}], "fitted"),
+        ([[(10, 10)]], [{}], None),
+        (None, [{"offset_sd": 50.0}], None),  # no joins: every end is a pin, none a pair
+    ],
+)
+def test_each_cut_gets_the_radius_of_its_own_join_fit(monkeypatch, joins, join_fit, radius):
+    monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(2))
+    seen = []
+
+    def fill_cut(*args):
+        seen.append(args[-1])
+        return None, iw.FillOutcome.TOO_FEW, None
+
+    monkeypatch.setattr(iw, "_fill_cut", fill_cut)
+    ds = Dataset(
+        folder=".",
+        sections=[
+            _ends_section(0, np.array([[1000.0, 2000.0]]), "top"),
+            _ends_section(1, np.array([[1100.0, 2100.0]]), "bottom"),
+        ],
+    )
+    iw.image_residual_warps(ds, [IDENTITY] * 2, joins=joins, join_fit=join_fit)
+    want = iw._pin_radius({"offset_sd": 50.0}) if radius == "fitted" else None
+    assert seen == [want]
+    with pytest.raises(ValueError, match="join_fit has 2 entries"):
+        iw.image_residual_warps(ds, [IDENTITY] * 2, joins=joins, join_fit=[{}, {}])
+
+
 # --------------------------------------------------------------------------- #
 # a fill is kept only when it helps where it was not fitted
 # --------------------------------------------------------------------------- #
@@ -481,12 +657,40 @@ def _cfg(**kw):
     return iw._FillCut(st, "ncc", 4.0, 0.3, 3.0, 1, **kw)
 
 
-def test_fill_that_helps_where_it_was_not_fitted_is_kept():
+_MATCHES = {}  # block matches by their inputs, for this module's tests
+
+
+def _digest(a):
+    if a is None:
+        return None
+    return hashlib.sha256(np.ascontiguousarray(a).tobytes()).hexdigest(), a.shape, a.dtype.str
+
+
+def _block_match_once(fixed, moving, mask=None, **kw):
+    """:func:`block_match`, computed once for the same faces, mask and settings (the faces of
+    :func:`_shifted_faces` are matched in many tests); every call gets its own copies."""
+    key = (_digest(fixed), _digest(moving), _digest(mask), tuple(sorted(kw.items())))
+    if key not in _MATCHES:
+        _MATCHES[key] = block_match(fixed, moving, mask, **kw)
+    return tuple(a.copy() for a in _MATCHES[key])
+
+
+def _match_once(monkeypatch):
+    """The fill's block match through :func:`_block_match_once`."""
+    monkeypatch.setattr(iw, "block_match", _block_match_once)
+
+
+def test_fill_that_helps_where_it_was_not_fitted_is_kept(monkeypatch):
+    # The one fill of these faces from a block match of its own; the second fill and the fills
+    # of the tests below reuse its matches.
+    _MATCHES.clear()
+    _match_once(monkeypatch)
     fixed, moving = _shifted_faces()
     none = np.empty((0, 2))
     warp, outcome, detail = iw._fill_cut(
         fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg()
     )
+    assert len(_MATCHES) == 1  # computed here
     assert outcome is iw.FillOutcome.FILLED and warp.accepted
     assert len(detail.halves) == 2 and all(after > before for before, after in detail.halves)
     # kept because the gain beats its noise and the scrambled fills, not only because both
@@ -494,7 +698,8 @@ def test_fill_that_helps_where_it_was_not_fitted_is_kept():
     assert len(detail.null_z) == iw._NULL_FILLS and detail.z > detail.bar >= iw._CHECK_Z
     assert detail.centre < detail.z / 2
     again = iw._fill_cut(fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg())
-    assert again[2] == detail  # seeded: the same scrambled fills, whatever the workers
+    # seeded: the same scrambled fills, whatever the workers (and the reused matches are these)
+    assert again[2] == detail
 
 
 def test_fill_that_does_not_help_is_not_kept(monkeypatch):
@@ -697,7 +902,7 @@ def _scorer(real, scrambled):
     calls = []
 
     def make(*a):
-        def score(dst):
+        def score(dst, keep=None):
             calls.append(dst)
             return real if len(calls) == 1 else scrambled
 
@@ -722,6 +927,7 @@ _NO_GAIN = (((0.100, 0.100), (0.100, 0.100)), 0.003)
     ],
 )
 def test_a_fill_is_kept_only_above_its_noise(monkeypatch, halves, noise, outcome):
+    _match_once(monkeypatch)
     fixed, moving = _shifted_faces()
     monkeypatch.setattr(iw, "_held_out_scorer", _scorer((halves, noise), _NO_GAIN))
     none = np.empty((0, 2))
@@ -736,6 +942,7 @@ def test_a_fill_is_kept_only_above_its_noise(monkeypatch, halves, noise, outcome
 def test_a_fill_must_beat_the_scrambled_fills_at_its_cut(monkeypatch):
     # The same fill (3.7 times its noise) at a cut where scrambled fills gain 2.0 by
     # themselves: bar 2.0 + 1.84, not kept.
+    _match_once(monkeypatch)
     fixed, moving = _shifted_faces()
     real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
     monkeypatch.setattr(
@@ -754,6 +961,7 @@ def test_a_fill_must_beat_the_scrambled_fills_at_its_cut(monkeypatch):
 
 
 def test_a_scrambled_fill_that_cannot_be_scored_counts_as_no_gain(monkeypatch):
+    _match_once(monkeypatch)
     fixed, moving = _shifted_faces()
     real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
     monkeypatch.setattr(iw, "_held_out_scorer", _scorer(real, ((None, None), None)))
@@ -826,3 +1034,190 @@ def test_fill_detail_reads_its_gain_and_noise():
     d = iw.FillDetail(33, 4, ((0.124, 0.151), (0.118, 0.139)), noise=0.006)
     assert d.gain == pytest.approx(0.024)
     assert d.describe().endswith("0.118 -> 0.139, gain 0.024 ± 0.006 (4.0 times its noise)")
+
+
+# --------------------------------------------------------------------------- #
+# a kept fill is held at zero where it does harm (1.18.0)
+# --------------------------------------------------------------------------- #
+def _patch_matches(shift):
+    """The fill's matches on :func:`_shifted_faces`, those within 70 pixels of one point moved
+    by ``shift`` pixels (a wrongly matched patch), and which they are."""
+    fixed, moving = _shifted_faces()
+    st = _cfg().settings
+    src, dst, _ = _block_match_once(
+        fixed, moving, None, method="ncc", grid=st.grid, half=st.half, search=st.search
+    )
+    patch = np.linalg.norm(src - [380.0, 140.0], axis=1) < 70
+    dst = dst.copy()
+    dst[patch] += shift
+    return fixed, moving, src, dst, patch
+
+
+@pytest.mark.parametrize("shift", [(0.0, 0.0), (6.0, -4.2)])
+def test_the_matches_where_a_kept_fill_does_harm_are_found(shift):
+    fixed, moving, src, dst, patch = _patch_matches(shift)
+    cfg, none = _cfg(), np.empty((0, 2))
+    rho = iw._match_rho(src, cfg.settings.half / 8, 92.8)
+    warp = iw._fit_fill(src, dst, 92.8, none, rho, cfg.omega_max)
+    kept = {}
+    iw._held_out_scorer(fixed, moving, 92.8, IDENTITY, None, src, none, rho, cfg)(dst, kept)
+    harmful = iw._harmful_matches(kept, src, warp)
+    if not any(shift):
+        assert not harmful.any()  # matches that are all right: no harm anywhere
+        return
+    assert (harmful & patch).sum() >= patch.sum() / 2  # most of the wrong patch
+    # and nothing far from it (its neighbours at most)
+    assert np.linalg.norm(src[harmful] - [380.0, 140.0], axis=1).max() < 70 * 1.5
+
+
+def _recording_fits(monkeypatch, flagged, refit_passes=True):
+    """``_fill_cut`` on :func:`_shifted_faces` with a passing check and ``flagged(n)`` as the
+    harmful matches; returns the calls to ``_fit_fill`` as ``(src, pins)``, filled per call."""
+    from dataclasses import replace
+
+    real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
+    _match_once(monkeypatch)
+    monkeypatch.setattr(iw, "_held_out_scorer", _scorer(real, _NO_GAIN))
+    monkeypatch.setattr(iw, "_harmful_matches", lambda kept, src, warp: flagged(len(src)))
+    fits = []
+    fit = iw._fit_fill
+
+    def recording(src, dst, pxf, pins, rho, omega, held=None):
+        warp = fit(src, dst, pxf, pins, rho, omega, held)
+        fits.append((src.copy(), np.asarray(pins).copy()))
+        return warp if refit_passes or len(fits) == 1 else replace(warp, accepted=False)
+
+    monkeypatch.setattr(iw, "_fit_fill", recording)
+    return fits
+
+
+# two join pins (Å) between the grid's matches, so no match falls on one
+_JOIN_PINS = np.array([[130.5, 170.5], [350.5, 290.5]]) * 92.8
+
+
+@pytest.mark.parametrize("refit_passes", [True, False])
+def test_a_kept_fill_is_refitted_with_its_harmful_matches_held_at_zero(monkeypatch, refit_passes):
+    fixed, moving = _shifted_faces()
+    fits = _recording_fits(monkeypatch, lambda n: np.arange(n) < 3, refit_passes)
+    none = np.empty((0, 2))
+    warp, got, detail = iw._fill_cut(
+        fixed, moving, 92.8, IDENTITY, None, none, none, _JOIN_PINS, 0, _cfg()
+    )
+    assert got is iw.FillOutcome.FILLED and warp.accepted
+    (src, pins), (src2, pins2) = fits[0], fits[-1]
+    assert len(fits) == 2 and len(src2) == len(src) - 3  # refitted once, without them
+    # the joins stay pinned, and the harmful matches are pinned with them
+    np.testing.assert_allclose(pins, _JOIN_PINS)
+    np.testing.assert_allclose(pins2, np.vstack([_JOIN_PINS, src[:3] * 92.8]))
+    assert detail.pinned == (3 if refit_passes else 0)
+    assert ("held at zero around 3 matches" in detail.describe()) is refit_passes
+    assert detail.as_dict()["pinned"] == detail.pinned
+
+
+def test_a_kept_fill_is_kept_as_it_was_when_too_few_matches_would_remain(monkeypatch):
+    fixed, moving = _shifted_faces()
+    fits = _recording_fits(monkeypatch, lambda n: np.arange(n) >= 3)  # all but 3 do harm
+    none = np.empty((0, 2))
+    warp, got, detail = iw._fill_cut(
+        fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg()
+    )
+    assert got is iw.FillOutcome.FILLED and warp.accepted
+    assert len(fits) == 1 and detail.pinned == 0  # no refit on 3 matches
+
+
+def test_no_harm_is_found_without_a_kept_check_or_a_positive_noise(monkeypatch):
+    fixed, moving, src, dst, _ = _patch_matches((6.0, -4.2))
+    cfg, none = _cfg(), np.empty((0, 2))
+    rho = iw._match_rho(src, cfg.settings.half / 8, 92.8)
+    warp = iw._fit_fill(src, dst, 92.8, none, rho, cfg.omega_max)
+    assert not iw._harmful_matches({}, src, warp).any()  # the check kept nothing
+    kept = {}
+    iw._held_out_scorer(fixed, moving, 92.8, IDENTITY, None, src, none, rho, cfg)(dst, kept)
+    monkeypatch.setattr(iw, "_blocked_noise", lambda *a: 0.0)
+    assert not iw._harmful_matches(kept, src, warp).any()  # no noise: no verdict
+
+
+def test_a_kept_fill_records_the_joined_pairs_it_holds(monkeypatch):
+    # Without a radius nothing is held and no pull is recorded; a radius no pair reaches keeps
+    # the fill exactly as without one; a small radius holds pairs and leaves none beyond it.
+    _smoothed_rung(monkeypatch, 100.0)
+    _match_once(monkeypatch)
+    real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
+    monkeypatch.setattr(iw, "_harmful_matches", lambda kept, src, warp: np.zeros(len(src), bool))
+    fixed, moving = _shifted_faces()
+    top = np.array([[9000.0, 11000.0], [24000.0, 30500.0], [39000.0, 8000.0], [20500, 21000.0]])
+    pins = np.vstack([top, top + 5.0])
+    none = np.empty((0, 2))
+    out = {}
+    for radius in (None, 1e9, 1.0):
+        monkeypatch.setattr(iw, "_held_out_scorer", _scorer(real, _NO_GAIN))
+        out[radius] = iw._fill_cut(
+            fixed, moving, 92.8, IDENTITY, None, none, none, pins, 0, _cfg(), radius
+        )
+    for radius, (warp, outcome, _) in out.items():
+        assert outcome is iw.FillOutcome.FILLED and warp.accepted, radius
+    assert out[None][2].held == 0 and out[None][2].pull_left is None
+    np.testing.assert_array_equal(out[1e9][0].displacement(pins), out[None][0].displacement(pins))
+    assert out[1e9][2].held == 0 and out[1e9][2].pull_left > 1.0, "setup: the fill pulls pairs"
+    held = out[1.0][2]
+    assert held.held > 0 and held.pull_left <= 1.0
+    assert held.as_dict()["held"] == held.held and "held exactly" in held.describe()
+
+
+def _held_pairs_cut(monkeypatch, radius, **patches):
+    """``_fill_cut`` on :func:`_shifted_faces` on rung 100 with 4 joined pairs (5 Å apart);
+    returns its result, the pins, and the ``held`` given to every ``_fit_fill`` as ``(n src,
+    n pins, held)``."""
+    _smoothed_rung(monkeypatch, 100.0)
+    _match_once(monkeypatch)
+    for name, value in patches.items():
+        monkeypatch.setattr(iw, name, value)
+    calls = []
+    fit = iw._fit_fill
+
+    def recording(src, dst, pxf, pins, rho, omega, held=None):
+        calls.append((len(src), len(pins), None if held is None else np.array(held)))
+        return fit(src, dst, pxf, pins, rho, omega, held)
+
+    monkeypatch.setattr(iw, "_fit_fill", recording)
+    fixed, moving = _shifted_faces()
+    top = np.array([[9000.0, 11000.0], [24000.0, 30500.0], [39000.0, 8000.0], [20500, 21000.0]])
+    pins = np.vstack([top, top + 5.0])
+    none = np.empty((0, 2))
+    got = iw._fill_cut(fixed, moving, 92.8, IDENTITY, None, none, none, pins, 0, _cfg(), radius)
+    return got, pins, calls
+
+
+def test_the_held_out_check_holds_the_same_pairs_as_the_fill(monkeypatch):
+    # The half fills, of the real matches and of the scrambled ones, hold exactly the pairs the
+    # cut's fill holds.
+    (_, _, detail), pins, calls = _held_pairs_cut(monkeypatch, 1.0)
+    assert detail.held > 0
+    n_src = calls[0][0]
+    halves = [c for c in calls if c[0] < n_src]
+    assert len(halves) == 2 * (1 + iw._NULL_FILLS)
+    final = [c for c in calls if c[0] == n_src and c[2] is not None][-1][2]
+    assert final.sum() == 2 * detail.held
+    for _, n_pins, held in halves:
+        assert n_pins == len(pins)
+        np.testing.assert_array_equal(held, final)
+
+
+def test_the_region_steps_refit_keeps_the_held_pairs(monkeypatch):
+    # The refit without the harmful matches starts from the held pairs (the harmful matches,
+    # appended to the pins, are not held exactly) and leaves no pair beyond the radius.
+    real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
+    (_, outcome, detail), pins, calls = _held_pairs_cut(
+        monkeypatch,
+        1.0,
+        _held_out_scorer=_scorer(real, _NO_GAIN),
+        _harmful_matches=lambda kept, src, warp: np.arange(len(src)) < 3,
+    )
+    assert outcome is iw.FillOutcome.FILLED and detail.pinned == 3 and detail.held > 0
+    n_src = calls[0][0]
+    before = [c for c in calls if c[0] == n_src and c[2] is not None][-1][2]
+    refits = [c for c in calls if c[0] == n_src - 3]
+    assert refits and all(n_pins == len(pins) + 3 for _, n_pins, _ in refits)
+    np.testing.assert_array_equal(refits[0][2][: len(pins)], before)
+    assert not any(held[len(pins) :].any() for _, _, held in refits)
+    assert detail.pull_left <= 1.0

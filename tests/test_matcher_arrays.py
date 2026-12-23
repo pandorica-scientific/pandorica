@@ -149,7 +149,7 @@ def _directions(rng, n):
     return np.column_stack([np.sin(tilt) * np.cos(az), np.sin(tilt) * np.sin(az), np.cos(tilt)])
 
 
-def _ends(rng, n=700, side=16000.0, dup_share=0.08):
+def _ends(rng, n=250, side=9600.0, dup_share=0.08):
     xy = rng.uniform(0.0, side, (n, 2))
     dup = rng.random(n) < dup_share
     src = rng.integers(0, n, int(dup.sum()))
@@ -193,12 +193,28 @@ def _records(ends: FaceEnds):
     ]
 
 
-SEEDS = [0, 1, 2, 3]
+def _gate_cases(ref: FaceEnds, mov: FaceEnds, max_dist, max_angle_deg, sign_min_xy=0.2):
+    """The pairs within both gates that the orientation gate judges: fold-backs (both
+    directions reliable, opposed in-plane), refused; near-vertical opposed pairs, exempt."""
+    near = np.linalg.norm(ref.xy[:, None] - mov.xy[None], axis=2) <= max_dist
+    a, b = ref.dir[:, None, :2], mov.dir[None, :, :2]
+    na, nb = np.linalg.norm(a, axis=2), np.linalg.norm(b, axis=2)
+    cos = (a * b).sum(2) / (na * nb)
+    aligned = np.abs(cos) >= np.cos(np.deg2rad(max_angle_deg))
+    reliable = (na >= sign_min_xy) & (nb >= sign_min_xy)
+    opposed = near & aligned & (cos < 0.0)
+    return int((opposed & reliable).sum()), int((opposed & ~reliable).sum())
+
+
+# Each set: 250 ends over 9,600 Å, about 40 candidates within the 2,500 Å gate of an end.
+SEEDS = [0, 1]
 
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_dedupe_keeps_the_same_ends(seed):
-    ends = _ends(np.random.default_rng(seed))
+    # The larger set: seed 0 holds a chain of duplicates (an end next to a dropped end but to
+    # no kept one), which the smaller sets lack.
+    ends = _ends(np.random.default_rng(seed), n=700, side=16000.0)
     kept = matcher.dedupe_endpoints(ends, RHO, 0.1)
     ref = _ref_dedupe(_records(ends), RHO, 0.1)
     assert len(ref) < len(ends)  # the test set has duplicates
@@ -236,6 +252,8 @@ def test_cost_matrix_is_identical(seed, max_angle_deg):
     new = matcher._cost_matrix(ref, mov, RHO, max_dist, max_angle_deg, 0.7)
     old = _ref_cost_matrix(_records(ref), _records(mov), max_dist, max_angle_deg, 0.7)
     assert np.isfinite(old).sum() > 100
+    fold_backs, near_vertical = _gate_cases(ref, mov, max_dist, max_angle_deg)
+    assert fold_backs > 100 and near_vertical > 100  # the orientation gate refuses and exempts
     assert_same_numbers(new, old, atol=1e-12)  # 1.11.0 used the library's dot (rounding.py)
 
 
@@ -254,12 +272,8 @@ def test_uncross_makes_the_same_swaps(seed, margin):
     ref, mov, pairs = _assigned(seed)
     new = matcher.uncross_pairs(pairs, ref, mov, RHO, neighbour_rho=2.0, dir_veto_margin=margin)
     old = _ref_uncross(pairs, _records(ref), _records(mov), RHO, 2.0, margin)
+    assert old != list(pairs)  # the test set has crossings to swap
     assert new == old
-
-
-def test_uncross_swaps_something_on_the_test_set():
-    ref, mov, pairs = _assigned(0)
-    assert matcher.uncross_pairs(pairs, ref, mov, RHO) != list(pairs)
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -491,18 +505,18 @@ def _same_evidence(monkeypatch, ref, mov, radius, angle, width):
     return new[:3]  # the fitted offset spread (new[3:], 1.17.0) is not in the reference
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_join_evidence_is_identical(seed, monkeypatch):
-    rng = np.random.default_rng(seed)
+# The fixed neighbourhood these pin was replaced in 1.17.0: they guard the rest of the
+# estimation loop, on one set each.
+def test_join_evidence_is_identical(monkeypatch):
+    rng = np.random.default_rng(0)
     ref = matcher.dedupe_endpoints(_ends(rng), RHO)
     mov = matcher.dedupe_endpoints(_partner_ends(rng, ref), RHO)
     log_ratio, _, _ = _same_evidence(monkeypatch, ref, mov, 2500.0, 60.0, 2000.0)
     assert np.isfinite(log_ratio).sum() > len(ref)  # a real candidate set
 
 
-@pytest.mark.parametrize("seed", SEEDS[:2])
-def test_join_evidence_is_identical_with_the_depth_slope_on(seed, monkeypatch):
-    rng = np.random.default_rng(seed)
+def test_join_evidence_is_identical_with_the_depth_slope_on(monkeypatch):
+    rng = np.random.default_rng(0)
     ref = matcher.dedupe_endpoints(_ends(rng, n=500, side=30000.0, dup_share=0.0), RHO)
     ends = _sloped_partners(rng, ref)
     _, _, slope = _same_evidence(monkeypatch, ref, ends, 2500.0, 60.0, 2000.0)

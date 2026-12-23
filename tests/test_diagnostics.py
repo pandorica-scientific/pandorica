@@ -47,7 +47,6 @@ def test_identity_field():
     U = np.zeros((len(y), len(x), 2))
     assert np.allclose(dg.jacobian_det(U, dx, dy), 1.0)
     assert np.allclose(dg.curl(U, dx, dy), 0.0)
-    assert np.allclose(dg.okubo_weiss(U, dx, dy), 0.0)
     cert = dg.FieldCertificate.from_field(U, dx, dy, eps=0.05, omega_max=1.0)
     assert cert.passed
 
@@ -66,21 +65,18 @@ def test_pure_rotation():
 
 
 # --------------------------------------------------------------------------- #
-# Pure (incompressible) strain: det J == 1 - a^2, curl == 0, OW == 4 a^2 > 0
+# Pure (incompressible) strain: det J == 1 - a^2, curl == 0
 # --------------------------------------------------------------------------- #
-def test_pure_strain_is_strain_dominated():
+def test_pure_strain():
     x, y, dx, dy = _grid()
     a = 0.1
     U = _field_from_uxy(x, y, lambda X, Y: a * X, lambda X, Y: -a * Y)
     assert np.allclose(dg.jacobian_det(U, dx, dy), 1.0 - a**2, atol=1e-6)
     assert np.allclose(dg.curl(U, dx, dy), 0.0, atol=1e-6)
-    ow = dg.okubo_weiss(U, dx, dy)
-    assert np.allclose(ow, 4.0 * a**2, atol=1e-6)
-    assert ow.min() > 0.0  # strain-dominated everywhere
 
 
 # --------------------------------------------------------------------------- #
-# Simple shear: det J == 1, curl == -k, OW == 0
+# Simple shear: det J == 1, curl == -k
 # --------------------------------------------------------------------------- #
 def test_simple_shear():
     x, y, dx, dy = _grid()
@@ -88,7 +84,6 @@ def test_simple_shear():
     U = _field_from_uxy(x, y, lambda X, Y: k * Y, lambda X, Y: np.zeros_like(X))
     assert np.allclose(dg.jacobian_det(U, dx, dy), 1.0, atol=1e-6)
     assert np.allclose(dg.curl(U, dx, dy), -k, atol=1e-6)
-    assert np.allclose(dg.okubo_weiss(U, dx, dy), 0.0, atol=1e-6)
 
 
 # --------------------------------------------------------------------------- #
@@ -100,16 +95,14 @@ def test_strong_vortex_folds_and_fails_certificate():
     U = _sample(d, x, y)
 
     assert dg.min_det_j(U, dx, dy) < 0.0  # genuine foldover
-    assert dg.okubo_weiss(U, dx, dy).min() < 0.0  # rotation-dominated core
 
     cert = dg.FieldCertificate.from_field(U, dx, dy, eps=0.05, omega_max=1.0)
     assert not cert.passed
-    assert cert.ow_min < 0.0
 
 
 def test_moderate_swirl_passes_detj_but_vorticity_gate_catches_it():
     """
-    The whole reason curl is in the gate (report 13): a swirl can keep det J > 0
+    The whole reason curl is in the gate: a swirl can keep det J > 0
     yet still be a pathological rotation. det J alone would wave it through; the
     vorticity bound is what rejects it.
     """

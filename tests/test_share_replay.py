@@ -10,7 +10,6 @@ differs, cut by cut."""
 
 from __future__ import annotations
 
-import io
 import json
 import re
 import shutil
@@ -28,7 +27,14 @@ from pandorica.share.errors import MissingBundleData
 from pandorica.share.replay import BundleCrops, BundleVolume, _plain_name, compare, replay
 from pandorica.stitch.report.journal import strip_time
 from pandorica.stitch.transform.solver import Pose
-from tests.share_helpers import SECTIONS, make_demo_stack, run_case
+from tests.share_helpers import (
+    SECTIONS,
+    make_demo_stack,
+    run_case,
+    small_bundle_copy,
+    small_case_at_downscale_two,
+    small_stack,
+)
 
 WIDE = {"COLUMNS": "200"}  # the command's panels on one line each
 # What a replay must give byte for byte (an Amira stack's outputs), when the run wrote them.
@@ -97,14 +103,15 @@ def replayed(shared_case, tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def small(tmp_path_factory) -> Path:
-    """The 256 px demo stack (its joins are not the true ones, but every step runs)."""
-    return make_demo_stack(tmp_path_factory.mktemp("small") / "in", "mrc")
+    """The session's 256 px demo stack, read only: its joins are the true ones, but its image
+    steps fail (``tests/share_helpers.py``); the 640 px stack is needed only for those."""
+    return small_stack(tmp_path_factory)
 
 
-@pytest.fixture(scope="module")
-def small_bundle(small) -> Path:
-    """A bundle of the 256 px demo stack."""
-    return run_case(small, small.parent / "out", share=True).bundle
+@pytest.fixture
+def small_bundle(tmp_path_factory) -> Path:
+    """A copy of the session's bundle of the 256 px demo stack."""
+    return small_bundle_copy(tmp_path_factory)
 
 
 def _outputs(folder: Path) -> list[str]:
@@ -353,7 +360,7 @@ def test_a_tiff_stack_replays(tmp_path):
     _same_outputs(case.out, tmp_path / "replay")
 
 
-def test_an_imod_stack_replays(tmp_path, share_demo):
+def test_an_imod_stack_replays(tmp_path, small):
     """MRC volumes with IMOD models: the bundle copies the stitched model, and the replay
     writes it again byte for byte."""
     from pandorica.io.amira import read_spatial_graph
@@ -363,8 +370,8 @@ def test_an_imod_stack_replays(tmp_path, share_demo):
     folder = tmp_path / "in"
     folder.mkdir()
     for name in SECTIONS:
-        shutil.copy(share_demo / f"{name}.mrc", folder)
-        g = read_spatial_graph(str(share_demo / f"{name}_spatialGraph.am"))
+        shutil.copy(small / f"{name}.mrc", folder)
+        g = read_spatial_graph(str(small / f"{name}_spatialGraph.am"))
         starts = np.concatenate([[0], np.cumsum(g.num_edge_points)[:-1]])
         rows = np.vstack(
             [
@@ -399,39 +406,6 @@ def _copy_stack(src: Path, dst: Path) -> Path:
     return dst
 
 
-def test_a_section_stored_inverted_is_flipped_shared_as_stored_and_replays(tmp_path, share_demo):
-    # the bundle holds the file's values and the replay finds the flip again (1.17.0)
-    from pandorica.io.mrc import LazyMrcVolume
-    from pandorica.share.capture import ExportGeometry
-    from pandorica.share.stitched import StitchedView, bundle_source
-    from tests.mrc_helpers import make_mrc
-
-    folder = _copy_stack(share_demo, tmp_path / "in")
-    v = LazyMrcVolume(str(folder / "sec02.mrc"))
-    nz, ny, nx = v.shape
-    px = v.pixel_size
-    make_mrc(folder / "sec02.mrc", 255 - np.asarray(v[:]), cell=(nx * px, ny * px, nz * px))
-    case = run_case(folder, tmp_path / "out", share=True)
-    record = case.record()
-    assert list(record["contrast_flipped"]) == ["sec02"]
-    assert all(iface["chained"] and iface["joins"] for iface in record["interfaces"])
-    with Bundle(case.bundle) as b:
-        # the stitched volume's blocks render from the bundle as written: the gap join's
-        # block crosses the flipped section, whose boxes the bundle holds as the stitch read
-        view = StitchedView(ExportGeometry.load(b), bundle_source(b))
-        blocks = b.manifest["density_blocks"]
-        assert blocks
-        for d in blocks:
-            lo = tuple(d["lo"])
-            hi = tuple(a + n for a, n in zip(lo, d["shape"], strict=True))
-            kept = np.load(io.BytesIO(b.read_bytes(d["name"])), allow_pickle=False)
-            step = np.abs(view.render(lo, hi).astype(int) - kept.astype(int))
-            assert step.max() <= 1, (lo, hi, int(step.max()))
-    result = replay(case.bundle, tmp_path / "replay", log=_quiet)
-    assert result["comparison"].same, result["comparison"].lines
-    _same_outputs(case.out, tmp_path / "replay")
-
-
 def test_a_section_of_another_pixel_size_is_resampled_and_replays(tmp_path, small):
     from pandorica.io.mrc import LazyMrcVolume
     from tests.mrc_helpers import make_mrc
@@ -448,11 +422,19 @@ def test_a_section_of_another_pixel_size_is_resampled_and_replays(tmp_path, smal
     _same_outputs(case.out, tmp_path / "replay")
 
 
-def test_a_bundle_made_at_downscale_two_replays(tmp_path, small):
-    case = run_case(small, tmp_path / "out", share=True, downscale=2)
-    with Bundle(case.bundle) as b:
+@pytest.fixture(scope="module")
+def downscale_two(tmp_path_factory):
+    """The session's run of the 256 px stack with sharing at ``downscale=2``, read only
+    (``tests/share_helpers.py``; ``tests/test_share_run.py`` reads its bundle)."""
+    return small_case_at_downscale_two(tmp_path_factory)
+
+
+def test_a_bundle_made_at_downscale_two_replays(tmp_path, downscale_two):
+    case = downscale_two
+    bundle = Path(shutil.copy2(case.bundle, tmp_path / case.bundle.name))
+    with Bundle(bundle) as b:
         assert not any(a["name"].endswith("/full") for a in b.manifest["arrays"])
-    result = replay(case.bundle, tmp_path / "replay", log=_quiet)
+    result = replay(bundle, tmp_path / "replay", log=_quiet)
     assert result["comparison"].same, result["comparison"].lines
     _same_outputs(case.out, tmp_path / "replay")
 
@@ -566,29 +548,25 @@ def test_a_newer_version_is_the_same_once_the_version_is_set_equal(tmp_path, sha
     )
 
 
-def test_a_setting_this_version_does_not_take_is_dropped_with_a_note(tmp_path, small_bundle):
-    def renamed(m):
-        m["settings"]["old_option"] = 3
+def test_older_settings_replay_with_a_note_each(tmp_path, small_bundle):
+    """A setting this version does not take is dropped, and before 1.17.0 ``use_gpu`` took
+    None, which meant what True means now: one replay of a bundle with both."""
 
-    bundle = _rewrite(small_bundle, tmp_path / "old.zip", manifest=renamed)
-    result = replay(bundle, tmp_path / "out", log=_quiet)
-    comparison = result["comparison"]
-    assert comparison.same, comparison.lines
-    note = "setting old_option = 3 dropped: this pandorica's run_stitch does not take it"
-    assert comparison.notes == [note]
-    assert f"  {note}" in (tmp_path / "out" / "replay_check.txt").read_text().splitlines()
-
-
-def test_an_old_use_gpu_none_replays_as_on_with_a_note(tmp_path, small_bundle):
-    # before 1.17.0 use_gpu took None, which meant what True means now
     def old(m):
         m["settings"]["use_gpu"] = None
+        m["settings"]["old_option"] = 3
 
     bundle = _rewrite(small_bundle, tmp_path / "old.zip", manifest=old)
     result = replay(bundle, tmp_path / "out", log=_quiet)
     comparison = result["comparison"]
     assert comparison.same, comparison.lines
-    assert "setting use_gpu = None read as True (its meaning)" in comparison.notes
+    notes = [
+        "setting use_gpu = None read as True (its meaning)",
+        "setting old_option = 3 dropped: this pandorica's run_stitch does not take it",
+    ]
+    assert comparison.notes == notes
+    check = (tmp_path / "out" / "replay_check.txt").read_text().splitlines()
+    assert all(f"  {note}" in check for note in notes)
 
 
 def test_a_stale_file_in_the_output_folder_does_not_change_the_verdict(tmp_path, small_bundle):

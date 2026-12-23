@@ -33,14 +33,6 @@ def _stack(rel_angles, m=30, seed=0, jitter=0.0):
     return cum, coords
 
 
-def test_core_runs_and_returns_poses():
-    _cum, coords = _stack([3.0, -2.0, 1.0], seed=1)
-    res = register_section_stack(coords, [0.0] * (len(coords) - 1))
-    assert len(res.poses) == len(coords)
-    assert res.poses[0].angle == 0.0  # gauge anchor
-    assert isinstance(res.accepted, bool)
-
-
 def test_stitch_sections_cpd_default():
     cum, coords = _stack([2.0, 90.0, -2.0], seed=2)
     res = stitch_sections(coords)  # cpd_coarse defaults True
@@ -62,6 +54,7 @@ def test_qc_threshold_param_threads_through():
     ok = register_section_stack(coords, flat, qc_min_match_fraction=0.3)
     strict = register_section_stack(coords, flat, qc_min_match_fraction=1.01)
     assert ok.accepted and not strict.accepted
+    assert len(ok.poses) == len(coords) and ok.poses[0].angle == 0.0  # gauge anchor
 
 
 def test_matcher_param_threads_through():

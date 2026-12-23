@@ -8,10 +8,9 @@
 Result accessors + stitched-output writer.
 
 A per-interface QC summariser for the results table, and
-:func:`export_stitched` — which applies the solved per-section poses to the
-volumes (streaming, slice-wise, via the package's :mod:`applier`) and to the
-microtubule graphs, writing a single stitched ``.am`` volume + merged
-``*_spatialGraph.am`` in the same coordinate frame.
+:func:`export_stitched` — which applies the solved per-section poses and warps to the
+volumes (slab by slab) and to the microtubule graphs, writing one stitched volume and one
+merged graph in the same coordinate frame.
 """
 
 import json
@@ -135,7 +134,6 @@ def interface_rows(result, dataset: Dataset) -> list[dict]:
             "join_rounds": int(iface.confidence.get("join_rounds", 0)),
             "join_stop": str(iface.confidence.get("join_stop", "")),
             "incoherence_rho": iface.qc.shift_incoherence_rho,
-            "tangent_deg": iface.qc.tangent_discontinuity_deg,
             "warp_ok": bool(iface.warp.accepted),
             "warp_softened": int(iface.warp.softened),
             "qc_ok": bool(iface.qc.accepted),
@@ -1653,7 +1651,11 @@ def write_stitch_record(
     ``interface_fill_check`` (per interface, a dict or ``None``) gives an interface
     ``"image_fill_check"``: the fill's held-out ``gain``, its ``noise``, the gain in times its
     noise ``z``, the scores of the fills fitted to scrambled matches ``null_z``, their mean
-    ``centre``, the ``bar`` the fill had to pass and whether it was ``kept``.
+    ``centre``, the ``bar`` the fill had to pass, whether it was ``kept``, how many of its
+    matches were held at zero where the kept fill did harm, ``pinned``, how many joined pairs
+    were held exactly because the fill pulled them apart further than right joins are,
+    ``held``, and the largest pull of a joined pair the kept fill leaves in Å, ``pull_left``
+    (``None`` without joins or without a kept fill).
 
     Only when they apply: ``"outside_volume"`` (per section, the graph points cut on loading),
     ``"resampled"`` (per section read on cubes of the stack's pixel size: its file's voxel size

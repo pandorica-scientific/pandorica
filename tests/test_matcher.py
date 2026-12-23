@@ -66,56 +66,28 @@ def test_matches_known_correspondence_under_small_shift():
     assert len(id_pairs) == len(matches)
 
 
-def test_distance_gate_blocks_far_points():
-    # Disable the physical clamp so this test exercises pure ρ-scaling.
-    rho = 1.0
+@pytest.mark.parametrize(
+    "rho, distance, min_dist_A, max_dist_A, kept",
+    [
+        (1.0, 100.0, 0.0, 10.0, False),  # beyond 5 ρ (no physical bound reached)
+        (1000.0, 3000.0, 500.0, 2500.0, False),  # within 5 ρ, beyond the ceiling of 2,500 Å
+        (10.0, 200.0, 500.0, 2500.0, True),  # beyond 5 ρ, within the floor of 500 Å
+    ],
+)
+def test_distance_gate_is_five_rho_within_physical_bounds(
+    rho, distance, min_dist_A, max_dist_A, kept
+):
     ref = [_ep(0, (0, 0, 0))]
-    mov = [_ep(0, (100, 0, 0))]  # way beyond max_dist_rho * rho
+    mov = [_ep(0, (distance, 0, 0))]
     matches, _ref_xy, _, conf, _ = mt.match_sections(
         ends(ref),
         ends(mov),
         rho,
         max_dist_rho=5.0,
-        min_dist_A=0.0,
-        max_dist_A=10.0,
+        min_dist_A=min_dist_A,
+        max_dist_A=max_dist_A,
     )
-    assert matches == []
-    assert conf["n_matches"] == 0
-
-
-def test_distance_gate_clamps_to_physical_max():
-    # ρ-scaling alone would allow a 5000 Å match (5 × ρ), but the physical
-    # ceiling caps it at max_dist_A. Pair at 3000 Å should be REJECTED when
-    # max_dist_A=2500.
-    rho = 1000.0
-    ref = [_ep(0, (0, 0, 0))]
-    mov = [_ep(0, (3000, 0, 0))]
-    matches, *_, _ = mt.match_sections(
-        ends(ref),
-        ends(mov),
-        rho,
-        max_dist_rho=5.0,
-        min_dist_A=500.0,
-        max_dist_A=2500.0,
-    )
-    assert matches == []
-
-
-def test_distance_gate_clamps_to_physical_min():
-    # ρ-scaling alone would gate at 50 Å (5 × ρ) but the physical floor
-    # (default 500 Å) lifts the gate to 500 Å. Pair at 200 Å should be KEPT.
-    rho = 10.0
-    ref = [_ep(0, (0, 0, 0))]
-    mov = [_ep(0, (200, 0, 0))]
-    matches, *_, _ = mt.match_sections(
-        ends(ref),
-        ends(mov),
-        rho,
-        max_dist_rho=5.0,
-        min_dist_A=500.0,
-        max_dist_A=2500.0,
-    )
-    assert len(matches) == 1
+    assert len(matches) == conf["n_matches"] == int(kept)
 
 
 def test_angle_gate_blocks_misaligned_directions():

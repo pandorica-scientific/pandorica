@@ -1342,7 +1342,9 @@ def _run_stitch(
         if image_fill and has_vol:
             journal.begin("image-fill", "Image fill", header=False)
             t = time.perf_counter()
-            # The fill is held at zero at both ends of every join the export makes.
+            # The fill is held at zero at both ends of every join the export makes (exactly on
+            # the guard's first rung, and on every rung for a pair it would pull apart further
+            # than the join decision finds right joins apart; see pandorica.stitch.image_warp).
             fill_joins = (
                 None
                 if chain_pairs is None
@@ -1360,6 +1362,7 @@ def _run_stitch(
                 joins=fill_joins,
                 faces=faces,
                 pool=pool,
+                join_fit=chain_fit,
             )
             image_warps = fill.warps
             fill_outcomes = [str(o) for o in fill.outcomes]
@@ -1375,6 +1378,12 @@ def _run_stitch(
                 _say(f"  note: {note}")
             for line in fill.cut_lines([ds.interface_label(k) for k in range(len(ds.names) - 1)]):
                 _dev(f"  {line}")
+            for k, pull, limit in fill.pulled_apart(chain_fit):
+                journal.warn(
+                    f"{ds.interface_label(k)}: the image fill pulls a joined pair apart by "
+                    f"{pull:.0f} Å, more than right joins are ({limit:.0f} Å): the guard refused "
+                    "the fit that would hold it. Check the joins at this seam"
+                )
             _say("")
         faces = None  # the export reads the volumes itself: free the faces before it
         rep["pool"] = None

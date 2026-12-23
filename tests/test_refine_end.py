@@ -30,6 +30,11 @@ _IDENTITY = make_pose(0.0, 0.0, 0.0, 1.0)
 REMOVED = "stitched_spatialGraph_removed.am"
 
 
+def _refine_merged(merged, rows, faces, chained, s, threshold_A, **finish):
+    """End steps 1–6 on a stitched graph, as the command line runs them."""
+    return en.prepare_merged(merged, rows, faces, chained, s, threshold_A).finish(**finish)
+
+
 def _piece(pid, *corners, step=100.0):
     """A polyline piece through ``corners`` (x, y, z in Å), a point about every ``step`` Å."""
     corners = np.asarray(corners, dtype=float)
@@ -193,7 +198,7 @@ def test_break_joins_at_the_end_follow_the_start_rule():
         row=np.arange(63),
         flags=np.zeros(63, dtype=int),
     )
-    out, info, report, _ = en.refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9)
+    out, info, report, _ = _refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9)
     assert report.break_joins == [[0, 1, 0, 2, 0], [0, 0, 1, 1, 1]]
     assert set(out[:, 0].tolist()) == {0.0}
     assert np.all(np.diff(out[:, 1]) > 0)
@@ -245,7 +250,7 @@ def test_a_chain_along_a_gap_join_step_is_never_removed():
         flags=flags,
     )
     faces = {0: (0.0, 2000.0), 1: (2000.0, 4000.0), 2: (4000.0, 6000.0)}
-    out, _, report, removed = en.refine_merged(
+    out, _, report, removed = _refine_merged(
         np.vstack([low, high, mid]), rows, faces, [False, False], S, 1e9
     )
     assert report.overlaps == [] and removed == []
@@ -324,7 +329,7 @@ def test_of_two_short_chains_side_by_side_the_shorter_goes():
         row=np.arange(10),
         flags=np.zeros(10, dtype=int),
     )
-    out, _, report, removed = en.refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9)
+    out, _, report, removed = _refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9)
     assert [e["chain"] for e in report.short] == [1]
     assert report.short[0]["near_A"] == pytest.approx(100.0)
     assert [e["chain"] for e in report.short_kept] == [0]
@@ -507,19 +512,23 @@ def _mixed_stack():
     return _dataset(s0, s1, s2)
 
 
-def _mixed_export(tmp_path):
+@pytest.fixture(scope="module")
+def mixed_export(tmp_path_factory):
+    """The export of :func:`_mixed_stack` with the start and end steps, written once: the
+    sections' input rows, the start report, the output folder and the written files. The
+    tests only read it."""
     ds = _mixed_stack()
     original = [s.coords.copy() for s in ds.sections]
     rep = st.refine_sections(ds, S, smooth=False)
     rep.threshold_A = 1e9  # nothing moves, so every point can be found in the input
-    out = tmp_path / "out"
+    out = tmp_path_factory.mktemp("mixed") / "out"
     # M's piece at section 0's top face is piece 1.
     written = _export(ds, out, [[(1, 0, 1.0)], [(0, 1, 1.0)]], refine=S, refine_start=rep)
     return original, rep, out, written
 
 
-def test_every_point_keeps_its_original_section_and_piece(tmp_path):
-    original, _, _, written = _mixed_export(tmp_path)
+def test_every_point_keeps_its_original_section_and_piece(mixed_export):
+    original, _, _, written = mixed_export
     g = read_spatial_graph(written["graph"])
     r = read_spatial_graph(written["removed"])
     z_off = [0.0, 1650.0, 3300.0]
@@ -535,8 +544,8 @@ def test_every_point_keeps_its_original_section_and_piece(tmp_path):
             assert np.min(np.abs(rows - local).max(axis=1)) < 1e-3, (sec, pid, p)
 
 
-def test_break_and_gap_joins_are_marked_and_counted(tmp_path):
-    *_, written = _mixed_export(tmp_path)
+def test_break_and_gap_joins_are_marked_and_counted(mixed_export):
+    *_, written = mixed_export
     g = read_spatial_graph(written["graph"])
     rj = g.point_int_fields["RefineJoin"]
     assert int((rj == 1).sum()) == 2 and int((rj == 2).sum()) == 2
@@ -553,8 +562,8 @@ def test_break_and_gap_joins_are_marked_and_counted(tmp_path):
     assert at[1] == at[0] + 1 and {int(pid[at[0]]), int(pid[at[1]])} == {0, 1}
 
 
-def test_the_record_names_original_edges_and_ends(tmp_path):
-    _, rep, out, written = _mixed_export(tmp_path)
+def test_the_record_names_original_edges_and_ends(mixed_export):
+    _, rep, out, written = mixed_export
     record = _record(out)
     refine = record["refine"]
     assert refine["start"] == json.loads(json.dumps(rep.to_dict()))
@@ -654,17 +663,25 @@ _SCENE_DIGEST = (
 )
 
 
-def test_without_refine_the_output_is_unchanged(tmp_path):
+@pytest.fixture(scope="module")
+def plain_scene(tmp_path_factory):
+    """The export of :func:`_scene` without refine, written once: its folder and files. The
+    tests only read it."""
     ds, pairs, kw = _scene()
-    written = _export(ds, tmp_path / "out", pairs, **kw)
+    out = tmp_path_factory.mktemp("scene") / "plain"
+    return out, _export(ds, out, pairs, **kw)
+
+
+def test_without_refine_the_output_is_unchanged(plain_scene):
+    out, written = plain_scene
     assert _digest(written) == _SCENE_DIGEST
     assert "removed" not in written
-    assert "refine" not in _record(tmp_path / "out")
+    assert "refine" not in _record(out)
 
 
-def test_with_refine_and_nothing_to_do_only_fields_are_added(tmp_path):
+def test_with_refine_and_nothing_to_do_only_fields_are_added(tmp_path, plain_scene):
+    plain_out, plain = plain_scene
     ds, pairs, kw = _scene()
-    plain = _export(ds, tmp_path / "plain", pairs, **kw)
     refined = _export(
         ds,
         tmp_path / "refined",
@@ -696,7 +713,7 @@ def test_with_refine_and_nothing_to_do_only_fields_are_added(tmp_path):
         for k in set(sec[e].tolist()):
             assert len(set(pid[e][sec[e] == k].tolist())) == 1
     assert "removed" not in refined
-    assert _record(tmp_path / "plain")["interfaces"] == _record(tmp_path / "refined")["interfaces"]
+    assert _record(plain_out)["interfaces"] == _record(tmp_path / "refined")["interfaces"]
 
 
 # --------------------------------------------------------------------------- #
