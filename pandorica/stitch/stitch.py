@@ -1653,7 +1653,8 @@ def write_stitch_record(
     ``interface_fill_check`` (per interface, a dict or ``None``) gives an interface
     ``"image_fill_check"``: the fill's held-out ``gain``, its ``noise``, the gain in times its
     noise ``z``, the scores of the fills fitted to scrambled matches ``null_z``, their mean
-    ``centre``, the ``bar`` the fill had to pass and whether it was ``kept``.
+    ``centre``, the ``bar`` the fill had to pass, whether it was ``kept`` and how many of its
+    matches were held at zero where the kept fill did harm, ``pinned``.
 
     Only when they apply: ``"outside_volume"`` (per section, the graph points cut on loading),
     ``"resampled"`` (per section read on cubes of the stack's pixel size: its file's voxel size

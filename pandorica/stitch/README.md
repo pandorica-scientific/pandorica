@@ -347,10 +347,16 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
    stack. Matches that disagree with their neighbours are dropped before the fit
    (`match.disagreeing_matches`); both ends of every chained join are pinned (a cut that is
    not chained has no pins; without graphs for every section, every microtubule end is
-   pinned); and a fill is kept only when, fitted on half of its matches, it makes the other
-   half of the face agree better, by more than 1.645 times the noise and by more than 4 fills
-   fitted to the same matches with scrambled directions reach at the same cut (their mean
-   plus a margin; `_fill_cut`; otherwise "not shown to help"). The GPU is
+   pinned; the pins are met exactly only when the fill needs no smoothing, a known issue); and
+   a fill is kept only when, fitted on half of its matches, it makes the other half of the face
+   agree better, by more than 1.645 times the noise and by more than 4 fills fitted to the same
+   matches with scrambled directions reach at the same cut (their mean plus a margin;
+   `_fill_cut`; otherwise "not shown to help"). A kept fill is then held at zero where it does
+   harm: groups of neighbouring matches whose areas agree worse with it, where the held-out
+   fills lose too by more than 1.645 times the noise of that loss, become pins and the fill is
+   refitted once (`_harmful_matches`; kept as it was if the guard refuses the refit or fewer
+   than 4 matches would remain; a group whose area is too small to measure that noise in is left
+   alone; the refit is not checked again). The GPU is
    picked automatically (`--no-use-gpu` forces the CPU) and memory-bounded (`accel.py`).
    Outputs, in the input's format and data type (see *Input and output formats*): the stitched volume (`stitched_volume.am` or
    `stitched_volume.mrc`), the merged graph (`stitched_spatialGraph.am` or
@@ -492,9 +498,10 @@ A few further behaviours are specific to the image-coarse path:
   patches agreed for the image step to trust its pose (whatever the match), three candidates
   are tried (`rescue_coarse_poses`, `_rescue_cut`): the MTs' own pose (rotation search, rigid
   fit; `_rescue_relative`), and the image pose and the MT pose each moved by a **shift vote**
-  (`_shift_vote`: a histogram of all end-to-end offsets within 15,000 Å in 100 Å bins; used
-  when its peak is at least 3 times the background, a cheap first filter that two unrelated
-  faces also pass: the margins below decide). A candidate is adopted when its decided
+  (`_shift_vote`: a histogram of all end-to-end offsets within 15,000 Å in 100 Å bins; the
+  shift is the vote-weighted centre of the 3 × 3 bins around the peak; used when the peak is
+  at least 3 times the background, a cheap first filter that two unrelated faces also pass: the
+  margins below decide). A candidate is adopted when its decided
   joins beat the image pose's by 0.10 of the ends, number at least 4 and, for a voted shift,
   beat the pose it was moved from by 0.05. With at least 12 joins the rescue also fits the
   residual `(sx, sy)`; it is tried only where an affine map predicts held-out joins better
@@ -659,7 +666,7 @@ data it does not hold is one line, `needs data the bundle does not hold: …`, a
 on. Everything, each replay's record included, goes to `OUT/bench.json`; `--json` prints it.
 
 ```bash
-pandorica bench ~/cases               # writes ~/cases/bench_1.17.0_<date>_<time>/
+pandorica bench ~/cases               # writes ~/cases/bench_1.18.0_<date>_<time>/
 pandorica bench ~/cases --against ~/cases/bench_1.17.0_2026-12-22_1012
 ```
 

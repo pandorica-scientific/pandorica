@@ -697,7 +697,7 @@ def _scorer(real, scrambled):
     calls = []
 
     def make(*a):
-        def score(dst):
+        def score(dst, keep=None):
             calls.append(dst)
             return real if len(calls) == 1 else scrambled
 
@@ -826,3 +826,105 @@ def test_fill_detail_reads_its_gain_and_noise():
     d = iw.FillDetail(33, 4, ((0.124, 0.151), (0.118, 0.139)), noise=0.006)
     assert d.gain == pytest.approx(0.024)
     assert d.describe().endswith("0.118 -> 0.139, gain 0.024 ± 0.006 (4.0 times its noise)")
+
+
+# --------------------------------------------------------------------------- #
+# a kept fill is held at zero where it does harm (1.18.0)
+# --------------------------------------------------------------------------- #
+def _patch_matches(shift):
+    """The fill's matches on :func:`_shifted_faces`, those within 70 pixels of one point moved
+    by ``shift`` pixels (a wrongly matched patch), and which they are."""
+    from pandorica.stitch.match import block_match
+
+    fixed, moving = _shifted_faces()
+    st = _cfg().settings
+    src, dst, _ = block_match(
+        fixed, moving, None, method="ncc", grid=st.grid, half=st.half, search=st.search
+    )
+    patch = np.linalg.norm(src - [380.0, 140.0], axis=1) < 70
+    dst = dst.copy()
+    dst[patch] += shift
+    return fixed, moving, src, dst, patch
+
+
+@pytest.mark.parametrize("shift", [(0.0, 0.0), (6.0, -4.2)])
+def test_the_matches_where_a_kept_fill_does_harm_are_found(shift):
+    fixed, moving, src, dst, patch = _patch_matches(shift)
+    cfg, none = _cfg(), np.empty((0, 2))
+    rho = iw._match_rho(src, cfg.settings.half / 8, 92.8)
+    warp = iw._fit_fill(src, dst, 92.8, none, rho, cfg.omega_max)
+    kept = {}
+    iw._held_out_scorer(fixed, moving, 92.8, IDENTITY, None, src, none, rho, cfg)(dst, kept)
+    harmful = iw._harmful_matches(kept, src, warp)
+    if not any(shift):
+        assert not harmful.any()  # matches that are all right: no harm anywhere
+        return
+    assert (harmful & patch).sum() >= patch.sum() / 2  # most of the wrong patch
+    # and nothing far from it (its neighbours at most)
+    assert np.linalg.norm(src[harmful] - [380.0, 140.0], axis=1).max() < 70 * 1.5
+
+
+def _recording_fits(monkeypatch, flagged, refit_passes=True):
+    """``_fill_cut`` on :func:`_shifted_faces` with a passing check and ``flagged(n)`` as the
+    harmful matches; returns the calls to ``_fit_fill`` as ``(src, pins)``, filled per call."""
+    from dataclasses import replace
+
+    real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
+    monkeypatch.setattr(iw, "_held_out_scorer", _scorer(real, _NO_GAIN))
+    monkeypatch.setattr(iw, "_harmful_matches", lambda kept, src, warp: flagged(len(src)))
+    fits = []
+    fit = iw._fit_fill
+
+    def recording(src, dst, pxf, pins, rho, omega):
+        warp = fit(src, dst, pxf, pins, rho, omega)
+        fits.append((src.copy(), np.asarray(pins).copy()))
+        return warp if refit_passes or len(fits) == 1 else replace(warp, accepted=False)
+
+    monkeypatch.setattr(iw, "_fit_fill", recording)
+    return fits
+
+
+# two join pins (Å) between the grid's matches, so no match falls on one
+_JOIN_PINS = np.array([[130.5, 170.5], [350.5, 290.5]]) * 92.8
+
+
+@pytest.mark.parametrize("refit_passes", [True, False])
+def test_a_kept_fill_is_refitted_with_its_harmful_matches_held_at_zero(monkeypatch, refit_passes):
+    fixed, moving = _shifted_faces()
+    fits = _recording_fits(monkeypatch, lambda n: np.arange(n) < 3, refit_passes)
+    none = np.empty((0, 2))
+    warp, got, detail = iw._fill_cut(
+        fixed, moving, 92.8, IDENTITY, None, none, none, _JOIN_PINS, 0, _cfg()
+    )
+    assert got is iw.FillOutcome.FILLED and warp.accepted
+    (src, pins), (src2, pins2) = fits[0], fits[-1]
+    assert len(fits) == 2 and len(src2) == len(src) - 3  # refitted once, without them
+    # the joins stay pinned, and the harmful matches are pinned with them
+    np.testing.assert_allclose(pins, _JOIN_PINS)
+    np.testing.assert_allclose(pins2, np.vstack([_JOIN_PINS, src[:3] * 92.8]))
+    assert detail.pinned == (3 if refit_passes else 0)
+    assert ("held at zero around 3 matches" in detail.describe()) is refit_passes
+    assert detail.as_dict()["pinned"] == detail.pinned
+
+
+def test_a_kept_fill_is_kept_as_it_was_when_too_few_matches_would_remain(monkeypatch):
+    fixed, moving = _shifted_faces()
+    fits = _recording_fits(monkeypatch, lambda n: np.arange(n) >= 3)  # all but 3 do harm
+    none = np.empty((0, 2))
+    warp, got, detail = iw._fill_cut(
+        fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg()
+    )
+    assert got is iw.FillOutcome.FILLED and warp.accepted
+    assert len(fits) == 1 and detail.pinned == 0  # no refit on 3 matches
+
+
+def test_no_harm_is_found_without_a_kept_check_or_a_positive_noise(monkeypatch):
+    fixed, moving, src, dst, _ = _patch_matches((6.0, -4.2))
+    cfg, none = _cfg(), np.empty((0, 2))
+    rho = iw._match_rho(src, cfg.settings.half / 8, 92.8)
+    warp = iw._fit_fill(src, dst, 92.8, none, rho, cfg.omega_max)
+    assert not iw._harmful_matches({}, src, warp).any()  # the check kept nothing
+    kept = {}
+    iw._held_out_scorer(fixed, moving, 92.8, IDENTITY, None, src, none, rho, cfg)(dst, kept)
+    monkeypatch.setattr(iw, "_blocked_noise", lambda *a: 0.0)
+    assert not iw._harmful_matches(kept, src, warp).any()  # no noise: no verdict

@@ -1342,7 +1342,8 @@ def _run_stitch(
         if image_fill and has_vol:
             journal.begin("image-fill", "Image fill", header=False)
             t = time.perf_counter()
-            # The fill is held at zero at both ends of every join the export makes.
+            # The fill is held at zero at both ends of every join the export makes (exactly on
+            # the guard's first rung only; see pandorica.stitch.image_warp).
             fill_joins = (
                 None
                 if chain_pairs is None

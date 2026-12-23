@@ -1085,12 +1085,13 @@ def _shift_vote(
 
     Every offset from a moving end to a reference end within ``radius`` (Å) votes in a 2-D
     histogram of ``bin_a`` bins over ``±radius``; each bin is summed with its 8 neighbours (zeros
-    outside the histogram). The peak is the centre of the highest summed bin (the first in row
-    order on ties), so within a bin and a half of the votes; the background is the median of the
-    summed histogram, at least 1. A pose that
-    is right but placed µm off puts many ends at one common offset from their partners; an
-    unrelated pair of faces spreads its offsets. The offsets are counted in chunks of reference
-    ends, so memory stays bounded on faces with thousands of ends.
+    outside the histogram). The peak is the highest summed bin (the first in row order on ties)
+    and the shift the mean of the bin centres in its 3 x 3 block, weighted by their votes, so a
+    tie between neighbouring blocks cannot move it off the votes; the background is the median
+    of the summed histogram, at least 1. A pose that is right but placed µm off puts many ends at
+    one common offset from their partners; an unrelated pair of faces spreads its offsets. The
+    offsets are counted in chunks of reference ends, so memory stays bounded on faces with
+    thousands of ends.
 
     :return: ``(shift, peak / background)``; the shift (Å, add it to the moving ends) is
         ``None`` with fewer than :data:`_VOTE_MIN_OFFSETS` offsets.
@@ -1123,7 +1124,15 @@ def _shift_vote(
     )
     i, j = np.unravel_index(int(np.argmax(summed)), summed.shape)
     background = max(float(np.median(summed)), 1.0)
-    shift = np.array([(i + 0.5) * bin_a - radius, (j + 0.5) * bin_a - radius])
+    rows, cols = slice(max(i - 1, 0), i + 2), slice(max(j - 1, 0), j + 2)
+    block = hist[rows, cols]
+    centres = (np.arange(n_bins) + 0.5) * bin_a - radius
+    shift = np.array(
+        [
+            float((block.sum(axis=1) * centres[rows]).sum() / block.sum()),
+            float((block.sum(axis=0) * centres[cols]).sum() / block.sum()),
+        ]
+    )
     return shift, float(summed[i, j] / background)
 
 
@@ -1147,15 +1156,18 @@ def _rescue_cut(
     rotation and both poses with their shift moved by the vote, and pick the one to adopt.
 
     Candidates, in order: the microtubule pose (:func:`_rescue_relative`, with its seed when the
-    rigid fit finds too few matches), the image pose moved by the vote, the microtubule pose
-    moved by the vote. A vote candidate is tried only when the vote's peak is
-    :data:`_VOTE_MIN_PEAK` times its background and lies more than one bin from zero: a cheap
-    first filter, which two unrelated faces also pass (the highest of 90,000 bins stands well
-    above their median by chance), so what decides is the margins below. Each is
-    scored by its decided joins (:func:`_warp_cut`, as the main pass decides them). The best
-    (the earlier on ties) among those that beat the image pose by :data:`_RESCUE_MARGIN`, have
-    :data:`_RESCUE_MIN_JOINS` joins and, for a vote candidate, beat the pose it was moved from by
-    :data:`_VOTE_MARGIN`, is adopted.
+    rigid fit finds too few matches), the image pose moved by the vote, the microtubule pose moved
+    by the vote. A vote candidate is tried only when the vote's peak is :data:`_VOTE_MIN_PEAK`
+    times its background and lies more than one bin width (100 Å) from zero: a cheap first filter,
+    which most mismatched faces also pass (55 to 61% of mismatched face pairs at 44 cuts of three
+    test stacks and two shared cases). The background is the median bin, out in the sparse part of
+    the square, so the ratio says how crowded the offsets are near zero, not that many ends share
+    one offset; and a right pose's peak is more than one bin from zero at most cuts too (93%). What
+    decides is the margins below (of 123 mismatched pairs that passed the filter they adopted one,
+    on faces of 115 and 50 ends). Each is scored by its decided joins (:func:`_warp_cut`, as the
+    main pass decides them). The best (the earlier on ties) among those that beat the image pose by
+    :data:`_RESCUE_MARGIN`, have :data:`_RESCUE_MIN_JOINS` joins and, for a vote candidate, beat
+    the pose it was moved from by :data:`_VOTE_MARGIN`, is adopted.
 
     :param image_joined: the decided-join fraction under ``image_rel``; ``None`` scores it here.
     """

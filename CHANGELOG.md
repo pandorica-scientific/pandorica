@@ -10,6 +10,49 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.18.0 (2026-12-23)</b></summary>
+
+The five items 1.17.0 left open, each studied on single cuts and each change measured on its own
+on the full tier: the four test stacks and the four shared cases (EXP-023).
+
+📊 Against 1.17.0: the two sections' faces agree better at 4 of the 101 seams (case 1, cut 7→8:
+0.077 → 0.103) and worse at 1, where a fill that only just passed its check is no longer kept
+(case 2, cut 20→21: 0.066 → 0.043). The joins are the same but one. Curated stack: F1 0.942,
+unchanged; the graphs of three of the four test stacks are byte-identical.
+
+* **🧵 Stitcher:**
+  * *✨ New*: **a kept image fill is held at zero where it does harm**: a fill that helps the face
+    as a whole can spoil one part of it, around a false match whose neighbours disagree among
+    themselves. Groups of neighbouring matches whose areas agree worse with the kept fill,
+    where the held-out half-fits also lose by more than 1.645 times the noise of that loss,
+    become pins and the fill is refitted once (kept as it was if the guard refuses the refit).
+    No new fixed number; it acted at 31 of the 62 kept fills of the shared cases (a median of
+    5 matches) and 2 of the 12 of the test stacks; finding the regions takes 0.2 to 0.6 s a
+    fill, plus the refit. The record's
+    `image_fill_check` gains `pinned`, and the log says around how many matches the fill was
+    held at zero.
+  * *🐛 Fixed*: **the shift vote's shift sits on its votes**: it was the centre of the highest
+    summed bin, and when the votes fall in one bin the nine sums around it tie, so the first in row
+    order won: on synthetic faces up to 140 Å to one side. It is now the vote-weighted centre of
+    the 3 × 3 bins around the peak; the rule that a voted shift lies more than 100 Å from zero now
+    measures a true distance. On the shared cases it moves the four adopted shifts by 9 to 100 Å
+    and keeps their joins but one; the fill of one cut, which had only just passed, is no longer
+    kept. Kept at the maintainer's decision.
+  * *📝 Docs*: the pins at the joins hold the fill at zero exactly only when the fill needs no
+    smoothing; the documents said always. The shift vote's gate: its docstring gives the
+    measured share of mismatched faces that pass it (55 to 61%) and what decides after it.
+  * *⚠️ Known issues*: a fill that needs smoothing to pass the guard can move a joined end
+    (up to 1,129 Å on one shared-case cut; median 2 Å); holding the pins exactly came out mixed
+    (7 seams worse) and waits for a decision. Where a cut's images carry no information (four
+    cuts of one shared case), the contrast check's image confirmation can go either way; it runs
+    only for a section whose faces lean bright among dark ones, which no stack here has.
+  * *📊 Studied, not changed*: the fill's smoothing chosen by its held-out gain (differences
+    under the noise), an image check on a pose the shift vote moved (it would refuse none of
+    the four adopted), a stricter vote gate, a margin for the contrast flip (EXP-023).
+
+</details>
+
+<details>
     <summary><b>1.17.0 (2026-12-22)</b></summary>
 
 1.16.0 was not released: its changes, the fixes from four cases that users shared with

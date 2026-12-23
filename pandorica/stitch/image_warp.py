@@ -43,10 +43,21 @@ the pixels nearest to the other half's matches (:func:`_held_out_scorer`). The f
 only when the mean gain of the two halves, divided by its noise, beats both a fixed bar and the
 same score of fills fitted to scrambled matches at the same cut (:attr:`FillDetail.bar`).
 
+**A kept fill is held at zero where it does harm.** A fill that helps the face as a whole can
+still spoil a part of it: around a false match among neighbours that disagree among themselves,
+which the neighbour test cannot single out. Groups of neighbouring matches whose areas agree
+worse with the kept fill, where the held-out fills also lose by more than :data:`_CHECK_Z` times
+the noise of that loss, become pins, and the fill is refitted once (:func:`_harmful_matches`). A
+group is all the connected matches that lose, so it can hold good neighbours of the false ones;
+one whose area is too small to measure that noise in is left alone. The refit is not checked
+again: the guard must accept it, and it may sit on another rung of the ladder.
+
 **The fill is zero at the joins.** The export moves the upper face's ends by half the fill and
 the lower face's by minus half, each at its own position, so a joined pair stays joined only if
 the fill is zero at both of its ends: both ends of every chained join are pinned (``joins`` of
-:func:`image_residual_warps`).
+:func:`image_residual_warps`). The pins are met exactly only on the first rung of the guard's
+smoothing ladder; a smoother rung smooths them like the matches, so there the fill can move a
+joined end (a known issue: a fix that holds them exactly came out mixed, EXP-023).
 """
 
 from collections.abc import Sequence
@@ -56,7 +67,7 @@ from enum import StrEnum
 
 import numpy as np
 from scipy.ndimage import binary_dilation, binary_erosion, gaussian_filter, map_coordinates
-from scipy.spatial import cKDTree
+from scipy.spatial import Delaunay, QhullError, cKDTree
 from scipy.stats import chi2
 
 from pandorica.io._raw import PLACEHOLDER_PX_A, is_placeholder
@@ -265,6 +276,9 @@ class FillDetail:
     halves: tuple[tuple[float, float] | None, ...] = ()
     noise: float | None = None
     null_z: tuple[float, ...] = ()
+    # kept matches held at zero in regions where the kept fill did harm, and the fill refitted
+    # without them; the halves, noise and scores above are those of the fill before the refit
+    pinned: int = 0
 
     @property
     def gain(self) -> float | None:
@@ -303,7 +317,7 @@ class FillDetail:
         return self.z is not None and self.bar is not None and self.z > self.bar
 
     def as_dict(self) -> dict | None:
-        """``{"gain", "noise", "z", "null_z", "centre", "bar", "kept"}`` for the record;
+        """``{"gain", "noise", "z", "null_z", "centre", "bar", "kept", "pinned"}`` for the record;
         ``None`` where the fill was not scored."""
         if self.z is None:
             return None
@@ -315,6 +329,7 @@ class FillDetail:
             "centre": self.centre,
             "bar": self.bar,
             "kept": self.passes,
+            "pinned": self.pinned,
         }
 
     def describe(self) -> str:
@@ -339,6 +354,11 @@ class FillDetail:
                         f"{self.bar:.1f}"
                     )
                 text += ")"
+        if self.pinned:
+            text += (
+                f"; held at zero around {self.pinned} match{'' if self.pinned == 1 else 'es'}, "
+                "where it made the faces agree worse"
+            )
         return text
 
 
@@ -621,7 +641,8 @@ def _match_rho(src: np.ndarray, near: float, pxf: float) -> float | None:
 
 def _fit_fill(src, dst, pxf, pins_A, rho, omega_max) -> GuardedWarp | None:
     """The guarded fit of image matches ``src -> dst`` (face pixels) with ``pins_A`` (Å) held
-    at zero displacement; ``None`` with fewer than 4 points after near-duplicates are removed."""
+    at zero displacement (exactly on the guard's first rung only: a smoother rung smooths them
+    like the matches); ``None`` with fewer than 4 points after near-duplicates are removed."""
     fit_src, fit_dst = _dedupe(np.vstack([src * pxf, pins_A]), np.vstack([dst * pxf, pins_A]))
     if len(fit_src) < 4:
         return None
@@ -784,6 +805,43 @@ def _blocked_noise(fixed_bp, a_bp, b_bp, tile_sets, seed: int) -> float | None:
     return max(se for se in ses if se is not None)
 
 
+class _CheckFrame:
+    """What the image checks of one cut's fill prepare once for a cut and its match positions:
+    the band-passed fixed face, the moving face aligned by the pose and the microtubule warp
+    (``still_bp``), the pixels usable on both, the chessboard half of each match and the match
+    nearest to each pixel."""
+
+    def __init__(self, fixed, moving, pxf, rel, mt_warp, src, cfg: "_FillCut"):
+        h, w = fixed.shape
+        yy, xx = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
+        self.pxf = pxf
+        self.grid_px = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
+        # The microtubule warp's field at the nodes, and the face aligned by the pose and it:
+        # the same for every fill. With a fill, the two fields are added (as the export adds
+        # them) and the sum is undone exactly.
+        self.nodes = _Nodes((h, w))
+        self.mt_field = self.nodes.field(mt_warp, pxf)
+        self.align = _aligner(moving, rel, pxf, (h, w))
+        fixed_data = _data(fixed)
+        self.fixed_bp = _band_pass(fixed, fixed_data)
+        self.still_bp, still_cover = self.align(self.grid_px - self.nodes.undo(self.mt_field))
+        self.usable = still_cover & fixed_data
+        self.parity = _cell_parity(src, fixed.shape, cfg.settings)
+        # Each pixel belongs to the half of its nearest kept match.
+        self.nearest = cKDTree(src).query(self.grid_px)[1].reshape(h, w)
+        self.pixel_half = self.parity[self.nearest]
+        self.tiles = _tiles(yy, xx, w)
+
+    def moved(self, fill: GuardedWarp) -> tuple[np.ndarray, np.ndarray]:
+        """The band-passed moving face aligned by the pose, the microtubule warp and ``fill``,
+        and the pixels that can be scored with it: usable, covered by the moved face, after an
+        erosion by :data:`_CHECK_ERODE`."""
+        field = self.mt_field + self.nodes.field(fill, self.pxf)
+        moved_bp, cover = self.align(self.grid_px - self.nodes.undo(field))
+        erode = np.ones((_CHECK_ERODE, _CHECK_ERODE), bool)
+        return moved_bp, binary_erosion(self.usable & cover, erode)
+
+
 def _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_FillCut"):
     """``score(dst)``: the held-out check of the fill of matches ``src -> dst``, prepared once
     for a cut and its match positions, so fills fitted to other displacements at the same
@@ -802,57 +860,135 @@ def _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg: "_
     (:func:`_data`; each face is band-passed on its data only), survive an erosion by
     :data:`_CHECK_ERODE` and number at least :data:`_CHECK_MIN_PX`.
     """
-    st = cfg.settings
-    h, w = fixed.shape
-    yy, xx = np.meshgrid(np.arange(h), np.arange(w), indexing="ij")
-    grid_px = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
-    # The microtubule warp's field at the nodes, and the face aligned by the pose and it: the
-    # same for every fill. With a fill, the two fields are added (as the export adds them) and
-    # the sum is undone exactly.
-    nodes = _Nodes((h, w))
-    mt_field = nodes.field(mt_warp, pxf)
-    base = grid_px - nodes.undo(mt_field)
-    align = _aligner(moving, rel, pxf, (h, w))
-    fixed_data = _data(fixed)
-    fixed_bp = _band_pass(fixed, fixed_data)
-    still_bp, still_cover = align(base)
-    usable = still_cover & fixed_data
-    parity = _cell_parity(src, fixed.shape, st)
-    # Each pixel belongs to the half of its nearest kept match.
-    nearest = cKDTree(src).query(grid_px)[1].reshape(h, w)
-    pixel_half = parity[nearest]
-    tiles = _tiles(yy, xx, w)
-    erode = np.ones((_CHECK_ERODE, _CHECK_ERODE), bool)
+    f = _CheckFrame(fixed, moving, pxf, rel, mt_warp, src, cfg)
 
-    def score(dst) -> tuple[tuple[tuple[float, float] | None, ...], float | None]:
+    def score(dst, keep: dict | None = None):
+        """``(halves, noise)``; with ``keep``, also what :func:`_harmful_matches` reads (the
+        frame, each pixel's held-out moved face and where it was scored), when both halves
+        were fitted."""
         halves, noise = [], []
+        held = np.zeros_like(f.fixed_bp)
+        all_scored = np.zeros(f.fixed_bp.shape, bool)
+        fitted = 0
         for half in (0, 1):
-            train = parity == half
-            fill = None
-            if 4 <= train.sum() < len(train):
-                fill = _fit_fill(src[train], dst[train], pxf, pins_A, rho, cfg.omega_max)
-            if fill is None or not fill.accepted:
+            fill = _half_fill(f, src, dst, half, pins_A, rho, cfg)
+            if fill is None:
                 halves.append(None)
                 continue
-            moved_bp, moved_cover = align(grid_px - nodes.undo(mt_field + nodes.field(fill, pxf)))
-            scored = binary_erosion(usable & moved_cover, erode) & (pixel_half != half)
+            fitted += 1
+            moved_bp, ok = f.moved(fill)
+            scored = ok & (f.pixel_half != half)
+            held[scored] = moved_bp[scored]
+            all_scored |= scored
             if scored.sum() < _CHECK_MIN_PX:
                 halves.append(None)
                 continue
-            halves.append(_pair_ncc(fixed_bp[scored], still_bp[scored], moved_bp[scored]))
+            halves.append(_pair_ncc(f.fixed_bp[scored], f.still_bp[scored], moved_bp[scored]))
             noise.append(
                 _blocked_noise(
-                    fixed_bp[scored],
-                    still_bp[scored],
+                    f.fixed_bp[scored],
+                    f.still_bp[scored],
                     moved_bp[scored],
-                    [t[scored] for t in tiles],
+                    [t[scored] for t in f.tiles],
                     _CHECK_SEED + half,
                 )
             )
         both = len(noise) == 2 and all(x is not None for x in noise)
+        if keep is not None and fitted == 2:
+            keep.update(frame=f, held=held, scored=all_scored)
         return tuple(halves), (float(np.hypot(*noise)) / 2 if both else None)
 
     return score
+
+
+def _half_fill(f: _CheckFrame, src, dst, half: int, pins_A, rho, cfg) -> GuardedWarp | None:
+    """The fill fitted on one chessboard half of the matches alone; ``None`` where it cannot be
+    (fewer than 4 matches in the half, or the other half empty) or the guard refuses it."""
+    train = f.parity == half
+    if not 4 <= train.sum() < len(train):
+        return None
+    fill = _fit_fill(src[train], dst[train], f.pxf, pins_A, rho, cfg.omega_max)
+    return fill if fill is not None and fill.accepted else None
+
+
+def _ncc_by_label(a: np.ndarray, b: np.ndarray, label: np.ndarray, n: int) -> np.ndarray:
+    """The correlation of ``a`` and ``b`` over the pixels of each label ``0 .. n-1`` (0 for a
+    label without pixels or with a flat side)."""
+    a, b = a.astype(np.float64), b.astype(np.float64)
+    sums = np.stack(
+        [
+            np.bincount(label, weights=c, minlength=n)
+            for c in (np.ones_like(a), a, b, a * a, b * b, a * b)
+        ],
+        axis=-1,
+    )
+    sums[:, 0] = np.maximum(sums[:, 0], 1.0)
+    return _ncc_of_sums(sums)
+
+
+def _neighbour_groups(src: np.ndarray, marked: np.ndarray) -> list[np.ndarray]:
+    """The marked matches, grouped where they are neighbours (an edge of the Delaunay
+    triangulation of all matches); each marked match alone when there is no triangulation."""
+    parent = np.arange(len(src))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    try:
+        simplices = Delaunay(src).simplices
+    except (QhullError, ValueError):
+        simplices = np.zeros((0, 3), int)
+    for i, j in np.vstack([simplices[:, [0, 1]], simplices[:, [1, 2]], simplices[:, [0, 2]]]):
+        if marked[i] and marked[j]:
+            parent[root(i)] = root(j)
+    groups: dict[int, list[int]] = {}
+    for i in np.flatnonzero(marked):
+        groups.setdefault(root(i), []).append(i)
+    return [np.array(g) for g in groups.values()]
+
+
+def _harmful_matches(kept: dict, src: np.ndarray, warp: GuardedWarp) -> np.ndarray:
+    """The matches of the regions where a kept fill does harm: ``[n]`` booleans, from what the
+    held-out check of the fill's own matches kept (``score(dst, keep)`` of
+    :func:`_held_out_scorer`; none flagged where it kept nothing).
+
+    A region is a group of neighbouring matches (:func:`_neighbour_groups`) whose areas (the
+    pixels nearest to each) agree worse with the kept fill ``warp`` than without it. The fill was
+    fitted there, so that alone proves nothing; the region does harm only when the held-out
+    fills (each half fitted alone and scored on the other half's pixels, as the check scores
+    them) also lose there by more than :data:`_CHECK_Z` times the noise of that loss, measured
+    as the check measures its own (:func:`_blocked_noise`). A region too small to measure the
+    noise in (fewer than :data:`_CHECK_MIN_PX` pixels or :data:`_CHECK_MIN_TILES` tiles) is left
+    as it is, and so is one whose noise is not positive.
+    """
+    n = len(src)
+    harmful = np.zeros(n, bool)
+    if not kept:
+        return harmful
+    f, held, scored = kept["frame"], kept["held"], kept["scored"]
+    kept_bp, kept_ok = f.moved(warp)
+    label = f.nearest[kept_ok]
+    loses = _ncc_by_label(f.fixed_bp[kept_ok], kept_bp[kept_ok], label, n) < _ncc_by_label(
+        f.fixed_bp[kept_ok], f.still_bp[kept_ok], label, n
+    )
+    for members in _neighbour_groups(src, loses):
+        area = np.isin(f.nearest, members) & scored
+        if area.sum() < _CHECK_MIN_PX:
+            continue
+        without, with_fill = _pair_ncc(f.fixed_bp[area], f.still_bp[area], held[area])
+        noise = _blocked_noise(
+            f.fixed_bp[area],
+            f.still_bp[area],
+            held[area],
+            [t[area] for t in f.tiles],
+            _CHECK_SEED,
+        )
+        if noise is not None and noise > 0 and with_fill - without < -_CHECK_Z * noise:
+            harmful[members] = True
+    return harmful
 
 
 def _scrambled(src: np.ndarray, dst: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -999,7 +1135,10 @@ def _fill_cut(
     it measured. A fill that gains on its held-out halves is compared with
     :data:`_NULL_FILLS` fills fitted to scrambled matches (:func:`_scrambled`, seeded by ``seed``,
     the cut's index, so a run repeats with any number of workers) and kept where its score passes
-    its bar (:attr:`FillDetail.passes`).
+    its bar (:attr:`FillDetail.passes`). Where the kept fill does harm (:func:`_harmful_matches`),
+    those matches become pins and the fill is refitted once without them; the refit replaces it
+    when the guard accepts it and at least 4 matches remain, and the detail counts them
+    (:attr:`FillDetail.pinned`).
 
     :param pins_A: the points (Å, the lower section's frame) where the fill must be zero: both
         ends of the cut's chained joins; ``None`` pins every microtubule end of both faces.
@@ -1046,7 +1185,8 @@ def _fill_cut(
     if not warp.accepted:
         return warp, FillOutcome.REFUSED, detail
     score = _held_out_scorer(fixed, moving, pxf, rel, mt_warp, src, pins_A, rho, cfg)
-    halves, noise = score(dst)
+    kept: dict = {}
+    halves, noise = score(dst, kept)
     detail = replace(detail, halves=halves, noise=noise)
     if detail.z is None or detail.z <= 0:  # no gain: no bar can pass it
         return None, FillOutcome.NOT_BETTER, detail
@@ -1056,9 +1196,18 @@ def _fill_cut(
         got = FillDetail(0, 0, *score(_scrambled(src, dst, rng)))
         null_z.append(got.z if got.z is not None else 0.0)  # not scored: not applied, no gain
     detail = replace(detail, null_z=tuple(null_z))
-    if detail.passes:
-        return warp, FillOutcome.FILLED, detail
-    return None, FillOutcome.NOT_BETTER, detail
+    if not detail.passes:
+        return None, FillOutcome.NOT_BETTER, detail
+    # Where the kept fill does harm, it is held at zero: those matches become pins, and the
+    # fill is refitted once (kept as it was when fewer than 4 matches would remain, or the guard
+    # refuses the refit).
+    harmful = _harmful_matches(kept, src, warp)
+    if harmful.any() and (~harmful).sum() >= 4:
+        held_at = np.vstack([pins_A, src[harmful] * pxf])
+        refit = _fit_fill(src[~harmful], dst[~harmful], pxf, held_at, rho, cfg.omega_max)
+        if refit is not None and refit.accepted:
+            warp, detail = refit, replace(detail, pinned=int(harmful.sum()))
+    return warp, FillOutcome.FILLED, detail
 
 
 def _join_pins(top, bottom, rel: Pose, joins) -> np.ndarray:
@@ -1143,8 +1292,9 @@ def image_residual_warps(
         ``None`` turns the test off.
     :param joins: per interface, the ``(reference id, moving id)`` of its chained joins
         (extra items, such as a cost, are ignored; empty at a cut that is not chained). The
-        fill is held at zero at both ends of each, so the export keeps the pair joined; a pair
-        whose ends the fill does not find at the faces is skipped. ``None`` holds the fill at
+        fill is held at zero at both ends of each, so the export keeps the pair joined (exactly
+        on the guard's first rung only, see the module notes); a pair whose ends the fill does
+        not find at the faces is skipped. ``None`` holds the fill at
         zero at every microtubule end of both faces.
     :param faces: the faces already read by :func:`read_faces` with the same ``n_slices`` and
         ``proj_downscale``; ``None`` reads them here.

@@ -509,6 +509,21 @@ def test_shift_vote_finds_a_planted_shift():
     assert ratio >= core._VOTE_MIN_PEAK
 
 
+def test_shift_vote_is_not_pulled_to_one_side():
+    # Tight offsets all fall in one bin, so the nine 3x3 sums around it tie: the shift must
+    # still come out at the votes, not at the neighbour bin a tie-break happens to pick.
+    rng = np.random.default_rng(1)
+    errors = []
+    for _ in range(40):
+        ref = rng.uniform(-10000.0, 10000.0, size=(40, 2))
+        shift = rng.uniform(-3000.0, 3000.0, 2)
+        got, _ = core._shift_vote(ref, ref - shift + rng.normal(0.0, 5.0, ref.shape))
+        errors.append(got - shift)
+    errors = np.array(errors)
+    assert np.abs(errors).max() <= core._VOTE_BIN_A / 2 + 20.0
+    assert np.all(np.abs(errors.mean(axis=0)) < 15.0)
+
+
 def test_shift_vote_needs_enough_offsets():
     ref = np.array([[0.0, 0.0], [500.0, 0.0], [0.0, 500.0]])
     assert core._shift_vote(ref, ref + 50.0) == (None, 0.0)

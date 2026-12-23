@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pandorica Stitch Workflow</title>
-<meta name="claude:search" content="A step-by-step explainer of how the Pandorica 1.17.0 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows eleven numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
+<meta name="claude:search" content="A step-by-step explainer of how the Pandorica 1.18.0 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows eleven numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Schibsted+Grotesk:wght@600;700;800&display=swap">
@@ -243,10 +243,10 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
 <div class="page">
 
 <header class="top">
-  <p class="version">Pandorica 1.17.0, the stitcher</p>
+  <p class="version">Pandorica 1.18.0, the stitcher</p>
   <h1>The stitching workflow, step by step</h1>
   <p class="lede">Pandorica takes a stack of serial-section tomograms and returns one volume and one microtubule network. This page follows one run of <code>pandorica stitch</code> from the input folder to the output files. For every step it says what we do, how we do it and which numbers we use.</p>
-  <p class="small muted">Describes version 1.17.0 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
+  <p class="small muted">Describes version 1.18.0 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
 </header>
 
 <div class="layout">
@@ -876,7 +876,7 @@ my_stack/                       the same with MRC and IMOD
       <ul>
         <li><strong>When.</strong> The share of paired tips in the first pass of step 5, or the share of joined tips after step 6, is under 30%, or the image step found too few agreeing patches to trust its pose (its shift was dropped). There a wrong pose need not pair few tips: on evenly spread, straight microtubules a rotation 78&deg; off still paired half of them.</li>
         <li><strong>What.</strong> The rotation is estimated again from the tips alone, with a point-matching method (Coherent Point Drift) started from 12 different angles. A rigid move is then fitted from the pairs.</li>
-        <li><strong>The shift vote.</strong> A right rotation can still sit far off to one side. Every offset between an upper and a lower tip within 15,000 Å is counted in bins of 100 Å. A peak at least 3 times the background, away from zero, gives a shift on which many tips agree. This is only a first filter: two unrelated faces pass it too, and what decides is whether the moved pose then joins clearly more tips. The image pose and the microtubule pose are each tried once more, moved by it.</li>
+        <li><strong>The shift vote.</strong> A right rotation can still sit far off to one side. Every offset between an upper and a lower tip within 15,000 Å is counted in bins of 100 Å. A peak at least 3 times the background, away from zero, gives a shift on which many tips agree: the centre of the votes in the 3 × 3 bins around it. This is only a first filter: two unrelated faces pass it too, and what decides is whether the moved pose then joins clearly more tips. The image pose and the microtubule pose are each tried once more, moved by it.</li>
         <li><strong>Kept if.</strong> Each candidate goes through steps 5 and 6. The best one is kept when it joins more of the tips than the image pose does, by at least 10 percentage points, and makes at least 4 joins. A voted shift must also beat the pose it was moved from by 5 points.</li>
         <li><strong>The stretch.</strong> The image's stretch is lost with the old pose. With at least 12 pairs a stretch is fitted from the microtubules. It is tried only where it predicts joins it was not fitted on better than rotation and shift alone, and kept when the pairing does not get worse.</li>
       </ul>
@@ -933,8 +933,9 @@ my_stack/                       the same with MRC and IMOD
       <li><strong>Mask the microtubule area.</strong> Every tip of both faces, grown by 24 px, marks where the microtubules already hold the alignment.</li>
       <li><strong>Match patches outside the mask.</strong> On a grid of 16 × 16 cells, find where each patch of the upper face lies on the lower one. A match is kept only if its correlation peak stands at least 4 standard deviations above the median of its map.</li>
       <li><strong>Check the matches.</strong> The whole-face shift, rotation, scale and shear are taken out, and each match is compared with its 8 nearest matches. It disagrees when it lies more than 3 times further from their median than they do, allowing 2 px of noise, or when its peak sits on the edge of the search region. Such a match is left out: a few false matches can pull the smooth fit far from the rest. Matches whose windows nearly coincide count as one.</li>
-      <li><strong>Fit a second guarded warp</strong> from the matches that are left, with both tips of every join of step 8 added as points that must not move. The fill is therefore zero at the joins, and the two warps add up without working against each other.</li>
+      <li><strong>Fit a second guarded warp</strong> from the matches that are left, with both tips of every join of step 8 added as points held at zero. So the fill is meant to be zero at the joins, and the two warps add up without working against each other. The points are held exactly only when the fill needs no smoothing; a smoother fill smooths them too and can move a joined tip (a known issue).</li>
       <li><strong>Keep the fill only if it helps.</strong> The cells are split like a chessboard. A fill fitted on the matches of one colour must make the face agree better on the cells of the other colour, by more than 1.645 times the noise, and by more than 4 fills fitted to the same matches with their directions scrambled reach at the same cut (their mean plus a margin). Otherwise the cut gets no fill (<code>not shown to help</code>).</li>
+      <li><strong>Hold it at zero where it harms.</strong> A kept fill can still spoil one part of the face. Groups of neighbouring matches whose areas agree worse with the kept fill, where the half-fits also lose by more than 1.645 times the noise of that loss, become points held at zero, and the fill is fitted once more (kept as it was if the guard refuses the new fit).</li>
     </ol>
     <p>The sizes below are those of the 23.2 Å stacks, which the step was tuned on. On other stacks the window, the search radius, the mask, the noise allowance of the check and the depth of the face picture are scaled so that they cover the same physical size (on the 25.72 Å stacks: 9 slices, 58, 58 and 22 px); the 16 × 16 cells stay. With fewer than 4 matches a cut gets no fill, and so does a cut whose face is smaller than one window and its search on both sides, which happens only with a small field of view at fine pixels. The patches are compared by normalised cross-correlation unless <code>--method</code> says otherwise: <code>grad</code> compares edges, and <code>mi</code> uses mutual information and takes about twice as long.</p>
   </div>
@@ -1132,7 +1133,7 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
   <p>A stitch can be scored against a ground truth: the same stack, stitched and corrected by a person.</p>
 <pre>pandorica score path/to/sections/stitched_output SerialSectionStack.am --data path/to/sections</pre>
   <p>The command sorts every join the stitcher made into one of five kinds: correct, ignored (it touches a piece the curator deleted), wrong partner, unmatched end (the curator marked that tip as having no partner) and no evidence. From these it reports three numbers. Recall is the share of the curated joins that were found. Precision is the share of the stitcher's joins that are curated ones. F1 combines the two.</p>
-  <p>So far there is one ground truth: five sections, stitched with the Amira Serial Section Aligner, corrected by hand and reviewed by an expert. It holds 1,226 joins. On it, version 1.17.0 finds 1,199 of them and misses 27 (recall 0.98, F1 0.94). About nine in ten of the joins it makes are curated ones; most of the others go to pieces the curator deleted. The scores of each version are in the change log.</p>
+  <p>So far there is one ground truth: five sections, stitched with the Amira Serial Section Aligner, corrected by hand and reviewed by an expert. It holds 1,226 joins. On it, version 1.18.0 finds 1,199 of them and misses 27 (recall 0.98, F1 0.94). About nine in ten of the joins it makes are curated ones; most of the others go to pieces the curator deleted. The scores of each version are in the change log.</p>
   <p class="small muted">Default path, measured with <code>pandorica score</code>. One curated stack is a small test. The numbers say that the method works on this kind of data. They do not say that every stack will look the same.</p>
 </section>
 
@@ -1221,7 +1222,7 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
     <div><dt>Recall, precision, F1</dt><dd>The share of true joins found, the share of made joins that are true, and one number that combines both.</dd></div>
   </dl>
   <footer>
-    <p>Written from the code of pandorica 1.17.0 on 22 December 2026.</p>
+    <p>Written from the code of pandorica 1.18.0 on 22 December 2026.</p>
     <p>For every default in one table and the evidence behind each design choice, see <code>docs/stitch-map.html</code>. For a shorter tour without numbers, see <code>pandorica/stitch/HOW_IT_WORKS.md</code>. For what changed in each version, see <code>CHANGELOG.md</code>.</p>
   </footer>
 </section>

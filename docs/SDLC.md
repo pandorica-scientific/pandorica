@@ -2,7 +2,7 @@
 
 This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
 release on PyPI, which checks it passes on the way, and where each record of it is kept. It
-describes the process as it ran for 1.8.0 to 1.17.0.
+describes the process as it ran for 1.8.0 to 1.18.0.
 
 ## Who does what
 
@@ -97,6 +97,19 @@ dropped by the maintainer. A production scan then removed what no run reaches, a
 were checked against the code once more. A review comment on the pull request was checked claim by
 claim before anything was changed; what it got wrong was answered in the pull request.
 
+1.18.0 began with the five items 1.17.0 left for the maintainer. Two investigators, each given one
+area (the image fill; the pose rescue and its shift vote), studied the items on single cuts, with
+each cut's exact inputs dumped and checked to reproduce its recorded outcome, and reported what to
+build and what not, with numbers; the contrast item was measured over all 101 cuts. Their findings
+were checked against their own output files before use, and one proposal was changed before it was
+built (it marked the wrong matches). Each change then went through the same full check, alone: one
+came out better and was kept (a refactor of it came out identical); one came out mixed and waits as
+a patch; one came out worse again, for a single fragile fill, and the maintainer kept it. Then two
+fresh reviewers on another model (Fable) than the one that built the code read the release: one the
+code, running both changes on synthetic faces, and one the documents against the code and the
+measured results. One code fix (no verdict on a zero noise) had its own full check; the documents'
+findings, numbers that did not match their source among them, were corrected.
+
 ## Branches and versions
 
 ```mermaid
@@ -139,6 +152,11 @@ gitGraph
     commit id: "docs and clean-up 1.17.0"
     commit id: "review comment fixes"
     commit id: "maintainer's decisions"
+    checkout main
+    merge release-1.17.0 id: "1.17.0 on PyPI"
+    branch release-1.18.0
+    checkout release-1.18.0
+    commit id: "open items measured (EXP-023), 1.18.0"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
