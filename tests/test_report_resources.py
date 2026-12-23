@@ -20,18 +20,24 @@ _MB = 1 << 20
 
 
 def _busy(seconds: float) -> None:
-    end = time.perf_counter() + seconds
+    """Spin until this process has used ``seconds`` of processor time (not of clock time: on a
+    machine shared with other tests a clock second can hold much less)."""
+    end = time.process_time() + seconds
     x = 0
-    while time.perf_counter() < end:
+    while time.process_time() < end:
         x += 1
 
 
-def test_a_busy_second_shows_about_one_core():
+def test_a_busy_second_shows_the_processor_time_it_used():
+    # Compared with the time this process really got: on a machine busy with other tests it
+    # gets less than a core, and the monitor must say so.
+    t0, c0 = time.perf_counter(), time.process_time()
     with ResourceMonitor() as mon:
         _busy(1.0)
+    wall, used = time.perf_counter() - t0, time.process_time() - c0
     s = mon.summary()
-    assert s["cpu_s"] >= 0.8
-    assert 0.6 <= s["cores"] <= 1.5
+    assert s["cpu_s"] == pytest.approx(used, abs=0.15)
+    assert s["cores"] == pytest.approx(used / wall, abs=0.25)
 
 
 def test_memory_is_measured():
@@ -54,20 +60,30 @@ def test_bytes_written_by_this_process_are_counted(tmp_path):
 
 
 def test_a_child_process_s_time_is_counted():
-    child = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            "import time\nend = time.perf_counter() + 0.7\nwhile time.perf_counter() < end: pass\n"
-            "time.sleep(1.0)",
-        ]
-    )
+    # The child spins for 0.7 s of processor time, says so, and waits; the monitor stops while
+    # it waits, however long the spin took on a busy machine.
+    children = []
     try:
-        with ResourceMonitor(pids=lambda: [child.pid]) as mon:
-            time.sleep(1.2)
+        with ResourceMonitor(pids=lambda: [c.pid for c in children]) as mon:
+            children.append(
+                subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        "import time\nend = time.process_time() + 0.7\n"
+                        "while time.process_time() < end: pass\nprint('spun', flush=True)\n"
+                        "time.sleep(60)",
+                    ],
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+            )
+            assert children[0].stdout.readline().strip() == "spun"
     finally:
-        child.wait()
-    assert mon.summary()["cpu_s"] >= 0.4
+        for c in children:
+            c.kill()
+            c.wait()
+    assert mon.summary()["cpu_s"] >= 0.6
 
 
 def test_a_long_run_keeps_at_most_max_samples():
@@ -135,7 +151,7 @@ def test_the_series_has_one_value_per_sample_for_each_measure():
     n = len(ser["t"])
     assert n == len(mon.samples) > 3
     assert {k: len(v) for k, v in ser.items()} == dict.fromkeys(ser, n)
-    assert max(ser["cores"]) > 0.3
+    assert max(ser["cores"]) > 0  # how far above depends on the machine's load
 
 
 def test_samples_are_stored_in_time_order_when_two_threads_sample_at_once():

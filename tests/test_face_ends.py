@@ -14,6 +14,7 @@ must give byte-identical results.
 
 import copy
 import pickle
+from dataclasses import FrozenInstanceError
 
 import numpy as np
 import pytest
@@ -147,13 +148,6 @@ def test_moved_equals_moving_one_end_at_a_time(pose):
     )
 
 
-def test_moved_does_not_change_the_original():
-    ends = face_endpoints(_random_graph(np.random.default_rng(6)), "top")
-    before = ends.pos.copy()
-    ends.moved(make_pose(30.0, 100.0, 100.0))
-    np.testing.assert_array_equal(ends.pos, before)
-
-
 def test_index_of_finds_each_id():
     ends = face_endpoints(_random_graph(np.random.default_rng(7)), "top")
     rows = [len(ends) - 1, 0, len(ends) // 2]
@@ -176,12 +170,17 @@ def test_with_xy_replaces_only_the_in_plane_position():
 
 
 def _all_arrays(ends: FaceEnds):
-    return {name: getattr(ends, name) for name in ("ids", "end", "pos", "dir", "zgap", "xy")}
+    names = ("ids", "end", "pos", "dir", "zgap", "xy", "trace")
+    return {name: getattr(ends, name) for name in names}
 
 
 def test_face_ends_cannot_be_changed_in_place():
-    # ``xy`` is cached from ``pos``: a write to ``pos`` would leave it stale.
-    ends = face_endpoints(_random_graph(np.random.default_rng(3), n_mt=20), "top")
+    # ``xy`` is cached from ``pos``: a write to ``pos`` would leave it stale. What is made from
+    # the ends (``moved`` and the rest) are new ends; the ends stay as they were.
+    ends = face_endpoints(_random_graph(np.random.default_rng(3), n_mt=20), "top", with_trace=True)
+    with pytest.raises(FrozenInstanceError):
+        ends.pos = ends.pos.copy()
+    before = {name: array.copy() for name, array in _all_arrays(ends).items()}
     made = {
         "face_endpoints": ends,
         "take": ends.take([2, 0]),
@@ -197,6 +196,8 @@ def test_face_ends_cannot_be_changed_in_place():
             with pytest.raises(ValueError, match="read-only"):
                 array[...] = 0
             assert not array.flags.writeable, (how, name)
+    for name, array in _all_arrays(ends).items():
+        np.testing.assert_array_equal(array, before[name], err_msg=name)
 
 
 def test_face_ends_keep_their_own_copy_of_the_given_arrays():

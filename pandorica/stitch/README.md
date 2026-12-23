@@ -670,7 +670,7 @@ data it does not hold is one line, `needs data the bundle does not hold: …`, a
 on. Everything, each replay's record included, goes to `OUT/bench.json`; `--json` prints it.
 
 ```bash
-pandorica bench ~/cases               # writes ~/cases/bench_1.18.0_<date>_<time>/
+pandorica bench ~/cases               # writes ~/cases/bench_1.18.1_<date>_<time>/
 pandorica bench ~/cases --against ~/cases/bench_1.17.0_2026-12-22_1012
 ```
 

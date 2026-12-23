@@ -11,12 +11,7 @@ import pytest
 from pathlib import Path
 
 from pandorica.io._raw import RawVolume
-from pandorica.io.amira import (
-    AmiraFormatError,
-    LazyAmiraVolume,
-    read_amira_volume,
-    write_amira_volume_streamed,
-)
+from pandorica.io.amira import AmiraFormatError, AmiraVolumeWriter, LazyAmiraVolume
 
 _TYPES = {"byte": "u1", "sbyte": "i1", "short": "i2", "ushort": "u2", "float": "f4"}
 
@@ -58,41 +53,25 @@ def _ramp(dt, shape=(3, 5, 6)):
     return np.linspace(info.min, info.max, n).astype(dt).reshape(shape)
 
 
-@pytest.mark.parametrize("type_name", ["short", "ushort", "float"])
-def test_reads_16bit_and_float_little_endian(tmp_path, type_name):
+@pytest.mark.parametrize(
+    "type_name, kw",
+    [
+        ("short", {}),
+        ("ushort", {}),
+        ("float", {}),
+        ("short", {"banner": "# AmiraMesh BINARY 2.1", "big": True}),
+        ("ushort", {"banner": "# Avizo BINARY-LITTLE-ENDIAN 2.1"}),
+        ("float", {"banner": "# Avizo BINARY 2.1", "big": True}),
+        ("float", {"field": "ScalarField"}),
+    ],
+    ids=["short", "ushort", "float", "big-endian", "avizo", "avizo-big-endian", "field-name"],
+)
+def test_reads_each_type_banner_and_byte_order(tmp_path, type_name, kw):
     data = _ramp(_TYPES[type_name])
-    v = LazyAmiraVolume(_amira(tmp_path / "v.am", data, type_name))
-    assert v.dtype == np.dtype(_TYPES[type_name]) and v.dtype.isnative
-    np.testing.assert_array_equal(v[:], data)
-    np.testing.assert_array_equal(read_amira_volume(v.path)[0], data)
-
-
-def test_reads_big_endian_short_as_native(tmp_path):
-    data = _ramp("i2")
-    p = _amira(tmp_path / "v.am", data, "short", banner="# AmiraMesh BINARY 2.1", big=True)
-    v = LazyAmiraVolume(p)
-    assert v.dtype == np.dtype("int16") and v.dtype.isnative
+    v = LazyAmiraVolume(_amira(tmp_path / "v.am", data, type_name, **kw))
+    assert v.dtype == data.dtype and v.dtype.isnative  # big-endian files read as native
     np.testing.assert_array_equal(v[:], data)
     np.testing.assert_array_equal(v[1], data[1])
-    np.testing.assert_array_equal(read_amira_volume(p)[0], data)
-
-
-def test_reads_avizo_banner(tmp_path):
-    data = _ramp("u2")
-    p = _amira(tmp_path / "v.am", data, "ushort", banner="# Avizo BINARY-LITTLE-ENDIAN 2.1")
-    np.testing.assert_array_equal(LazyAmiraVolume(p)[:], data)
-
-
-def test_reads_avizo_big_endian(tmp_path):
-    data = _ramp("f4")
-    p = _amira(tmp_path / "v.am", data, "float", banner="# Avizo BINARY 2.1", big=True)
-    np.testing.assert_array_equal(LazyAmiraVolume(p)[:], data)
-
-
-def test_reads_field_name_other_than_data(tmp_path):
-    data = _ramp("f4")
-    p = _amira(tmp_path / "v.am", data, "float", field="ScalarField")
-    np.testing.assert_array_equal(LazyAmiraVolume(p)[:], data)
 
 
 def test_sbyte_still_shifted_to_uint8(tmp_path):
@@ -102,31 +81,19 @@ def test_sbyte_still_shifted_to_uint8(tmp_path):
     np.testing.assert_array_equal(v[:], (data.astype(np.int16) + 128).astype(np.uint8))
 
 
-def test_refuses_label_field(tmp_path):
-    data = np.zeros((2, 3, 4), np.uint8)
-    p = _amira(tmp_path / "v.am", data, "byte", field="Labels")
-    with pytest.raises(AmiraFormatError, match="label"):
-        LazyAmiraVolume(p)
-
-
-def test_refuses_materials_block(tmp_path):
-    data = np.zeros((2, 3, 4), np.uint8)
-    p = _amira(tmp_path / "v.am", data, "byte", extra="Materials {\n    Exterior {\n    }\n}\n\n")
-    with pytest.raises(AmiraFormatError, match="label"):
-        LazyAmiraVolume(p)
-
-
-def test_refuses_two_lattices(tmp_path):
-    data = np.zeros((2, 3, 4), np.uint8)
-    p = _amira(tmp_path / "v.am", data, "byte", extra="Lattice { float Other } @2\n")
-    with pytest.raises(AmiraFormatError, match="more than one"):
-        LazyAmiraVolume(p)
-
-
-def test_refuses_compressed_lattice(tmp_path):
-    data = np.zeros((2, 3, 4), np.uint8)
-    p = _amira(tmp_path / "v.am", data, "byte", lattice_suffix="(HxZip,1234)")
-    with pytest.raises(AmiraFormatError, match="compressed"):
+@pytest.mark.parametrize(
+    "kw, match",
+    [
+        ({"field": "Labels"}, "label"),
+        ({"extra": "Materials {\n    Exterior {\n    }\n}\n\n"}, "label"),
+        ({"extra": "Lattice { float Other } @2\n"}, "more than one"),
+        ({"lattice_suffix": "(HxZip,1234)"}, "compressed"),
+    ],
+    ids=["label-field", "materials-block", "two-lattices", "compressed"],
+)
+def test_refuses_anything_but_one_plain_lattice(tmp_path, kw, match):
+    p = _amira(tmp_path / "v.am", np.zeros((2, 3, 4), np.uint8), "byte", **kw)
+    with pytest.raises(AmiraFormatError, match=match):
         LazyAmiraVolume(p)
 
 
@@ -174,10 +141,9 @@ def test_raw_volume_short_file(tmp_path):
 )
 def test_writer_states_type(tmp_path, dt, name):
     data = _ramp(dt)
-    slab = tmp_path / "slab.dat"
-    slab.write_bytes(data.astype("<" + dt).tobytes())
     p = str(tmp_path / "out.am")
-    write_amira_volume_streamed(p, [str(slab)], data.shape, 10.0, dtype=np.dtype(dt))
+    with AmiraVolumeWriter(p, data.shape, 10.0, dtype=np.dtype(dt)) as w:
+        w.write(data.astype("<" + dt))
     head = Path(p).read_bytes()[:4000].decode("latin-1")
     assert f"Lattice {{ {name} Data }} @1" in head
     assert f" {name}, uniform coordinates" in head
@@ -188,10 +154,9 @@ def test_writer_states_type(tmp_path, dt, name):
 
 def test_writer_byte_header_unchanged(tmp_path):
     data = np.zeros((2, 3, 4), np.uint8)
-    slab = tmp_path / "slab.dat"
-    slab.write_bytes(data.tobytes())
     p = str(tmp_path / "out.am")
-    write_amira_volume_streamed(p, [str(slab)], data.shape, 10.0)
+    with AmiraVolumeWriter(p, data.shape, 10.0) as w:
+        w.write(data)
     head = Path(p).read_bytes().split(b"\n@1\n")[0].decode("utf-8").splitlines()
     head = [ln for ln in head if not ln.startswith("# pandorica v")]
     assert head == [

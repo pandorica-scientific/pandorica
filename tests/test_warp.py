@@ -47,19 +47,13 @@ def test_refuses_vortex_foldover():
     src = _grid_xy()
     d = syn.vortex(center=(0.0, 0.0), strength=5.0, radius=3.0)
     dst = d.apply_xy(src)
+    unguarded = warp.fit_guarded_warp(src, dst, smoothings=(0.0,))
+    assert unguarded.certificate.min_det_j < 0.0, "test setup: at smoothing 0 the field folds"
     # Bounded smoothing ladder: a genuine foldover cannot be made safe without
     # destroying the fit, so the warp must be rejected, not silently applied.
     w = warp.fit_guarded_warp(src, dst, smoothings=(0.0, 0.5, 2.0))
     assert not w.accepted
     assert not w.certificate.passed
-
-
-def test_unguarded_vortex_field_folds():
-    """Sanity: at smoothing 0 the vortex correspondences do produce det J < 0."""
-    src = _grid_xy()
-    dst = syn.vortex((0.0, 0.0), strength=5.0, radius=3.0).apply_xy(src)
-    w = warp.fit_guarded_warp(src, dst, smoothings=(0.0,))
-    assert w.certificate.min_det_j < 0.0
 
 
 # --------------------------------------------------------------------------- #
@@ -79,10 +73,12 @@ def _local_swirl(n_out=8, jump=4.0):
 
 
 def test_softening_passes_a_few_conflicting_joins():
+    # Both fits go through WarpSettings, which must pass the softening on.
     src, dst, near = _local_swirl()
-    plain = warp.fit_guarded_warp(src, dst, omega_max=0.2)
+    settings = warp.WarpSettings(omega_max=0.2)
+    plain = settings.fit(src, dst, None)
     assert not plain.accepted and plain.softened == 0, "test setup: the ladder refuses it"
-    soft = warp.fit_guarded_warp(src, dst, omega_max=0.2, soften=True)
+    soft = settings.fit(src, dst, None, soften=True)
     assert soft.accepted and soft.certificate.passed
     assert 0 < soft.softened <= len(near)
     assert soft.smoothing == 100.0
@@ -134,13 +130,6 @@ def test_softening_needs_a_smoothing_to_raise():
     src, dst, _ = _local_swirl()
     w = warp.fit_guarded_warp(src, dst, smoothings=(0.0,), omega_max=0.2, soften=True)
     assert not w.accepted and w.softened == 0
-
-
-def test_warp_settings_pass_softening_on():
-    src, dst, _ = _local_swirl()
-    settings = warp.WarpSettings(omega_max=0.2)
-    assert not settings.fit(src, dst, None).accepted
-    assert settings.fit(src, dst, None, soften=True).accepted
 
 
 # --------------------------------------------------------------------------- #

@@ -37,6 +37,8 @@ from tests.share_helpers import (
     make_demo_stack,
     run_case,
     sharing_set_up,
+    small_case_at_downscale_two,
+    small_stack,
 )
 from tests.test_cli_refine import _graph_stack
 
@@ -66,8 +68,9 @@ def _no_recorder_left():
 
 @pytest.fixture(scope="module")
 def small(tmp_path_factory):
-    """The 256 px demo: its joins are not the true ones, but every step runs (failure paths)."""
-    return make_demo_stack(tmp_path_factory.mktemp("small") / "in", "mrc")
+    """The session's 256 px demo stack, read only (``tests/share_helpers.py``): its joins are
+    the true ones, but its image steps fail; every step runs (failure paths)."""
+    return small_stack(tmp_path_factory)
 
 
 # --------------------------------------------------------------------------- #
@@ -197,31 +200,12 @@ def _fail_record(monkeypatch, error: BaseException) -> None:
     monkeypatch.setattr(st, "write_stitch_record", boom)
 
 
-def test_a_run_that_fails_in_the_export_leaves_a_failed_bundle(tmp_path, monkeypatch, small):
-    out = tmp_path / "out"
-    out.mkdir()
-    stale = out / "stitch_record.json"  # an earlier run's record: not this run's
-    stale.write_text("{}", encoding="utf-8")
-    os.utime(stale, (1_600_000_000, 1_600_000_000))
-    _fail_record(monkeypatch, RuntimeError("the record could not be written"))
-    with pytest.raises(RuntimeError, match=r"^the record could not be written$") as info:
-        run_case(small, out, share=True)
-    facts = info.value.share_bundle
-    path = Path(facts["path"])
-    assert facts["status"] == "failed" and facts["bytes"] == path.stat().st_size
-    assert [p.name for p in out.glob("pandorica_case_*")] == [path.name]  # no .partial
-    with Bundle(path) as b:
-        m = b.manifest
-        assert m["status"] == "failed"
-        assert {"read", "quarter", "full"} <= {a["kind"] for a in m["arrays"]}
-        log = b.read_bytes("run/stitch_log.txt").decode("utf-8")
-        assert "--- Stopped ---" in log and "RuntimeError: the record could not be written" in log
-        assert "--- Case bundle ---" in log and "  status   : failed" in _lines(log)
-        assert "run/stitched_spatialGraph.am" in b.names()
-        assert "run/stitch_record.json" not in b.names()
-
-
-def test_a_failed_bundle_keeps_its_own_files_whatever_the_clocks_say(tmp_path, monkeypatch, small):
+def test_a_run_that_fails_in_the_export_leaves_a_failed_bundle_with_its_own_files(
+    tmp_path, monkeypatch, small
+):
+    """The bundle of a run that fails as it writes the record holds this run's files and not
+    an earlier run's, whatever the clocks say: the earlier record is dated in the future and
+    this process's clock runs ahead of the output drive's."""
     out = tmp_path / "out"
     out.mkdir()
     stale = out / "stitch_record.json"  # an earlier run's, dated in the future (a clock ahead)
@@ -238,13 +222,22 @@ def test_a_failed_bundle_keeps_its_own_files_whatever_the_clocks_say(tmp_path, m
 
     monkeypatch.setattr(jn.RunJournal, "__init__", lagging)
     _fail_record(monkeypatch, RuntimeError("the record could not be written"))
-    with pytest.raises(RuntimeError) as info:
+    with pytest.raises(RuntimeError, match=r"^the record could not be written$") as info:
         run_case(small, out, share=True)
-    with Bundle(info.value.share_bundle["path"]) as b:
+    facts = info.value.share_bundle
+    path = Path(facts["path"])
+    assert facts["status"] == "failed" and facts["bytes"] == path.stat().st_size
+    assert [p.name for p in out.glob("pandorica_case_*")] == [path.name]  # no .partial
+    with Bundle(path) as b:
+        m = b.manifest
+        assert m["status"] == "failed"
+        assert {"read", "quarter", "full"} <= {a["kind"] for a in m["arrays"]}
         run = sorted(n for n in b.names() if n.startswith("run/"))
         log = b.read_bytes("run/stitch_log.txt").decode("utf-8")
+    # the graph written before the failure, and not the earlier run's record
     assert run == ["run/stitch_log.txt", "run/stitch_report.html", "run/stitched_spatialGraph.am"]
-    assert "--- Stopped ---" in log and "--- Case bundle ---" in log
+    assert "--- Stopped ---" in log and "RuntimeError: the record could not be written" in log
+    assert "--- Case bundle ---" in log and "  status   : failed" in _lines(log)
 
 
 def test_ctrl_c_leaves_a_stopped_bundle_and_sigterm_none(tmp_path, monkeypatch, small):
@@ -266,8 +259,15 @@ def test_ctrl_c_leaves_a_stopped_bundle_and_sigterm_none(tmp_path, monkeypatch, 
     assert block == ["  none     : the run was stopped by the system, the partial bundle deleted"]
 
 
-def test_downscale_two_leaves_the_full_boxes_out_with_a_note(tmp_path, small):
-    case = run_case(small, tmp_path / "out", share=True, downscale=2)
+@pytest.fixture(scope="module")
+def downscale_two(tmp_path_factory):
+    """The session's run of the 256 px stack with sharing at ``downscale=2``, read only
+    (``tests/share_helpers.py``; ``tests/test_share_replay.py`` replays it)."""
+    return small_case_at_downscale_two(tmp_path_factory)
+
+
+def test_downscale_two_leaves_the_full_boxes_out_with_a_note(downscale_two):
+    case = downscale_two
     with Bundle(case.bundle) as b:
         m = b.manifest
         assert m["status"] == "finished" and m["settings"]["downscale"] == 2
@@ -324,31 +324,28 @@ def test_a_disk_full_while_sharing_turns_sharing_off_and_the_run_finishes(
         assert Path(case.written[key]).read_bytes() == Path(plain.written[key]).read_bytes()
 
 
-@pytest.mark.parametrize("where", ["export hook", "read"])
-def test_a_warning_that_cannot_be_written_never_fails_the_run(tmp_path, monkeypatch, small, where):
+def test_a_warning_that_cannot_be_written_never_fails_the_run(tmp_path, monkeypatch, small):
     """The drive that is full for the bundle is full for the warning too: the run finishes and
-    no partial bundle is left, whether the export's guard or a read turned sharing off."""
-    real_warn, real_chunk = jn.RunJournal.warn, ArrayWriter.write_chunk
+    no partial bundle is left. The export's guard turns sharing off here: a warning that
+    escaped ``ReadRecorder.fail`` would reach the run from there. (A failed read reaches
+    ``ReadRecorder.fail`` twice, and the second call would hide such a warning; the disk-full
+    test above covers the read path.)"""
+    real_warn = jn.RunJournal.warn
+    tried: list[str] = []
 
     def warn(self, msg):
         if str(msg).startswith(LEFT_OUT):
+            tried.append(str(msg))
             raise OSError(errno.ENOSPC, "No space left on device")
         return real_warn(self, msg)
-
-    def full_disk(self, index, block):
-        if self.name.endswith("/full"):  # during the export, after the image steps
-            raise OSError(errno.ENOSPC, "No space left on device")
-        return real_chunk(self, index, block)
 
     def no_plan(self, *args, **kwargs):
         raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr(jn.RunJournal, "warn", warn)
-    if where == "read":
-        monkeypatch.setattr(ArrayWriter, "write_chunk", full_disk)
-    else:
-        monkeypatch.setattr(ShareHooks, "plan", no_plan)
+    monkeypatch.setattr(ShareHooks, "plan", no_plan)
     case = run_case(small, tmp_path / "out", share=True)
+    assert tried == [f"{LEFT_OUT}OSError: [Errno 28] No space left on device"]  # it was tried
     assert {"volume", "graph", "record"} <= set(case.written) and "bundle" not in case.written
     assert not list((tmp_path / "out").glob("pandorica_case_*"))  # nor a .partial
 
@@ -504,6 +501,10 @@ def test_the_cli_opens_the_form_after_a_finished_run_and_not_after_ctrl_c(monkey
     assert opened == [FORM_URL]
     assert re.search(r"upload +the upload form is open in your browser", res.output)
     assert re.search(r"size +31 MB", res.output) and BUNDLE in res.output
+    # the done panel's rows in this order
+    panel = res.output[res.output.index("─ done ─") :]
+    rows = [panel.index(f"│ {label} ") for label in ("log", "bundle", "size", "upload", "elapsed")]
+    assert rows == sorted(rows), panel
 
     res, opened = _command(monkeypatch, written, desktop=False)  # over SSH, a cluster
     assert opened == [] and f"open {FORM_URL} to upload the bundle" in res.output

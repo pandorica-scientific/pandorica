@@ -213,9 +213,7 @@ def test_slab_reads_equal_whole_read(tmp_path):
 
 
 def test_reads_imod_written_signed_bytes():
-    p = os.path.join(FIXTURES, "pattern_tif2mrc.mrc")
-    if not os.path.isfile(p):
-        pytest.skip("IMOD fixtures not made yet")
+    p = os.path.join(FIXTURES, "pattern_tif2mrc.mrc")  # made by IMOD's tif2mrc, committed
     h = read_mrc_header(p)
     assert h.imod_flags & 1  # IMOD wrote signed bytes
     v = LazyMrcVolume(p)
@@ -227,16 +225,15 @@ def test_reads_imod_written_signed_bytes():
 # writing
 # --------------------------------------------------------------------------- #
 def _write(tmp_path, data, px=12.5, **kw):
-    from pandorica.io.mrc import write_mrc_volume_streamed
+    """``data`` written in two slabs, as the export writes two sections."""
+    from pandorica.io.mrc import MrcVolumeWriter
 
     half = data.shape[0] // 2
-    slabs = []
-    for i, part in enumerate((data[:half], data[half:])):
-        sp = tmp_path / f"slab{i}.dat"
-        sp.write_bytes(np.ascontiguousarray(part.astype(part.dtype.newbyteorder("<"))).tobytes())
-        slabs.append(str(sp))
     p = str(tmp_path / "out.mrc")
-    write_mrc_volume_streamed(p, slabs, data.shape, px, dtype=data.dtype, **kw)
+    with MrcVolumeWriter(p, data.shape, px, dtype=data.dtype, **kw) as w:
+        for part in (data[:half], data[half:]):
+            w.write(np.ascontiguousarray(part.astype(part.dtype.newbyteorder("<"))))
+            w.end_slab()
     return p
 
 
@@ -290,10 +287,10 @@ def test_label_names_pandorica(tmp_path):
 
 
 def test_write_refuses_unsupported_type(tmp_path):
-    from pandorica.io.mrc import write_mrc_volume_streamed
+    from pandorica.io.mrc import MrcVolumeWriter
 
     with pytest.raises(ValueError, match="int32"):
-        write_mrc_volume_streamed(str(tmp_path / "o.mrc"), [], (1, 1, 1), 1.0, dtype=np.int32)
+        MrcVolumeWriter(str(tmp_path / "o.mrc"), (1, 1, 1), 1.0, dtype=np.int32)
 
 
 @needs_imod

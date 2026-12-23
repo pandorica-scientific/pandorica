@@ -4,8 +4,13 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-"""Image-fill settings from the pixel size (:mod:`pandorica.stitch.image_warp`)."""
+"""
+The image fill (:mod:`pandorica.stitch.image_warp`): its settings from the pixel size, its
+outcomes, the matches it drops, the joins it holds, and the image checks that keep a fill or a
+microtubule warp.
+"""
 
+import hashlib
 import warnings
 from functools import partial
 
@@ -16,7 +21,7 @@ import pytest
 
 from pandorica.stitch import image_warp as iw
 from pandorica.stitch.dataset import Dataset, Section
-from pandorica.stitch.match import disagreeing_matches
+from pandorica.stitch.match import block_match, disagreeing_matches
 from pandorica.stitch.transform.solver import IDENTITY
 from pandorica.stitch.transform.warp import fit_guarded_warp
 
@@ -69,14 +74,23 @@ def test_fill_settings_describe_names_the_values():
         assert part in text, part
 
 
-def test_stack_pixel_size_notes_a_mismatch():
-    px, note = iw.stack_pixel_size(Dataset(folder=".", sections=[_sec(0, 25.72), _sec(1, 26.5)]))
-    assert px == 25.72 and "26.5" in note
-
-
-def test_stack_pixel_size_agreeing_sections_no_note():
-    px, note = iw.stack_pixel_size(Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.25)]))
-    assert px == 23.2 and note is None
+@pytest.mark.parametrize(
+    "sizes, want, note",
+    [
+        ((25.72, 26.5), 25.72, "26.5"),  # sections that differ: the first, the other noted
+        ((23.2, 23.25), 23.2, None),  # agreeing sections: no note
+        ((1.0, 1.0), None, "no calibrated pixel size"),  # placeholders only
+        ((23.2, 1.0), 23.2, "s1"),  # a placeholder is skipped and named
+    ],
+)
+def test_stack_pixel_size_takes_the_first_and_notes_the_others(sizes, want, note):
+    sections = [_sec(i, size) for i, size in enumerate(sizes)]
+    px, text = iw.stack_pixel_size(Dataset(folder=".", sections=sections))
+    assert px == want
+    if note is None:
+        assert text is None
+    else:
+        assert text is not None and note in text
 
 
 def test_image_fill_uses_the_scaled_settings(monkeypatch):
@@ -191,8 +205,6 @@ def _texture(size, seed=0):
 
 
 def test_block_match_face_smaller_than_window_and_search_gives_no_cells():
-    from pandorica.stitch.match import block_match
-
     face = _texture(100)
     src, dst, conf = block_match(face, face, None, half=30, search=30)  # needs 120 pixels
     assert src.shape == (0, 2) and dst.shape == (0, 2) and conf.shape == (0,)
@@ -212,13 +224,6 @@ def test_image_fill_face_smaller_than_the_window_is_no_fill(monkeypatch, px, siz
 # --------------------------------------------------------------------------- #
 # a placeholder pixel size (an uncalibrated volume) is no pixel size
 # --------------------------------------------------------------------------- #
-def test_stack_pixel_size_skips_a_placeholder():
-    px, note = iw.stack_pixel_size(Dataset(folder=".", sections=[_sec(0, 1.0), _sec(1, 1.0)]))
-    assert px is None and "no calibrated pixel size" in note
-    px, note = iw.stack_pixel_size(Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 1.0)]))
-    assert px == 23.2 and "s1" in note
-
-
 def test_image_fill_placeholder_pixel_size_uses_the_tuned_settings(monkeypatch):
     seen = {}
 
@@ -652,12 +657,40 @@ def _cfg(**kw):
     return iw._FillCut(st, "ncc", 4.0, 0.3, 3.0, 1, **kw)
 
 
-def test_fill_that_helps_where_it_was_not_fitted_is_kept():
+_MATCHES = {}  # block matches by their inputs, for this module's tests
+
+
+def _digest(a):
+    if a is None:
+        return None
+    return hashlib.sha256(np.ascontiguousarray(a).tobytes()).hexdigest(), a.shape, a.dtype.str
+
+
+def _block_match_once(fixed, moving, mask=None, **kw):
+    """:func:`block_match`, computed once for the same faces, mask and settings (the faces of
+    :func:`_shifted_faces` are matched in many tests); every call gets its own copies."""
+    key = (_digest(fixed), _digest(moving), _digest(mask), tuple(sorted(kw.items())))
+    if key not in _MATCHES:
+        _MATCHES[key] = block_match(fixed, moving, mask, **kw)
+    return tuple(a.copy() for a in _MATCHES[key])
+
+
+def _match_once(monkeypatch):
+    """The fill's block match through :func:`_block_match_once`."""
+    monkeypatch.setattr(iw, "block_match", _block_match_once)
+
+
+def test_fill_that_helps_where_it_was_not_fitted_is_kept(monkeypatch):
+    # The one fill of these faces from a block match of its own; the second fill and the fills
+    # of the tests below reuse its matches.
+    _MATCHES.clear()
+    _match_once(monkeypatch)
     fixed, moving = _shifted_faces()
     none = np.empty((0, 2))
     warp, outcome, detail = iw._fill_cut(
         fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg()
     )
+    assert len(_MATCHES) == 1  # computed here
     assert outcome is iw.FillOutcome.FILLED and warp.accepted
     assert len(detail.halves) == 2 and all(after > before for before, after in detail.halves)
     # kept because the gain beats its noise and the scrambled fills, not only because both
@@ -665,7 +698,8 @@ def test_fill_that_helps_where_it_was_not_fitted_is_kept():
     assert len(detail.null_z) == iw._NULL_FILLS and detail.z > detail.bar >= iw._CHECK_Z
     assert detail.centre < detail.z / 2
     again = iw._fill_cut(fixed, moving, 92.8, IDENTITY, None, none, none, none, 0, _cfg())
-    assert again[2] == detail  # seeded: the same scrambled fills, whatever the workers
+    # seeded: the same scrambled fills, whatever the workers (and the reused matches are these)
+    assert again[2] == detail
 
 
 def test_fill_that_does_not_help_is_not_kept(monkeypatch):
@@ -893,6 +927,7 @@ _NO_GAIN = (((0.100, 0.100), (0.100, 0.100)), 0.003)
     ],
 )
 def test_a_fill_is_kept_only_above_its_noise(monkeypatch, halves, noise, outcome):
+    _match_once(monkeypatch)
     fixed, moving = _shifted_faces()
     monkeypatch.setattr(iw, "_held_out_scorer", _scorer((halves, noise), _NO_GAIN))
     none = np.empty((0, 2))
@@ -907,6 +942,7 @@ def test_a_fill_is_kept_only_above_its_noise(monkeypatch, halves, noise, outcome
 def test_a_fill_must_beat_the_scrambled_fills_at_its_cut(monkeypatch):
     # The same fill (3.7 times its noise) at a cut where scrambled fills gain 2.0 by
     # themselves: bar 2.0 + 1.84, not kept.
+    _match_once(monkeypatch)
     fixed, moving = _shifted_faces()
     real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
     monkeypatch.setattr(
@@ -925,6 +961,7 @@ def test_a_fill_must_beat_the_scrambled_fills_at_its_cut(monkeypatch):
 
 
 def test_a_scrambled_fill_that_cannot_be_scored_counts_as_no_gain(monkeypatch):
+    _match_once(monkeypatch)
     fixed, moving = _shifted_faces()
     real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
     monkeypatch.setattr(iw, "_held_out_scorer", _scorer(real, ((None, None), None)))
@@ -1005,11 +1042,9 @@ def test_fill_detail_reads_its_gain_and_noise():
 def _patch_matches(shift):
     """The fill's matches on :func:`_shifted_faces`, those within 70 pixels of one point moved
     by ``shift`` pixels (a wrongly matched patch), and which they are."""
-    from pandorica.stitch.match import block_match
-
     fixed, moving = _shifted_faces()
     st = _cfg().settings
-    src, dst, _ = block_match(
+    src, dst, _ = _block_match_once(
         fixed, moving, None, method="ncc", grid=st.grid, half=st.half, search=st.search
     )
     patch = np.linalg.norm(src - [380.0, 140.0], axis=1) < 70
@@ -1041,6 +1076,7 @@ def _recording_fits(monkeypatch, flagged, refit_passes=True):
     from dataclasses import replace
 
     real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
+    _match_once(monkeypatch)
     monkeypatch.setattr(iw, "_held_out_scorer", _scorer(real, _NO_GAIN))
     monkeypatch.setattr(iw, "_harmful_matches", lambda kept, src, warp: flagged(len(src)))
     fits = []
@@ -1105,6 +1141,7 @@ def test_a_kept_fill_records_the_joined_pairs_it_holds(monkeypatch):
     # Without a radius nothing is held and no pull is recorded; a radius no pair reaches keeps
     # the fill exactly as without one; a small radius holds pairs and leaves none beyond it.
     _smoothed_rung(monkeypatch, 100.0)
+    _match_once(monkeypatch)
     real = (((0.100, 0.110), (0.100, 0.112)), 0.003)
     monkeypatch.setattr(iw, "_harmful_matches", lambda kept, src, warp: np.zeros(len(src), bool))
     fixed, moving = _shifted_faces()
@@ -1132,6 +1169,7 @@ def _held_pairs_cut(monkeypatch, radius, **patches):
     returns its result, the pins, and the ``held`` given to every ``_fit_fill`` as ``(n src,
     n pins, held)``."""
     _smoothed_rung(monkeypatch, 100.0)
+    _match_once(monkeypatch)
     for name, value in patches.items():
         monkeypatch.setattr(iw, name, value)
     calls = []

@@ -83,7 +83,6 @@ def _identity_warp() -> GuardedWarp:
     cert = FieldCertificate(
         min_det_j=1.0,
         max_abs_vorticity=0.0,
-        ow_min=0.0,
         eps=0.0,
         omega_max=np.inf,
         passed=True,
@@ -180,9 +179,7 @@ def _certify(rbf, grid_pts, dx, dy, grid_n, mesh_pts, eps, omega_max) -> FieldCe
     det_m, curl_m = _det_j_and_curl_at(rbf, mesh_pts)
     mdj = min(cert.min_det_j, float(det_m.min()))
     vmax = max(cert.max_abs_vorticity, float(np.abs(curl_m).max()))
-    return FieldCertificate(
-        mdj, vmax, cert.ow_min, eps, omega_max, (mdj >= eps) and (vmax <= omega_max)
-    )
+    return FieldCertificate(mdj, vmax, eps, omega_max, (mdj >= eps) and (vmax <= omega_max))
 
 
 def _points_over_the_limit(rbf, grid_pts, dx, dy, grid_n, mesh_pts, eps, omega_max) -> np.ndarray:

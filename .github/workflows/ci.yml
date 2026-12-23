@@ -33,8 +33,9 @@ jobs:
           uv run flake8 pandorica tests scripts
           uv run black --check pandorica tests scripts
           uv run ruff check pandorica tests scripts
-      # tests marked `data` need the private FemalePN stack (PANDORICA_TEST_DATA) and skip here
-      - run: uv run pytest -q
+      # tests marked `data` need the private FemalePN stack (PANDORICA_TEST_DATA) and skip here.
+      # On every core, whole files to a worker, the slowest files first (tests/conftest.py).
+      - run: uv run pytest -q -n auto --dist loadfile --no-loadscope-reorder
       - run: python scripts/sync_version.py --check
 
   # main's branch rule requires one check named "test"; the matrix above reports "test (3.11)" and

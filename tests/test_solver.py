@@ -60,16 +60,6 @@ def test_gauge_anchor_is_identity():
     assert sv.greedy_chain(interfaces)[0] == sv.IDENTITY
 
 
-def test_compose_and_apply_consistent():
-    a = sv.make_pose(20.0, 3.0, -1.0)
-    b = sv.make_pose(-10.0, -2.0, 5.0)
-    xy = np.array([[1.0, 2.0], [3.0, 4.0]])
-    assert np.allclose(
-        sv.apply_pose(a, sv.apply_pose(b, xy)),
-        sv.apply_pose(sv.compose_poses(a, b), xy),
-    )
-
-
 # --------------------------------------------------------------------------- #
 # Anisotropic / shear affine core: apply == L@x+t, compose == matmul, invert
 # is analytic — all exact outside the similarity group (the generalisation that

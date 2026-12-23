@@ -377,15 +377,6 @@ class CopyingWriter:
         self._writer.end_slab()
 
 
-def copy_slab_files(slabs: Iterable[str], writer, block: int = 1 << 20) -> None:
-    """Feed each raw slab file to ``writer`` in ``block``-byte reads, ``end_slab()`` after each."""
-    for sp in slabs:
-        with open(sp, "rb") as src:
-            for buf in iter(lambda f=src: f.read(block), b""):
-                writer.write(buf)
-        writer.end_slab()
-
-
 class ZIndexedVolume:
     """A read-only ``[Z, Y, X]`` volume read by Z index or Z slice.
 

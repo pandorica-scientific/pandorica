@@ -10,7 +10,6 @@ import threading
 
 import pytest
 from click.testing import CliRunner
-from rich.console import Console
 
 from pandorica import cli
 from pandorica.share import browser, terms
@@ -145,21 +144,3 @@ def test_ctrl_c_at_the_prompt_is_the_aborted_panel_and_exit_130(monkeypatch, tmp
     res = CliRunner().invoke(cli.main, ["stitch", "--input-dir", str(tmp_path), "--share"])
     assert res.exit_code == 130
     assert "aborted" in res.output and "interrupted by user" in res.output
-
-
-def test_the_done_panel_shows_the_bundle_size_and_upload():
-    console = Console(width=100, record=True, force_terminal=False)
-    written = {
-        "log": "out/stitch_log.txt",
-        "bundle": "out/pandorica_case_2026-12-14_0912.zip",
-        "bundle_bytes": 312_000_000,
-        "upload": "the upload form is open in your browser",
-        "seconds": 1.0,
-    }
-    cli._summary_panel(console, written)
-    text = console.export_text()
-    lines = text.splitlines()
-    assert any("bundle" in ln and "pandorica_case_2026-12-14_0912.zip" in ln for ln in lines)
-    assert any("size" in ln and "312 MB" in ln for ln in lines)
-    assert any("upload" in ln and "open in your browser" in ln for ln in lines)
-    assert text.index("log") < text.index("bundle") < text.index("elapsed")

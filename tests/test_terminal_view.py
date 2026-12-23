@@ -88,15 +88,6 @@ def test_hint_lines_show_with_dev_too():
     assert lines == [HINT_PREFIX + "x"]
 
 
-def test_marks_fall_back_without_unicode():
-    console = _console(encoding="cp1252")  # a Windows console: no ✓ or ✗
-    pretty = cli._PrettyLog(console)
-    pretty("  ✓ sec01 → sec02   joined · 76% matched".replace("→", "->"))
-    pretty("  ✗ sec02 -> sec03   not joined · 12% matched")
-    shown = re.sub(r"\x1b\[[0-9;]*m", "", _shown(console))  # without the colours
-    assert "  ok sec01 -> sec02" in shown and "  x sec02 -> sec03" in shown
-
-
 def _verdict(to_check=(), checked=()):
     return {
         "headline": "1 of 2 cuts joined." if to_check else "All 2 cuts joined.",
@@ -304,27 +295,29 @@ def test_the_explanations_are_the_design_s_words():
     )
 
 
-@pytest.mark.parametrize("width", range(60, 101))
-def test_a_wrapped_explanation_never_starts_a_line_with_percent(width):
+def test_a_wrapped_explanation_never_starts_a_line_with_percent():
     from pandorica.stitch.cli import _HINTS
 
-    console = _console(width=width)
-    pretty = cli._PrettyLog(console)
-    for key in ("joints", "image-poses"):
-        for line in _HINTS[key]:
-            pretty(HINT_PREFIX + line)
-    shown = re.sub(r"\x1b\[[0-9;]*m", "", _shown(console))
-    assert not any(line.strip().startswith("%") for line in shown.splitlines())
+    for width in range(60, 101):
+        console = _console(width=width)
+        pretty = cli._PrettyLog(console)
+        for key in ("joints", "image-poses"):
+            for line in _HINTS[key]:
+                pretty(HINT_PREFIX + line)
+        shown = re.sub(r"\x1b\[[0-9;]*m", "", _shown(console))
+        assert not any(line.strip().startswith("%") for line in shown.splitlines()), width
 
 
 def test_a_windows_console_gets_the_real_lines_in_plain_characters():
-    console = _console(encoding="cp1252")
+    console = _console(encoding="cp1252")  # a Windows console: no ✓, ✗ or →
     pretty = cli._PrettyLog(console)
     pretty("  ✓ sec01 → sec02   joined · 76% matched")
+    pretty("  ✗ sec02 → sec03   not joined · 12% matched")
     pretty("    sec01 → sec02   rotate -0.1°, shift 38×56 px   (27% agree)")
     pretty("  aligned sec01 → sec02  (1/2)")
-    shown = re.sub(r"\x1b\[[0-9;]*m", "", _shown(console))
+    shown = re.sub(r"\x1b\[[0-9;]*m", "", _shown(console))  # without the colours
     assert "  ok sec01 -> sec02   joined · 76% matched" in shown
+    assert "  x sec02 -> sec03   not joined · 12% matched" in shown
     assert "  aligned sec01 -> sec02  (1/2)" in shown
 
 

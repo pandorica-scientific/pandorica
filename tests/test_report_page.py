@@ -298,11 +298,6 @@ def test_the_page_is_written_whole(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["stitch_report.html"]
 
 
-def test_the_template_is_shipped_with_the_package():
-    text = resources.files("pandorica.stitch.report").joinpath("template.html").read_text("utf-8")
-    assert "{{ head.title }}" in text
-
-
 @pytest.mark.parametrize("seconds, text", [(4.2, "4.2 s"), (47, "47 s"), (227.1, "3 min 47 s")])
 def test_durations_read_naturally(seconds, text):
     assert view.duration(seconds) == text

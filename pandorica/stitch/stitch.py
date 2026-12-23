@@ -8,10 +8,9 @@
 Result accessors + stitched-output writer.
 
 A per-interface QC summariser for the results table, and
-:func:`export_stitched` — which applies the solved per-section poses to the
-volumes (streaming, slice-wise, via the package's :mod:`applier`) and to the
-microtubule graphs, writing a single stitched ``.am`` volume + merged
-``*_spatialGraph.am`` in the same coordinate frame.
+:func:`export_stitched` — which applies the solved per-section poses and warps to the
+volumes (slab by slab) and to the microtubule graphs, writing one stitched volume and one
+merged graph in the same coordinate frame.
 """
 
 import json
@@ -135,7 +134,6 @@ def interface_rows(result, dataset: Dataset) -> list[dict]:
             "join_rounds": int(iface.confidence.get("join_rounds", 0)),
             "join_stop": str(iface.confidence.get("join_stop", "")),
             "incoherence_rho": iface.qc.shift_incoherence_rho,
-            "tangent_deg": iface.qc.tangent_discontinuity_deg,
             "warp_ok": bool(iface.warp.accepted),
             "warp_softened": int(iface.warp.softened),
             "qc_ok": bool(iface.qc.accepted),

@@ -21,11 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pandorica.io.amira import (
-    read_segmented_points,
-    write_amira_volume_streamed,
-    write_spatial_graph,
-)
+from pandorica.io.amira import AmiraVolumeWriter, read_segmented_points, write_spatial_graph
 from pandorica.stitch import stitch as st
 from pandorica.stitch.dataset import load_dataset
 from pandorica.stitch.transform.solver import IDENTITY, make_pose
@@ -48,10 +44,9 @@ def _synthetic_amira_stack(tmp_path) -> str:
     nz, ny, nx = _SHAPE
     for i in range(3):
         vol = rng.integers(0, 256, size=_SHAPE, dtype=np.uint8)
-        raw = tmp_path / f"raw{i}.dat"
-        raw.write_bytes(vol.tobytes())
         am = folder / f"sec{i + 1:02d}.am"
-        write_amira_volume_streamed(str(am), [str(raw)], _SHAPE, _PX)
+        with AmiraVolumeWriter(str(am), _SHAPE, _PX) as w:
+            w.write(vol)
         # Move the BoundingBox z-origin to 20 Å, as the curated volumes have one.
         data = am.read_bytes()
         head, sep, body = data.partition(b"\n@1\n")

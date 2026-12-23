@@ -5,13 +5,12 @@
 # See LICENSE for details.
 
 """
-Shared pytest fixtures for the tomogram-stitching test suite.
+Shared pytest fixtures: the real dataset's spatial graphs (``section_graphs``) and the case
+bundle's demo stack and runs (from ``tests/share_helpers.py``).
 
-Design rules:
-    * Tests must run green WITHOUT the C.elegans dataset (CI has no data) — any
-      test that needs it is marked ``@pytest.mark.data`` and skipped when absent.
-    * Spatial graphs ONLY are loaded here. The multi-GB ``.rec`` volumes are
-      never opened in tests.
+Tests must run green without the C.elegans dataset (CI has no data): a test that needs it is
+marked ``@pytest.mark.data`` and skipped when it is absent. Only the dataset's spatial graphs
+are read; its multi-GB ``.rec`` volumes are never opened in tests.
 """
 
 import os
@@ -31,9 +30,6 @@ from tests.share_helpers import plain_case, share_demo, shared_case  # noqa: F40
 # C.elegans_FemalePN folder. CI leaves it unset → data-marked tests skip cleanly.
 DATA_DIR = os.environ.get("PANDORICA_TEST_DATA", "")
 
-# A fixed seed so synthetic cases and any randomized assertions are reproducible.
-SEED = 1729
-
 
 def pytest_configure(config):
     """Register custom markers so unknown-marker warnings don't fail CI."""
@@ -41,6 +37,27 @@ def pytest_configure(config):
         "markers",
         "data: test requires the C.elegans_FemalePN dataset (skipped if absent)",
     )
+
+
+# The slowest files are collected first. On several cores (CI: ``pytest -n auto --dist loadfile
+# --no-loadscope-reorder``) whole files are handed to the workers in collection order, so the
+# slowest start first, one on each worker, and do not end up together on one (by default
+# pytest-xdist orders files by their number of tests). Serial times on 1.18.1, seconds:
+# share_replay 36, share_replay_inverted 34, parallel 21, share_run 21, share_stitched 14.
+# On four workers the suite took 71 s with this order and 87-89 s without it. The order
+# within a file, and of the other files, is kept.
+_SLOW_FIRST = (
+    "test_share_replay.py",
+    "test_share_replay_inverted.py",
+    "test_parallel.py",
+    "test_share_run.py",
+    "test_share_stitched.py",
+)
+
+
+def pytest_collection_modifyitems(items):
+    rank = {name: i for i, name in enumerate(_SLOW_FIRST)}
+    items.sort(key=lambda item: rank.get(item.path.name, len(rank)))  # a stable sort
 
 
 def _data_available() -> bool:
@@ -55,12 +72,6 @@ def _spatial_graph_paths():
 # --------------------------------------------------------------------------- #
 # Fixtures
 # --------------------------------------------------------------------------- #
-@pytest.fixture(scope="session")
-def rng() -> np.random.Generator:
-    """Seeded NumPy random generator — reproducible across the whole session."""
-    return np.random.default_rng(SEED)
-
-
 @pytest.fixture(scope="session")
 def section_graphs() -> "dict[str, np.ndarray]":
     """
