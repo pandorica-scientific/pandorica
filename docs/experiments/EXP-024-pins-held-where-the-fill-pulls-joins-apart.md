@@ -34,7 +34,7 @@ cases, why, and can the pairs be held without the cost?
 - **Diagnosis** on that baseline (no code change): for each pair pulled far, is the upper end's
   nearest lower end still its partner, with the fill and without it (does the fill move it onto
   another microtubule)?
-- **Design review** before the build by a fresh reviewer on another model (Fable), with a
+- **Design review** before the build by a fresh reviewer on another model, with a
   synthetic test of the first prototype; **code review** after the build by another.
 
 ## Results
@@ -117,7 +117,7 @@ seams, with the largest pulls gone all the same.
 
 ## Review
 
-The code review (a fresh reviewer, Fable) found no fault in the stitcher's path: the result is
+The code review (a fresh reviewer) found no fault in the stitcher's path: the result is
 byte-identical when no pair is beyond the radius (checked on random sets, the deduplication
 rebuilt on a shared helper included), the pins' indexing, the pool's argument order and the
 loop's end hold. Fixed after it: the warp fit refuses exact points together with softening

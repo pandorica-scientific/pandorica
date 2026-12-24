@@ -178,7 +178,7 @@ Left as it is; a known issue.
 
 ## Review
 
-A fresh reviewer on another model (Fable) than the one that built the code read the code of both
+A fresh reviewer on another model than the one that built the code read the code of both
 changes and ran them on synthetic faces: nothing serious. It found that the harm step gave a
 verdict on a noise of zero (it now gives none, as the check of the microtubule warp; a test fails
 without it; its own full check came out IDENTICAL), that the record's halves and scores are those
@@ -190,7 +190,7 @@ they were added. Two suggestions were measured and left: to refuse a refit on a 
 would undo the largest gain, above), and to drop the harmful matches rather than pin them (on its
 synthetic faces pinning scored higher at 10 of 17 cuts and dropping at 7).
 
-A second fresh reviewer on Fable read the documents against the code and the measured results.
+A second fresh reviewer on another model read the documents against the code and the measured results.
 It found numbers that did not match their source (the other estimates of the vote's centre, the
 distances of a refitted shift, the count of kept fills, and the claim that the exact pins drop
 the fragile fill, which they keep), the four contrast cuts named as a range, version labels still
