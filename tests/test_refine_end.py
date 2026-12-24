@@ -141,6 +141,14 @@ def test_an_untrusted_cut_is_not_bridged(tmp_path, accepted):
     assert _record(tmp_path / "out")["refine"]["end"]["gap_joins"] == []
 
 
+@pytest.mark.parametrize("weak", [[14, None], [None, 14]])
+def test_a_cut_with_few_ends_joined_is_not_bridged(tmp_path, weak):
+    # Such a cut is connected, but most of its ends are free: two of them facing each other
+    # across it are often of two microtubules.
+    _export(_gap_stack(), tmp_path / "out", [[], []], refine=S, interface_weak=weak)
+    assert _record(tmp_path / "out")["refine"]["end"]["gap_joins"] == []
+
+
 # --------------------------------------------------------------------------- #
 # Joins of tracing breaks inside a section, on free chain ends
 # --------------------------------------------------------------------------- #

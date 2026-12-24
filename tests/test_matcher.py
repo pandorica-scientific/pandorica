@@ -50,6 +50,20 @@ def test_dedupe_removes_near_coincident():
     assert len(kept) == 2  # the 0.01-apart duplicate is dropped
 
 
+@pytest.mark.parametrize(
+    ("rho", "apart", "n"),
+    [
+        (4000.0, 300.0, 2),  # a sparse face: 0.1 ρ is 400 Å, wider than a microtubule
+        (4000.0, 200.0, 1),
+        (1000.0, 150.0, 2),  # a dense one: 0.1 ρ decides
+        (1000.0, 90.0, 1),
+    ],
+)
+def test_dedupe_drops_nothing_beyond_the_width_of_a_microtubule(rho, apart, n):
+    eps = [_ep(0, (0, 0, 0)), _ep(1, (apart, 0, 0))]
+    assert len(mt.dedupe_endpoints(ends(eps), rho=rho)) == n
+
+
 # --------------------------------------------------------------------------- #
 # Matching
 # --------------------------------------------------------------------------- #

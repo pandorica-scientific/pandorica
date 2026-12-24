@@ -94,6 +94,22 @@ def _page(j, **kw):
     return render.render_page(view.build_view(j, **kw))
 
 
+def _cut_marks(built) -> list[bool]:
+    """Whether each cut has the good mark in the figure of the stack."""
+
+    def rows(x):
+        if isinstance(x, dict):
+            if x.get("kind") == "cut":
+                yield x["good"]
+            for v in x.values():
+                yield from rows(v)
+        elif isinstance(x, list):
+            for v in x:
+                yield from rows(v)
+
+    return list(rows(built))
+
+
 def test_a_finished_run_shows_its_verdict_and_counts():
     j = _journal()
     j.finish()
@@ -161,6 +177,34 @@ def test_a_softened_warp_is_checked():
     (item,) = view.build_view(_journal(cuts=cuts, names=NAMES[:3]))["verdict"]["checked"]
     assert item["bold"].endswith("warp softened")
     assert "following 3 joins less closely" in item["rest"]
+
+
+def test_a_cut_with_few_ends_joined_is_to_check():
+    cuts = [_cut(0), {**_cut(1, match=0.22), "pairs": 64, "weak_from": 145}]
+    v = view.build_view(_journal(cuts=cuts, names=NAMES[:3]))["verdict"]
+    assert v["headline"] == "All 2 cuts joined."
+    (item,) = v["to_check"]
+    assert item["what"] == "sec10 → sec11: few ends joined"
+    assert item["where"].startswith(
+        "22% of microtubule ends matched. Only the surest 64 of its 145"
+    )
+
+
+def test_a_cut_with_few_ends_joined_is_not_called_confirmed_or_good():
+    cuts = [_cut(0), {**_cut(1, match=0.12, flagged=True), "pairs": 14, "weak_from": 20}]
+    v = view.build_view(_journal(cuts=cuts, names=NAMES[:3]), seams=_keeper(NAMES[:3]))
+    assert v["verdict"]["checked"] == []  # 12% of the ends confirm no rotation
+    assert _cut_marks(v) == [True, False]
+
+
+def test_what_was_done_to_a_placement_is_listed():
+    j = _journal(cuts=[_cut(0), _cut(1)], names=NAMES[:3])
+    at = "sec09 → sec10"
+    j.facts["scale_gates"] = [{"label": at, "det": 1.0, "match_full": 0.34, "match_without": 0.55}]
+    j.facts["refits"] = [{"label": at, "before": 0.37, "after": 0.47}]
+    stretch, refit = view.build_view(j)["verdict"]["checked"]
+    assert stretch["bold"].endswith("stretch dropped") and "(34% with it, 55%" in stretch["rest"]
+    assert refit["bold"].endswith("placement refitted") and "joined 47%" in refit["rest"]
 
 
 def test_a_cut_not_joined_is_to_check():

@@ -56,7 +56,8 @@ _SECTION_RE = re.compile(r"^---\s+(.*?)\s+---\s*$")
 _WARNING_LINE = "!"
 
 # Matched % on a cut line: under the stitcher's join gate (``CutSettings.qc_min_match_fraction``)
-# a cut is not joined; from MATCH_GOOD on it is as the test stacks' joined cuts (60-90 %).
+# a cut is not joined, or joined by its surest joins only; from MATCH_GOOD on it is as the test
+# stacks' joined cuts (60-90 %).
 MATCH_GATE = 30
 MATCH_GOOD = 50
 # The mark that starts a cut or pose line, its style, and what a console without it prints.
@@ -160,7 +161,10 @@ class _PrettyLog:
             style, plain = _MARKS[mark.group(1)]
             styled.stylize(style, 2, 2 + (len(plain) if self._plain_marks else 1))
         for m in _MATCHED_RE.finditer(line):
-            styled.stylize(_matched_style(int(m.group(1))), m.start(), m.end())
+            style = _matched_style(int(m.group(1)))
+            if style == "bold red" and not _NOT_JOINED_RE.search(line):
+                style = "yellow"  # few ends joined, but joined
+            styled.stylize(style, m.start(), m.end())
         for m in _AGREE_RE.finditer(line):
             styled.stylize("dim", m.start(), m.end())
         for m in _NOT_JOINED_RE.finditer(line):

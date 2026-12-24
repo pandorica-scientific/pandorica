@@ -46,6 +46,25 @@ def test_continuity_leaves_ambiguous_large_flagged():
     assert recs[1].flagged and recs[1].source == "abstain"
 
 
+@pytest.mark.parametrize("confident", [[], [0.0, 1.0]])
+def test_continuity_never_turns_a_rotation(confident):
+    # A section stored half a turn off: the search finds 178°, unsure of its sign. The branch near
+    # the trend (−2°) is the wrong one; the angle stays as found and the cut stays flagged.
+    recs = [ch.ResolvedRotation(a, "confident", False, _est(a)) for a in confident]
+    recs.append(ch.ResolvedRotation(178.0, "abstain", True, _est(178.0, flip_ratio=1.05)))
+    ch._continuity_resolve(recs, tol=30.0)
+    assert recs[-1].angle == 178.0
+    assert recs[-1].flagged and recs[-1].source == "abstain"
+
+
+def test_continuity_confirms_a_small_rotation_without_a_confident_cut():
+    # No confident cut: the trend is 0°, sections stored roughly alike.
+    recs = [ch.ResolvedRotation(4.0, "abstain", True, _est(4.0, flip_ratio=1.05))]
+    ch._continuity_resolve(recs, tol=30.0)
+    assert recs[0].angle == 4.0
+    assert not recs[0].flagged and recs[0].source == "continuity"
+
+
 # --------------------------------------------------------------------------- #
 # End-to-end on a synthetic stack (no images → MT-only + continuity)
 # --------------------------------------------------------------------------- #

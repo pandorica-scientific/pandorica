@@ -187,6 +187,11 @@ def test_image_only_poses_commits_anisotropy(monkeypatch):
     rel_L = linear_part(poses[1])
     svals = np.linalg.svd(rel_L, compute_uv=False)
     assert svals.max() / svals.min() - 1.0 > 0.10
+    # The pose before the stretch is handed on: the same rotation and shift, no stretch.
+    assert info["plain"].angle == pytest.approx(info["rot"])
+    np.testing.assert_allclose(np.linalg.svd(linear_part(info["plain"]))[1], 1.0, atol=1e-9)
+    c = info["center"]  # it turns about the face's centre, then shifts (1 Å pixels)
+    np.testing.assert_allclose(apply_pose(info["plain"], c[None])[0], c + info["shift"], atol=1e-6)
 
 
 def test_image_only_poses_keeps_a_large_real_stretch(monkeypatch):
@@ -242,5 +247,6 @@ def test_image_only_poses_refuses_a_stretch_no_section_shows(monkeypatch):
         log=lambda msg, *a, **k: logged.append(str(msg)),
     )
     assert seen[0]["aniso_committed"] is False
+    assert seen[0]["plain"] == poses[1]  # no stretch: the pose is the plain one
     assert np.linalg.det(linear_part(poses[1])) == pytest.approx(1.0, abs=1e-6)
     assert any("NEEDS REVIEW (stretch)" in m for m in logged)

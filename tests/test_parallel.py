@@ -146,6 +146,7 @@ def test_stitch_with_a_correction_is_the_same_with_workers():
     assert one.scale_gates or one.rescues
     _same(one.rescues, two.rescues, "rescues")
     _same(one.scale_gates, two.scale_gates, "scale_gates")
+    _same(one.refits, two.refits, "refits")
     _same(one.poses, two.poses, "poses")
     _same_interfaces(one.base.interfaces, two.base.interfaces)
 
@@ -330,6 +331,7 @@ def test_a_failing_cut_is_named_by_its_sections(monkeypatch, image_coarse):
         "warp_cuts",
         "rescue_coarse_poses",
         "gate_coarse_scale",
+        "refit_placements",
     ],
 )
 def test_section_names_must_name_every_section(stage):
@@ -351,6 +353,9 @@ def test_section_names_must_name_every_section(stage):
             coords, gt, [1.0, 1.0], section_names=names
         ),
         "gate_coarse_scale": lambda: core.gate_coarse_scale(coords, gt, section_names=names),
+        "refit_placements": lambda: core.refit_placements(
+            coords, gt, [None, None], (), section_names=names
+        ),
     }
     with pytest.raises(ValueError, match="2 section names for 3 sections"):
         calls[stage]()

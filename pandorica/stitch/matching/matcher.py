@@ -108,17 +108,23 @@ def _pairs_within(ref_xy: np.ndarray, mov_xy: np.ndarray, radius: float):
     return i.astype(np.intp), j.astype(np.intp)
 
 
+# Two ends further apart than the width of a microtubule (25 nm) can be two microtubules side by
+# side, however sparse the face; nearer, they are one traced twice.
+_DUP_MAX_A = 250.0
+
+
 def dedupe_endpoints(ends: FaceEnds, rho: float, dup_frac: float = 0.1) -> FaceEnds:
     """
-    Greedily drop near-coincident endpoints (within ``dup_frac * rho``).
+    Greedily drop near-coincident endpoints (within ``dup_frac * rho``, at most
+    :data:`_DUP_MAX_A`).
 
     Clustered/duplicate landmarks are the whirlpool trigger; removing them up
     front is W1's cheapest, highest-value step. The ends are taken in order; an end is
-    kept when every end kept before it lies further than ``dup_frac * rho`` away.
+    kept when every end kept before it lies further than that away.
     """
     if not len(ends):
         return ends
-    thresh = dup_frac * rho
+    thresh = min(dup_frac * rho, _DUP_MAX_A)
     xy = ends.xy
     near = cKDTree(xy).query_ball_point(xy, r=thresh * (1.0 + _GATE_SLACK))
     kept = np.zeros(len(ends), dtype=bool)
@@ -513,7 +519,7 @@ def match_sections(
     :param sign_min_cos: reject a pair whose signed in-plane cosine is below this
         (a fold-back: anti-parallel tangents, two different MTs). ``0`` rejects the
         anti-parallel half; set very negative to disable the orientation gate.
-    :param dup_frac: dedupe radius as a fraction of ρ.
+    :param dup_frac: dedupe radius as a fraction of ρ (at most :data:`_DUP_MAX_A`).
     :param max_resid_rho: outlier residual gate, in ρ.
     :param uncross_neighbour_rho: local radius (ρ) for the X-cross check.
     :param uncross_dir_veto_margin: uncross a detected X-cross unless the tangents
