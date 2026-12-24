@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-23 to 2026-12-24
 - **Status:** done. A to E ship in 1.19.0 (B and C at the maintainer's decision), G is left out. The FemalePN
-  truth was corrected after the release, on 2026-12-24 (see *The FemalePN truth, corrected*); the FemalePN numbers here
+  truth was corrected twice after the release, on 2026-12-24 (see *The FemalePN truth, corrected*); the FemalePN numbers here
   are the corrected ones, with the first ones where they led to a decision.
 - **Data kind:** real. The four test stacks and the four shared cases (101 cuts), as in EXP-022, plus one new
   truth: FemalePN, all its joins judged by the maintainer. Cases are named by number only.
@@ -26,7 +26,7 @@ off, and cuts placed right but left out by the 30 % rule. Does each fix hold up 
 - **The FemalePN truth.** An earlier review had covered every end near a cut that was not joined. For this one
   the maintainer judged, blind to the version, the 171 joins that 1.12.0, 1.15.0, 1.18.1 or a research
   prototype makes and that no review had covered: 158 right, 13 wrong. Together: 174 joins, 536 ends that end
-  for real; after the correction 177 and 532.
+  for real; after the corrections 179 and 532.
 - **Blind placements.** For the two cuts of case 2 that were in doubt he chose among three placements shown
   without names. He chose neither time that of 1.18.1.
 
@@ -35,7 +35,7 @@ off, and cuts placed right but left out by the 30 % rule. Does each fix hold up 
 | Change | Compared with | Verdict | What changed |
 |---|---|---|---|
 | A. The continuity step confirms a rotation, never turns it | 1.18.1 | identical | Acts only without images: 42 of 42 cuts with a known rotation right, 34 before |
-| B. Duplicate radius at most 250 Å | A | mixed | FemalePN 161 → 166 right, 3 wrong before and after. Case 2: 13 joins gained, 8 lost, on its first four cuts |
+| B. Duplicate radius at most 250 Å | A | mixed | FemalePN 163 → 168 right, 1 wrong before and after. Case 2: 13 joins gained, 8 lost, on its first four cuts |
 | C. Stretch check against the image's own pose, before the rescue | A | mixed | Case 2, 18→19 connected (314 joins; faces agree 0.013 → 0.058). Case 2, 15→16: 765 → 770 joins, faces 0.110 → 0.100 |
 | D. Placement refitted from its own joins | C | better | Case 2, 19→20 connected (467 joins; 0.035 → 0.101) and 18→19 314 → 405 joins (0.058 → 0.080). Case 3, 34→35 33 → 43 joins (0.001 → 0.091) |
 | E. Cuts with 10 to 30 % of the ends joined | D | better | Five more cuts connected with 233 joins: case 1, 6→7, 8→9, 11→12, 13→14; case 3, 6→7. The faces agree better on four of them |
@@ -90,7 +90,7 @@ adds or takes away.
 ### The final state
 
 A to E together, with the fixes of the code review, against the same without B: mixed, with exactly what B
-did alone. FemalePN 161 / 3 → 166 / 3; the four cuts of case 2 gain 13 joins and lose 8, and their faces agree
+did alone. FemalePN 163 / 1 → 168 / 1; the four cuts of case 2 gain 13 joins and lose 8, and their faces agree
 0.105 → 0.108, 0.140 → 0.141, 0.149 → 0.144 and 0.053 → 0.065 (a fill passes there that did not). No other cut
 changes. Case 2 takes as long as without B (360 and 361 s); the slower run seen when B was checked alone
 did not come back. The maintainer kept B on 2026-12-24, and this state is the new baseline.
@@ -105,15 +105,17 @@ The corrected truth says the opposite. Right and wrong joins, one decision per c
 
 | | FemalePN, first truth | FemalePN, corrected | Curated |
 |---|---|---|---|
-| Chosen per cut (1.17.0 to 1.18.1) | 155 / 9 | 161 / 3 | 1,199 / 4 |
-| Chosen per cut, with B | 160 / 9 | 166 / 3 | 1,199 / 4 |
-| Fixed: 2,000 Å, shrink 2 | 157 / 4 | 155 / 6 | 1,201 / 5 |
-| Fixed, with B | 161 / 4 | 159 / 6 | 1,201 / 5 |
+| Chosen per cut (1.17.0 to 1.18.1) | 155 / 9 | 163 / 1 | 1,199 / 4 |
+| Chosen per cut, with B | 160 / 9 | 168 / 1 | 1,199 / 4 |
+| Fixed: 2,000 Å, shrink 2 | 157 / 4 | 157 / 4 | 1,201 / 5 |
+| Fixed, with B | 161 / 4 | 161 / 4 | 1,201 / 5 |
 
-1.12.0 makes 156 / 6 on the corrected truth (158 / 4 on the first). The fifth wrong join on the curated stack links two ends its truth says nothing about, at
-even odds.
+The fixed neighbourhood scores the same on both truths, but with other joins: three that counted as wrong are right,
+and three that counted as right are wrong. The same holds for 1.12.0, 158 / 4 on both.
 
-In whole runs, on top of E: mixed. Curated 1,199 → 1,201 right; FemalePN 161 / 3 → 155 / 6 (on the first truth
+The fifth wrong join on the curated stack links two ends its truth says nothing about, at even odds.
+
+In whole runs, on top of E: mixed. Curated 1,199 → 1,201 right; FemalePN 163 / 1 → 157 / 4 (on the first truth
 155 / 9 → 157 / 4). On the shared
 cases the faces agree less at 17 of 79 cuts and better at 6 (changes over 0.005; mean −0.0021, standard error
 0.0010), and 518 of 41,673 joins are lost, 139 of them on one cut of case 3 that falls under 30 %.
@@ -143,17 +145,20 @@ the truth wrong.
   side from one section to the next, and only these joins keep their order. At the second he called both current joins
   and the old one right; the old one shares an end with each of them, so it was taken out. A join every version
   makes (sec10→sec11, 3→38), first judged wrong, he now found right.
+- **The last three.** Every version makes the three joins still called wrong, and they had been judged on the first
+  pictures only. The maintainer judged them again later the same day, on pictures from the raw sections, in random
+  order among 131 places of another stack. Two are right (sec11→sec12, 82→19, and sec12→sec13, 37→83). The third is
+  wrong again (sec11→sec12, 14→17): its two pieces lean opposite ways.
 
-The truth now has 177 joins and 532 ends that end for real. 1.12.0 and 1.15.0 make 6 wrong joins on it, 1.18.1 and
-1.19.0 3. The five joins B adds are not affected: 1.15.0 had made none of them.
+The truth now has 179 joins and 532 ends that end for real. 1.12.0 and 1.15.0 make 4 wrong joins on it, 1.18.1 and
+1.19.0 make 1. The five joins B adds are not affected: 1.15.0 had made none of them.
 
 ## Limits
 
 - The joins of the shared cases have no truth. How right those of the newly connected cuts are rests on the
   thinned curated stack and on the 60 joins judged by eye. Their pictures were placed by the same run's other joins
   nearby, which could favour a group of joins that are wrong together.
-- The other joins of the FemalePN truth were judged on the first pictures only. That includes the 3 wrong ones left,
-  which every version makes.
+- The other joins of the FemalePN truth were judged on the first pictures only.
 - On synthetic stacks of evenly spread, vertical microtubules about half of the ends join whatever the
   placement: any partner is as good as the next. The 10 % and the 30 % say nothing there. 1.18.1 has the same
   limit.

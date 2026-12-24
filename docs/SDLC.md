@@ -262,7 +262,7 @@ with a GitHub security alert.
   meant to leave Amira output alone cannot change it unnoticed.
 - **Accuracy is measured on real data.** `pandorica score` compares a stitch with a curated ground
   truth (five sections, 1,226 reviewed joins); the full check also counts the right and wrong joins
-  of a second reviewed stack (FemalePN, 177 joins). Joins are judged on pictures cut from the raw
+  of a second reviewed stack (FemalePN, 179 joins). Joins are judged on pictures cut from the raw
   sections: a stitched volume is bent so that its own joins meet, and favours them (EXP-025). Every measured change has an
   experiment record with its data kind (real or simulated), the code it ran on, the numbers, and
   what was tried and not shipped.

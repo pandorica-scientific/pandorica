@@ -557,7 +557,7 @@ curated joins (recall 0.98); 1,199 of the 1,320 joins it makes are curated ones 
 `pandorica score`. The scores of each version, those of the graph-only path and the
 counts on the stacks without a ground truth are in `docs/stitch-map.html` and
 `CHANGELOG.md`. On FemalePN, a sparse *C. elegans* stack of five sections whose joins were
-judged one by one (177 joins), it finds 166 and makes 3 wrong ones (EXP-025).
+judged one by one (179 joins), it finds 168 and makes 1 wrong one (EXP-025).
 Learned along/across slack ratios on that stack: 1.3–2.3; fitted depth slopes: 1.00 on the
 first gap, 0.14–0.24 on the other three (EXP-009, EXP-010).
 

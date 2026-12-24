@@ -12,8 +12,8 @@ Analytical tools for electron microscopy.
 Status (2026-12-24): version 1.19.0 is measured against two reviewed stacks of five sections each. On
 an expert-reviewed Amira stitch the stitcher finds 98% of the microtubule joins (1,199 of 1,226), and
 91% of the joins it makes are curated ones (F1 0.94; F1 is one number that combines the two shares).
-On a *C. elegans* stack with few microtubules, whose joins were judged one by one, it finds 94% (166 of
-177), and 3 of the 169 joins it makes are wrong
+On a *C. elegans* stack with few microtubules, whose joins were judged one by one, it finds 94% (168 of
+179), and 1 of the 169 joins it makes is wrong
 ([EXP-025](docs/experiments/EXP-025-release-1.19.0-placement-and-few-joins.md)).
 Its track clean-up is checked against hand reviews of two more stacks
 ([EXP-017](docs/experiments/EXP-017-track-clean-up.md)), and each change since 1.17.0
