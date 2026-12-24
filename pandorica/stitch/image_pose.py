@@ -488,7 +488,8 @@ def image_only_poses(
         and is flagged for review.
     :param on_interface: optional inspection hook ``f(info: dict)`` called once per
         interface with the committed result (keys: ``label, fixed, moving`` MIP faces,
-        ``rot`` deg, ``shift`` px, ``center`` px, ``agree``, ``ncell``, ``trans_ok``,
+        ``rot`` deg, ``shift`` px, ``center`` px, ``plain`` = the relative pose of that rotation
+        and shift, before any stretch, ``agree``, ``ncell``, ``trans_ok``,
         ``flagged``, ``tag``, ``rot_geom`` = the contour cross-check angle, or
         ``None`` when the nucleus can't be segmented; ``support`` = committed-branch
         weighted RANSAC inlier support, ``branch_ambiguous`` = the 180° branches tied,
@@ -573,6 +574,7 @@ def image_only_poses(
         aniso_committed = False
         stretch_refused = False
         rel = geo.centroid_pose(rot, float(shift[0]) * pxf, float(shift[1]) * pxf, center * pxf)
+        plain = rel  # before any stretch: what the microtubules check a stretch against
         if trans_ok:
             # The affine window AND cell grid scale with the face so each cell covers a
             # CONSTANT physical area and the cell DENSITY is constant across
@@ -632,6 +634,7 @@ def image_only_poses(
                     "fixed": fixed,
                     "moving": moving,
                     "rot": rot,
+                    "plain": plain,
                     "shift": np.asarray(shift, float),
                     "center": center,
                     "agree": agree,

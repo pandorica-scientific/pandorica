@@ -215,9 +215,10 @@ source and the MTs fit only the residual warp of step 5; the MT pose-solve of st
 2. **Sign resolution + ABSTAIN.** Bundled/symmetric endpoint constellations have
    a 180° flip ambiguity the point clouds can't resolve. An interface whose search
    is not confident **abstains** (is flagged) rather than silently mis-signing. A
-   stack-wide **continuity** pass resolves a flagged interface toward the trend of
-   the confident ones only when one of its two 180° branches clearly fits and the
-   other does not (`coarse/coarse_hybrid.py`).
+   stack-wide **continuity** pass confirms a flagged interface when its own angle fits the
+   trend of the confident ones and the opposite one does not. It never turns an angle: where
+   only the opposite one fits, the angle stays and so does the flag
+   (`coarse/coarse_hybrid.py`).
 
 3. **Boundary ends, then two matchers.** A microtubule's **tip** at a face is the end
    of its traced path nearer that face, found along the path (sorting points by Z
@@ -454,7 +455,7 @@ the residual. Each interface is handled in two stages (`pipeline/core.py`,
 flowchart TB
     E[Boundary ends of both faces<br/>tip within 100 nm, path-chord direction] --> P[Apply the image-coarse pose<br/>to the moving ends]
     P --> S1[Stage 1 · search<br/>match_sections → refit the guarded TPS → re-match<br/>up to 6 passes, keep the best frame]
-    S1 -->|search match fractions| R[Rescue / scale gate<br/>of the coarse pose]
+    S1 -->|search match fractions| R[Scale gate, rescue, refit<br/>of the coarse pose]
     S1 -->|best frame| S2[Stage 2 · decide<br/>decide_joins → refit the warp on the joins → decide_joins<br/>until the joins repeat, 25 decisions at most]
     S2 --> G[Crossing guard<br/>swap, reassign or refuse<br/>a join that makes an X]
     G --> W[Refit one warp<br/>in the coarse frame]
@@ -510,15 +511,32 @@ A few further behaviours are specific to the image-coarse path:
   beat the pose it was moved from by 0.05. With at least 12 joins the rescue also fits the
   residual `(sx, sy)`; it is tried only where an affine map predicts held-out joins better
   than rotation and shift alone (`mt_transform.stretch_predicts_better`), and kept when the
-  match does not drop. A symmetric **scale-gate** drops an image stretch the MTs reject
-  (rotation-only matches better), so neither can make an interface worse
-  (`gate_coarse_scale`); it leaves out a cut whose shift the vote moved. Only the
-  rescued/gated interfaces are re-warped — the rest are reused from the first pass, since their relative pose is invariant to the correction.
+  match does not drop.
+* **Scale gate.** A stretch the image step fitted wrongly also turns and moves the pose. The
+  gate (`gate_coarse_scale`) compares the stretched pose with the image step's own rotation and
+  shift, as they were before the stretch, and drops the stretch where the MTs match clearly
+  better without it. It runs before the rescue. A caller of `stitch_sections` that does not pass
+  those poses (`plain_rels`) gets the older check after the rescue: the ends turned in place by the
+  stretched pose's angle, leaving out a cut whose shift the vote moved.
+* **Placement refit.** A cut the gate or the rescue changed, or one still under the match gate,
+  is placed again on the joins it made and decided again, while the share of ends joined rises,
+  at most 5 times (`refit_placements`). It needs 12 joins; a stretch is fitted only where it
+  predicts held-out joins better. A cut that nothing corrected takes the new placement only when
+  it joins 0.10 of the ends more. On wrong placements the share does not climb.
+* **Only the changed interfaces are re-warped** — the rest are reused from the first pass,
+  since their relative pose is invariant to the correction.
 * **Chaining is decoupled from the warp.** Whether two sections are *connected* (their
   MT networks linked) is judged on **join quality** (`InterfaceQC.chainable`: coherent
   decided joins above the fraction gate), independent of whether the pixel warp passed its
   diffeomorphism gate. A too-twisty warp is rejected (that gap keeps the coarse
   alignment) without blocking a clean connection.
+* **Few ends joined.** The match gate is 30% of the ends (of the face with fewer). From 10% up to
+  it a cut is still connected when it has at least 12 joins and at least a third of them are
+  sure (odds of 9 to 1 or better, the decision's own score), but only the sure joins are kept
+  and the cut is marked "few ends joined" in the terminal, the log, the record (`weak`) and the
+  report (`InterfaceQC.weak`). No wrong placement tried joined as many; of the joins fewer are
+  right than on a well joined cut, so check them. Joins across a missing section are not made
+  beside such a cut.
 * **Gentle warp shaping.** The fine warp adds an optional **tangent-continuity** term
   (`warp_tangent_weight`) that nudges matched shallow-MT stubs to continue smoothly
   across the seam (minimises "stairs"), staying subordinate to the diffeomorphism
@@ -538,7 +556,8 @@ curated joins (recall 0.98); 1,199 of the 1,320 joins it makes are curated ones 
 0.91), F1 0.94, measured with
 `pandorica score`. The scores of each version, those of the graph-only path and the
 counts on the stacks without a ground truth are in `docs/stitch-map.html` and
-`CHANGELOG.md`.
+`CHANGELOG.md`. On FemalePN, a sparse *C. elegans* stack of five sections whose joins were
+judged one by one (174 joins), it finds 160 and makes 9 wrong ones (EXP-025).
 Learned along/across slack ratios on that stack: 1.3–2.3; fitted depth slopes: 1.00 on the
 first gap, 0.14–0.24 on the other three (EXP-009, EXP-010).
 
@@ -877,8 +896,8 @@ deformation modes, and biological priors all differ.
   weak on near-circular faces; such interfaces are flagged for review. Tuning the vote and
   the segmentation on more specimens is open.
 - [ ] **Broader validation** — exercise across more datasets, voxel sizes, and
-  section counts; expand the regression suite with real-data fixtures. One
-  curated ground truth exists (see *Measured accuracy*); more are needed.
+  section counts; expand the regression suite with real-data fixtures. Two
+  reviewed stacks exist (see *Measured accuracy*); more are needed.
 - [ ] **Automatic end classification** — read from the image whether a tip is a
   real microtubule end (open or flared) or a cut end, and feed it to the join
   decision as evidence. Needs more labelled examples first.

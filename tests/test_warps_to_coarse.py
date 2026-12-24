@@ -317,6 +317,60 @@ def test_scale_gate_keeps_a_genuine_aniso():
     _poses_match(new_poses, gt)  # poses untouched
 
 
+def _turned_by_a_stretch(stretch=(1.09, 0.92), turn=3.7):
+    """Two sections in Å, µm apart, that match under the image step's rotation and shift
+    (``plain``), and the pose it committed: with a stretch the sections do not have, which also
+    turned it. Returns the graphs, the committed chain and ``plain``."""
+    plain = make_pose(2.8, 6000.0, -7000.0)
+    coords = _stack([IDENTITY, plain], m=200, seed=3, spread=(40000.0, 30000.0))
+    L = linear_part(make_pose(turn)) @ linear_part(plain) @ np.diag(stretch)
+    return coords, [IDENTITY, pose_from_matrix(L, np.array([plain.tx, plain.ty]))], plain
+
+
+def test_scale_gate_compares_with_the_image_s_own_rotation_and_shift():
+    # The stretch's fit turned the pose too, so rotation alone at the turned angle, without the
+    # shift, matches no better and the wrong stretch stayed. The pose the image step had before
+    # the stretch does. The cut is joined well above the rescue's limit with the wrong stretch:
+    # this check is the only one that sees it.
+    coords, bad, plain = _turned_by_a_stretch()
+    joined = core.register_warps_to_coarse(coords, bad).interfaces[0].qc.match_fraction
+    assert joined > 0.5
+    assert core.gate_coarse_scale(coords, bad)[1] == []
+    new_poses, gated = core.gate_coarse_scale(coords, bad, plain_rels=[plain])
+    ((k, _det, full, without),) = gated
+    assert k == 0 and without >= 0.9 > full + 0.1
+    _poses_match(new_poses, [IDENTITY, plain])
+    # A cut without a plain pose is checked as before.
+    assert core.gate_coarse_scale(coords, bad, plain_rels=[None])[1] == []
+
+
+def test_scale_gate_keeps_a_genuine_aniso_over_the_plain_pose():
+    real = pose_from_matrix(
+        linear_part(make_pose(2.8)) @ np.diag([1.12, 0.90]), np.array([6000.0, -7000.0])
+    )
+    coords = _stack([IDENTITY, real], m=80, seed=3, spread=(20000.0, 12000.0))
+    plain = make_pose(2.8, 6000.0, -7000.0)
+    new_poses, gated = core.gate_coarse_scale(coords, [IDENTITY, real], plain_rels=[plain])
+    assert gated == []
+    _poses_match(new_poses, [IDENTITY, real])
+
+
+def test_a_dropped_stretch_leaves_nothing_for_the_rescue():
+    # A stretch bad enough for the rescue to step in, which would search a new rotation and
+    # find one a degree off. The stretch check runs first: the plain pose joins the cut, and
+    # the rescue has no reason to try it.
+    coords, bad, plain = _turned_by_a_stretch(stretch=(1.2, 0.85), turn=9.0)
+    # A caller that does not know the plain pose: the rescue goes first, as the check could only
+    # turn the ends in place by the stretched pose's angle, and keep it wrong.
+    alone = stitch_sections(coords, coarse_poses=bad, **_RUN_WARP)
+    assert alone.rescues and alone.scale_gates == []
+    assert abs(alone.poses[1].angle - plain.angle) < 1.5  # the search's own step
+    result = stitch_sections(coords, coarse_poses=bad, plain_rels=[plain], **_RUN_WARP)
+    assert [g[0] for g in result.scale_gates] == [0] and result.rescues == []
+    assert result.base.interfaces[0].qc.chainable
+    _poses_match(result.poses, [IDENTITY, plain])
+
+
 # The command line's warp settings, which differ from the library defaults.
 _RUN_WARP = {"warp_omega_max": 0.3, "warp_tangent_weight": 0.4, "cut_vertical_jog_rho": 1.5}
 
@@ -407,10 +461,6 @@ def test_every_warp_uses_the_run_s_settings(monkeypatch, stage):
     else:
         coords, bad = _overfit_stretch()
         assert core.gate_coarse_scale(coords, bad, **_RUN_WARP)[1]
-        # A cut whose shift the rescue's vote moved is not checked: its stretch stays.
-        poses, gates = core.gate_coarse_scale(coords, bad, skip={0}, **_RUN_WARP)
-        assert gates == []
-        _poses_match(poses, bad)
     assert seen == {(WarpSettings(omega_max=0.3, tangent_weight=0.4), 1.5)}
 
 

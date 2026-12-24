@@ -227,6 +227,19 @@ def _verdict(journal, record: dict | None) -> dict | None:
                     "placed by the rotation and shift; look at this seam.",
                 }
             )
+            continue
+        if c.get("weak_from"):
+            to_check.append(
+                {
+                    "what": f"{c['label']}: few ends joined",
+                    "where": f"{_pct(c.get('match')) or 0}% of microtubule ends matched. Only the "
+                    f"surest {c.get('pairs') or 0} of its {c['weak_from']} joins were kept. Look "
+                    "at them in Amira.",
+                    "why": "So few matching ends can be real: few microtubules cross here. The "
+                    "placement is very likely right, as a wrong one joins under 10%. But a join "
+                    "is wrong more often at such a cut: about 1 in 10 of those kept.",
+                }
+            )
         elif c.get("image_flagged"):
             confirmed.append(c)
     if confirmed:
@@ -305,9 +318,17 @@ def _verdict(journal, record: dict | None) -> dict | None:
         {
             "bold": f"{g['label']}: stretch dropped",
             "rest": f": the microtubules matched better without the image step's stretch "
-            f"({_pct(g['match_full'])}% with it, {_pct(g['match_rot'])}% without).",
+            f"({_pct(g['match_full'])}% with it, {_pct(g['match_without'])}% without).",
         }
         for g in f.get("scale_gates", [])
+    ]
+    checked += [
+        {
+            "bold": f"{r['label']}: placement refitted",
+            "rest": f": fitted again on its own joins, the cut joined {_pct(r['after'])}% of its "
+            f"microtubule ends ({_pct(r['before'])}% before).",
+        }
+        for r in f.get("refits", [])
     ]
     checked += [
         {
@@ -440,7 +461,7 @@ def _stack(journal, seams, record: dict | None) -> dict | None:
             rec = rec_cuts[i] if i < len(rec_cuts) else None
             joined = len(rec["joins"]) if rec else (cut.get("pairs") or 0)
             refused = _guard_counts(rec)["refused"]
-            good = bool(cut.get("chained")) and not refused
+            good = bool(cut.get("chained")) and not refused and not cut.get("weak_from")
             text = (
                 f"{joined} across the cut, {_pct(cut.get('match')) or 0}% of ends matched"
                 if cut.get("chained")

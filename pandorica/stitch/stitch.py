@@ -119,7 +119,9 @@ def interface_rows(result, dataset: Dataset) -> list[dict]:
     (the joins of an earlier decision came back), ``few joins``, ``warp refused`` or
     ``limit``. An interface that carries no decided joins has ``0`` and ``""``. ``warp_check``
     is the image check of the cut's microtubule warp (``{"pose", "warp", "noise", "kept"}``,
-    see :func:`.pipeline.stitcher.refuse_warps`), ``None`` where none ran.
+    see :func:`.pipeline.stitcher.refuse_warps`), ``None`` where none ran. ``weak`` is a cut
+    connected although few of its ends join (see :mod:`.pipeline.qc`): it kept ``joins`` of the
+    ``joins_before`` it made.
     """
     base = result.base
     rows: list[dict] = []
@@ -140,6 +142,9 @@ def interface_rows(result, dataset: Dataset) -> list[dict]:
             "chained": bool(iface.qc.chainable),
             "reasons": "; ".join(iface.qc.reasons),
             "warp_check": iface.confidence.get("warp_image_check"),
+            "weak": bool(iface.qc.weak),
+            "joins": len(iface.id_pairs),
+            "joins_before": int(iface.confidence.get("joins_before", len(iface.id_pairs))),
         }
         rec = result.hybrid.records[k] if k < len(result.hybrid.records) else None
         ang = result.hybrid.angles
@@ -525,6 +530,7 @@ def export_stitched(
     interface_softened: Sequence[int] | None = None,
     interface_warp: Sequence[dict | None] | None = None,
     interface_fill_check: Sequence[dict | None] | None = None,
+    interface_weak: Sequence[int | None] | None = None,
     share: "ShareHooks | None" = None,
     replay: "ReplaySource | None" = None,
 ) -> dict[str, str]:
@@ -611,6 +617,8 @@ def export_stitched(
         ``None``), written to the record as ``"warp"`` (see :func:`write_stitch_record`).
     :param interface_fill_check: optional ``[n-1]`` scores of the image fill's keep rule (a
         dict or ``None``), written to the record as ``"image_fill_check"``.
+    :param interface_weak: optional ``[n-1]`` numbers of joins a weak cut had before only its
+        strong ones were kept, ``None`` for the other cuts, written to the record as ``"weak"``.
     :param share: the case bundle's :class:`~pandorica.share.capture.ShareHooks`
         (``pandorica stitch --share``), with its recorder installed around the call. Before the
         volume is written it gets the export's geometry and the stitched graph (``plan``), the
@@ -1220,7 +1228,12 @@ def export_stitched(
                     merged_arr[:, :4],
                     facts.take(_keep_mask),
                     faces,
-                    [bool(x) for x in interface_accepted],
+                    # Most ends at a weak cut are free, so a join across a section it bounds
+                    # would often be of two unrelated microtubules.
+                    [
+                        bool(ok) and (interface_weak is None or interface_weak[k] is None)
+                        for k, ok in enumerate(interface_accepted)
+                    ],
                     refine,
                     threshold_A=start_threshold,
                     name_end=_end_namer(dataset),
@@ -1367,6 +1380,7 @@ def export_stitched(
         interface_softened=interface_softened,
         interface_warp=interface_warp,
         interface_fill_check=interface_fill_check,
+        interface_weak=interface_weak,
     )
     if log is None:
         log_path = join(output_dir, "stitch_log.txt")
@@ -1598,6 +1612,7 @@ def write_stitch_record(
     interface_softened: Sequence[int] | None = None,
     interface_warp: Sequence[dict | None] | None = None,
     interface_fill_check: Sequence[dict | None] | None = None,
+    interface_weak: Sequence[int | None] | None = None,
 ) -> str:
     """
     Write ``stitch_record.json``: what the export did, in input terms, for scoring.
@@ -1638,6 +1653,9 @@ def write_stitch_record(
     ``interface_softened`` (per interface, the number of joins its microtubule warp follows less
     closely so that it passes the guard) gives an interface where it is above 0
     ``"warp_softened"``.
+
+    ``interface_weak`` gives a cut connected although few of its ends join ``"weak"``:
+    ``{"joins_before": n}``, the joins it made before only the strong ones were kept.
 
     ``interface_warp`` (per interface, a dict or ``None``) gives an interface ``"warp"`` with
     the keys it holds: ``face_share`` (the share of each joined tip's slant the final warp
@@ -1683,6 +1701,8 @@ def write_stitch_record(
         warp = interface_warp[k] if interface_warp is not None else None
         if warp:
             entry["warp"] = _plain(warp)
+        if interface_weak is not None and interface_weak[k] is not None:
+            entry["weak"] = {"joins_before": int(interface_weak[k])}
         check = interface_fill_check[k] if interface_fill_check is not None else None
         if check:
             entry["image_fill_check"] = _plain(check)

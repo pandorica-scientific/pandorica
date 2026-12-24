@@ -224,6 +224,17 @@ warp the rest of the run uses; a stretch is tried only where it predicts joins i
 was not fitted on better than rotation and shift alone. So a single bad image reading
 does not sink the interface; the fibres correct it.
 
+**A stretch that is not there.** Sometimes the image reads the rotation and the shift
+right and then adds a stretch that does not exist. A wrong stretch also turns and moves
+the slice, and the tips stop pairing. So before any rescue the tool asks the tips: do you
+pair clearly better with the image's own rotation and shift, as they were before the
+stretch? If they do, the stretch goes.
+
+**Then one more fit.** A slice that was just corrected sits close, but not always exactly.
+Its own joins say where it should be, so it is placed again on them, and the joins are
+decided again, as long as more tips join each time (five times at most). A slice in the
+wrong place gains nothing from this: its few joins do not agree with each other.
+
 ---
 
 ## Stage 2 — Fine: bend locally to undo the uneven shrink
@@ -483,6 +494,13 @@ So if the stubs pair up well but the bend comes out too twisty to apply safely,
 the sections are still joined and that spot simply keeps the coarse alignment
 (no bend there). A rejected bend never blocks a good connection — and a clean
 connection never forces a bad bend onto the volume.
+
+**When only few tips join.** On most cuts more than 30% of the tips find a partner. Where
+few microtubules really continue, a slice in the right place can stay below that. Between
+10% and 30% the two sections are still joined when there are at least 12 joins and at least
+a third of them are sure, with odds of nine to one or better. Only the sure ones are kept,
+and the cut is marked "few ends joined": look at it. Below 10% the sections are not joined.
+In every test with a slice in the wrong place, none came through this rule.
 
 One last filter looks at joins between two near-vertical tips, whose direction in
 the plane says little. Such a join is not used to link the microtubules when its

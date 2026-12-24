@@ -51,6 +51,8 @@ def test_a_cut_line_gets_its_mark_and_matched_colour():
     assert "bold green" in _styles(ok, "✓") and "green" in _styles(ok, "76% matched")
     weak = pretty._style_line("  ! sec02 → sec03   joined · 41% matched · warp left out")
     assert "bold yellow" in _styles(weak, "!") and "yellow" in _styles(weak, "41% matched")
+    few = pretty._style_line("  ! sec02 → sec03   joined · 22% matched · few ends joined")
+    assert "yellow" in _styles(few, "22% matched")
     lost = pretty._style_line("  ✗ sec03 → sec04   not joined · 12% matched")
     assert "bold red" in _styles(lost, "✗") and "bold red" in _styles(lost, "12% matched")
     assert "bold red" in _styles(lost, "not joined")
@@ -219,6 +221,23 @@ def test_an_unsure_rotation_the_microtubules_confirmed_stays_ok():
     )
 
 
+def test_a_cut_with_few_ends_joined_is_marked_and_says_what_was_kept():
+    from pandorica.stitch.cli import _cut_line
+
+    line = _cut_line({**_row(), "match_frac": 0.22, "weak": True, "joins": 64, "joins_before": 145})
+    assert line == (
+        "  ! sec01 → sec02   joined · 22% matched · few ends joined: the 64 surest of 145 joins "
+        "kept, check them"
+    )
+
+
+def test_a_refitted_placement_is_named_and_stays_ok():
+    from pandorica.stitch.cli import _cut_line
+
+    line = _cut_line(_row(), refitted=True)
+    assert line.lstrip().startswith("✓") and "placement refitted from its own joins" in line
+
+
 def test_a_warp_the_image_check_refused_is_named():
     from pandorica.stitch.cli import _cut_line
 
@@ -291,7 +310,8 @@ def test_the_explanations_are_the_design_s_words():
     )
     assert _HINTS["joints"] == (
         "matched: the share of microtubule ends joined across the cut; 60–90% is usual; under "
-        "30% the cut is not joined.",
+        "30% only the surest joins are kept; under 10%, or with too few sure joins, the cut is not "
+        "joined.",
     )
 
 

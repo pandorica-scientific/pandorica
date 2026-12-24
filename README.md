@@ -9,17 +9,20 @@
 
 Analytical tools for electron microscopy.
 
-Status (2026-12-23): version 1.18.1 is measured against one curated ground truth, an expert-reviewed
-five-section Amira stitch: the stitcher finds 98% of its microtubule joins (1,199 of 1,226), and 91%
-of the joins it makes are curated ones (F1 0.94; F1 is one number that combines the two shares).
+Status (2026-12-24): version 1.19.0 is measured against two reviewed stacks of five sections each. On
+an expert-reviewed Amira stitch the stitcher finds 98% of the microtubule joins (1,199 of 1,226), and
+91% of the joins it makes are curated ones (F1 0.94; F1 is one number that combines the two shares).
+On a *C. elegans* stack with few microtubules, whose joins were judged one by one, it finds 92% (160 of
+174), and 9 of the 169 joins it makes are wrong
+([EXP-025](docs/experiments/EXP-025-release-1.19.0-placement-and-few-joins.md)).
 Its track clean-up is checked against hand reviews of two more stacks
-([EXP-017](docs/experiments/EXP-017-track-clean-up.md)), and each change in 1.17.0 and 1.18.1
+([EXP-017](docs/experiments/EXP-017-track-clean-up.md)), and each change since 1.17.0
 against four cases users shared with `--share`
 ([EXP-022](docs/experiments/EXP-022-release-1.17.0-each-change-measured.md),
 [EXP-023](docs/experiments/EXP-023-release-1.18.0-open-items.md),
 [EXP-024](docs/experiments/EXP-024-pins-held-where-the-fill-pulls-joins-apart.md)); those of
 1.17.0 also against 30 altered copies of a demo specimen whose poses and joins are known.
-More curated stacks are needed before the numbers can be called general. A new version is published to
+More reviewed stacks are needed before the numbers can be called general. A new version is published to
 PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every package with a
 GitHub security alert (Pillow, filelock, nbconvert, setuptools, soupsieve and tornado).
 
@@ -154,7 +157,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.18.1},
+  version = {1.19.0},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

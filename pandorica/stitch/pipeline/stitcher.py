@@ -32,15 +32,18 @@ from pandorica.stitch.matching.mt_endpoints import FACE_ZONE_A
 from pandorica.stitch.matching.matcher import MatchSettings
 from pandorica.stitch.pipeline.core import (
     CutSettings,
+    InterfaceResult,
     StitchResult,
     check_section_names,
     gate_coarse_scale,
+    refit_placements,
     register_section_stack,
     register_warps_to_coarse,
     rescue_coarse_poses,
     warp_cuts,
 )
 from pandorica.stitch.pipeline.parallel import CutPool, cut_pool
+from pandorica.stitch.pipeline.qc import strong_joins
 from pandorica.stitch.transform.warp import WarpSettings
 from pandorica.stitch.transform.solver import (
     Pose,
@@ -60,9 +63,12 @@ class SerialStitchResult:
     # Pose rescues (image-coarse path only): one :class:`.core.Rescue` per rescued interface.
     rescues: list = field(default_factory=list)
     # MT scale-gates (image-coarse path only): interfaces where the image scale was
-    # dropped because rotation-only matched the MTs better. Per entry
-    # ``(k, image_det, full_match, rot_match)``.
+    # dropped because the MTs matched better without it. Per entry
+    # ``(k, image_det, full_match, match_without)``.
     scale_gates: list = field(default_factory=list)
+    # Placement refits (image-coarse path only): one :class:`.core.Refit` per cut whose placement
+    # was fitted again on its own joins.
+    refits: list = field(default_factory=list)
 
 
 def stitch_sections(
@@ -87,6 +93,7 @@ def stitch_sections(
     pool: CutPool | None = None,
     section_names: Sequence[str] | None = None,
     rescue_cuts: Sequence[int] = (),
+    plain_rels: Sequence[Pose | None] | None = None,
     **match_kwargs,
 ) -> SerialStitchResult:
     """
@@ -104,8 +111,8 @@ def stitch_sections(
         mis-stitching. ``False`` uses the gated inlier sweep.
     :param cpd_w / cpd_seeds / cpd_quantile: CPD outlier weight / # seed angles /
         residual quantile used to rank seeds (only used when ``cpd_coarse``).
-    :param continuity_tol: stack-continuity trend tolerance (deg) for resolving
-        flagged coarse interfaces.
+    :param continuity_tol: how far (deg) a flagged rotation may lie from the stack's trend
+        to be confirmed by it.
     :param warp_* / qc_*: TPS-warp and per-interface QC thresholds, forwarded to the
         base pipeline.
     :param progress: optional ``(phase, k, n)`` callback, fired as interface ``k`` is
@@ -124,6 +131,10 @@ def stitch_sections(
     :param rescue_cuts: with ``coarse_poses``, cuts the pose rescue tries whatever their match:
         those where the image step found too few agreeing patches to trust its pose (see
         :func:`.core.rescue_coarse_poses`).
+    :param plain_rels: with ``coarse_poses``, each cut's relative pose before the image step's
+        stretch (``None`` where it committed none): what the scale check compares a stretch with
+        (see :func:`.core.gate_coarse_scale`). Without the list the check runs after the rescue,
+        with the pose turned in place.
     :param face_zone_A / match_kwargs: forwarded to the
         coarse + base pipeline.
     :return: a ``SerialStitchResult``. ``accepted`` requires the base pipeline to accept
@@ -133,6 +144,7 @@ def stitch_sections(
     with nullcontext(pool) if pool is not None else cut_pool(workers) as pool:
         rescues: list = []
         scale_gates: list = []
+        refits: list = []
         if coarse_poses is not None:
             # Image-coarse mode (the coarse→fine default): the global pose — translation,
             # rotation, anisotropic scale — is already fixed by the image and applied to
@@ -162,6 +174,64 @@ def stitch_sections(
                 **warp_kw,
                 **match_kwargs,
             )
+            interfaces = list(base.interfaces)
+
+            def rewarp(changed: Sequence[int]) -> None:
+                """Warp the cuts whose relative pose a check below changed. Every other cut's
+                relative pose, and hence its warp, does not depend on the correction upstream,
+                so its first result stands: a stitch without a correction pays nothing."""
+                redone = warp_cuts(
+                    coords_list,
+                    coarse_poses,
+                    changed,
+                    CutSettings(
+                        face_zone_A=face_zone_A,
+                        match=MatchSettings(**match_kwargs),
+                        warp=WarpSettings(
+                            warp_eps, warp_omega_max, warp_grid_n, warp_pad, warp_tangent_weight
+                        ),
+                        qc_min_match_fraction=qc_min_match_fraction,
+                        qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
+                        cut_vertical_jog_rho=cut_vertical_jog_rho,
+                        soften=True,
+                        face_fit=True,
+                    ),
+                    pool,
+                    (lambda k, ntot: progress("rescue-warp", k, ntot)) if progress else None,
+                    section_names,
+                )
+                for k, interface in zip(changed, redone, strict=True):
+                    interfaces[k] = interface
+
+            def check_stretch(rescues: Sequence) -> tuple[list[Pose], list]:
+                """Scale-gate: drop an image-coarse scale the MTs reject (the pose without it
+                matches clearly better). The affine refine can overfit a stretch that also turns
+                and moves the pose; such a cut can still match above the gate, it just warps the
+                volume corner. The full pose's search score is known from the last warp, except
+                on a rescued cut, whose pose is new."""
+                rescued = {r.k for r in rescues}
+                return gate_coarse_scale(
+                    coords_list,
+                    list(coarse_poses),
+                    match_gate=qc_min_match_fraction,
+                    full_match_fractions=[
+                        None if k in rescued else it.confidence.get("match_fraction_search")
+                        for k, it in enumerate(interfaces)
+                    ],
+                    plain_rels=plain_rels,
+                    skip=sorted(r.k for r in rescues if r.shift is not None),
+                    pool=pool,
+                    section_names=section_names,
+                    **warp_kw,
+                    **match_kwargs,
+                )
+
+            # With the image step's own pose at hand the check runs before the rescue, which
+            # would search a new rotation for a cut whose image rotation is right.
+            if plain_rels is not None:
+                coarse_poses, scale_gates = check_stretch(())
+                if scale_gates:
+                    rewarp([g[0] for g in scale_gates])
             # Pose rescue: on any interface where the image coarse pose failed (the MT match
             # or the decided joins collapsed below the gate), re-estimate the rotation from the
             # dense MTs, find the shift by the end-offset vote, and adopt a candidate only when
@@ -184,9 +254,9 @@ def stitch_sections(
                 list(coarse_poses),
                 [
                     it.confidence.get("match_fraction_single", it.qc.match_fraction)
-                    for it in base.interfaces
+                    for it in interfaces
                 ],
-                joined_fractions=[it.qc.match_fraction for it in base.interfaces],
+                joined_fractions=[it.qc.match_fraction for it in interfaces],
                 match_gate=qc_min_match_fraction,
                 search_kwargs=rescue_sk,
                 pool=pool,
@@ -195,69 +265,46 @@ def stitch_sections(
                 **warp_kw,
                 **match_kwargs,
             )
-            # Scale-gate: drop an image-coarse scale the MTs reject (rotation-only matches
-            # clearly better). The affine refine can overfit a both-axes stretch that the
-            # pose rescue above never catches — such an interface still matches above the
-            # gate, it just warps the volume corner. Runs on the (possibly rescued) chain,
-            # leaving out the cuts whose shift the rescue's vote moved.
-            # Reuse the first pass's full-pose match for the scale-gate (the score it would
-            # otherwise re-register); force a fresh score on any rescued interface, whose rel
-            # changed so the first-pass match no longer describes it.
-            rescued_ks = {r.k for r in rescues}
-            reused_full_mf = [
-                (
-                    None
-                    if k in rescued_ks
-                    else base.interfaces[k].confidence.get("match_fraction_search")
-                )
-                for k in range(len(base.interfaces))
-            ]
-            coarse_poses, scale_gates = gate_coarse_scale(
+            changed = {r.k for r in rescues}
+            # Without it the check only has the pose turned in place, which keeps a wrong angle:
+            # the rescue goes first.
+            if plain_rels is None:
+                coarse_poses, scale_gates = check_stretch(rescues)
+                changed |= {g[0] for g in scale_gates}
+            if changed:
+                rewarp(sorted(changed))
+            # Placement refit: a pose the two checks set is a first guess, and a cut that still
+            # joins few of its ends may be a little off: fit its pose again on its own joins,
+            # while more ends join.
+            coarse_poses, refits = refit_placements(
                 coords_list,
                 list(coarse_poses),
+                interfaces,
+                sorted({g[0] for g in scale_gates} | {r.k for r in rescues}),
                 match_gate=qc_min_match_fraction,
-                full_match_fractions=reused_full_mf,
-                skip={r.k for r in rescues if r.shift is not None},
                 pool=pool,
                 section_names=section_names,
                 **warp_kw,
                 **match_kwargs,
             )
-            if rescues or scale_gates:
-                # Only the rescued/gated interfaces changed their relative pose; every other
-                # interface's relative pose — and hence its warp residual — is invariant to the
-                # upstream correction, so re-warp ONLY the changed interfaces and reuse the rest
-                # from the first pass. (The blanket re-pass over all interfaces was the bulk of
-                # the Monopoles 2x: 2 interfaces rescued, all 10 re-warped.)
-                changed = sorted({r.k for r in rescues} | {g[0] for g in scale_gates})
-                cut = CutSettings(
-                    face_zone_A=face_zone_A,
-                    match=MatchSettings(**match_kwargs),
-                    warp=WarpSettings(
-                        warp_eps, warp_omega_max, warp_grid_n, warp_pad, warp_tangent_weight
-                    ),
-                    qc_min_match_fraction=qc_min_match_fraction,
-                    qc_max_shift_incoherence_rho=qc_max_shift_incoherence_rho,
-                    cut_vertical_jog_rho=cut_vertical_jog_rho,
-                    soften=True,
-                    face_fit=True,
-                )
-                redone = warp_cuts(
-                    coords_list,
-                    coarse_poses,
-                    changed,
-                    cut,
-                    pool,
-                    (lambda k, ntot: progress("rescue-warp", k, ntot)) if progress else None,
-                    section_names,
-                )
-                new_ifaces = list(base.interfaces)
-                for k, interface in zip(changed, redone, strict=True):
-                    new_ifaces[k] = interface
+            if refits:
+                rewarp([r.k for r in refits])
+                after = {r.k: r.after for r in refits}
+                rescues = [  # a rescued cut's final rotation and share
+                    (
+                        r._replace(
+                            new_angle=_relative_angle(coarse_poses, r.k), new_match=after[r.k]
+                        )
+                        if r.k in after
+                        else r
+                    )
+                    for r in rescues
+                ]
+            if scale_gates or rescues or refits:
                 base = StitchResult(
                     poses=list(coarse_poses),
-                    interfaces=new_ifaces,
-                    accepted=all(r.qc.accepted for r in new_ifaces),
+                    interfaces=interfaces,
+                    accepted=all(r.qc.accepted for r in interfaces),
                 )
             rels = [
                 compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1])
@@ -298,6 +345,8 @@ def stitch_sections(
                 **match_kwargs,
             )
 
+        # Last, so that the checks above saw every join: a weak cut keeps its strong ones.
+        base = replace(base, interfaces=[_keep_strong(it) for it in base.interfaces])
         # A flagged coarse interface = the rotation is not trustworthy (ambiguous /
         # unresolved by continuity). Do not silently accept it.
         coarse_ok = not any(rec.flagged for rec in hybrid.records)
@@ -309,7 +358,22 @@ def stitch_sections(
             accepted=accepted,
             rescues=rescues,
             scale_gates=scale_gates,
+            refits=refits,
         )
+
+
+def _relative_angle(poses: Sequence[Pose], k: int) -> float:
+    """The rotation (deg) of section ``k + 1`` on section ``k``."""
+    return float(compose_poses(invert_pose(poses[k]), poses[k + 1]).angle)
+
+
+def _keep_strong(iface: InterfaceResult) -> InterfaceResult:
+    """The interface with only its strong joins when it is weak (see :mod:`.qc`), and how many it
+    had in ``confidence["joins_before"]``. Its warp was fitted on all of them and stays."""
+    if not iface.qc.weak:
+        return iface
+    conf = {**iface.confidence, "joins_before": len(iface.id_pairs)}
+    return replace(iface, id_pairs=strong_joins(iface.id_pairs), confidence=conf)
 
 
 def refuse_warps(result: SerialStitchResult, checks: Sequence) -> SerialStitchResult:

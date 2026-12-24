@@ -124,7 +124,7 @@ vote):
 
 ### The second review
 
-With the pull request open, three more fresh reviewers on Fable read the whole branch again: the
+With the pull request open, three more fresh reviewers on another model read the whole branch again: the
 pipeline, the inputs, and the documents against the code. Each fix has a test that failed first;
 each that could change an output had its own full check against the kept state.
 

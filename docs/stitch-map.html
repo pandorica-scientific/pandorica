@@ -258,7 +258,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
     <ul class="chips" aria-label="Design rules">
       <li>search gates in ρ (end spacing); microtubule geometry in Å</li><li>ends may stay unjoined</li><li>warps checked: det J ≥ 0.05, |curl| ≤ 0.3</li><li>no landmarks by hand</li><li>CPU, CUDA or Apple MPS</li><li>Amira, MRC, TIFF and IMOD files in; the input's format out</li>
     </ul>
-    <p class="small muted">Snapshot of 2026-12-23: the stitcher as it is in pandorica 1.18.0. Settings come from <code>run_stitch</code> (<code>pandorica/stitch/cli.py</code>) and the functions it calls; results come from <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a>, the code's own notes, the stitcher review of 2026-09-23 and 24, and the comparisons with a curated ground truth (<a href="../docs/experiments/EXP-003-join-decision-vs-curated-amira.md">EXP-003</a>, <a href="../docs/experiments/EXP-009-depth-slope-term.md">EXP-009</a>, <a href="../docs/experiments/EXP-010-one-warp-refitted-from-the-joins.md">EXP-010</a>). Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>; reference: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>.</p>
+    <p class="small muted">Snapshot of 2026-12-24: the stitcher as it is in pandorica 1.19.0. Settings come from <code>run_stitch</code> (<code>pandorica/stitch/cli.py</code>) and the functions it calls; results come from <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a>, the code's own notes, the stitcher review of 2026-09-23 and 24, and the comparisons with a curated ground truth (<a href="../docs/experiments/EXP-003-join-decision-vs-curated-amira.md">EXP-003</a>, <a href="../docs/experiments/EXP-009-depth-slope-term.md">EXP-009</a>, <a href="../docs/experiments/EXP-010-one-warp-refitted-from-the-joins.md">EXP-010</a>). Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>; reference: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>.</p>
     <nav class="toc panel" aria-label="Contents">
       <ol>
         <li><a href="#pipeline">The pipeline</a></li>
@@ -409,9 +409,9 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <path class="a-co" d="M994,402 V488 H880" marker-end="url(#ah-co)"/>
   <text class="d-note" x="1002" y="448">first-pass</text>
   <text class="d-note" x="1002" y="462">match fractions</text>
-  <a class="blk" href="#inside-rescue" aria-label="MT rescue and scale gate: see inside">
+  <a class="blk" href="#inside-rescue" aria-label="Scale gate, MT rescue and refit: see inside">
   <rect class="b-co" x="560" y="456" width="320" height="64" rx="6"/>
-  <text class="d-title" x="720" y="478" text-anchor="middle">MT rescue and scale gate</text>
+  <text class="d-title" x="720" y="478" text-anchor="middle">Scale gate, rescue, refit</text>
   <text class="d-sub" x="720" y="496" text-anchor="middle">match &lt; 30%: pose re-estimated from the MTs</text>
   <text class="d-sub" x="720" y="512" text-anchor="middle">stretch the MTs reject: dropped · re-warp those only</text>
   </a>
@@ -500,7 +500,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         <li><b>Search, then decide.</b> The same relative pose moves section k+1's bottom ends onto section k's top ends. Stage 1 searches the warp: the matcher pairs as many ends as its gates allow, and a bootstrap of warp and re-match recovers pairs that one pass misses. Stage 2 decides the joins in the frame stage 1 found: a model fitted on this interface asks of each candidate pair whether it is more likely one microtubule or an unrelated end nearby, and keeps one partner per end only when it is; then it warps on those joins and decides once more. After the last decision the crossing guard tests each join's track (the two tips' paths, 3,000 Å each, and the step between them) against every track it passes within 150 Å of: two tracks within 12°, side by side (at most 900 Å apart) that swap sides at the cut make an X, and the guard swaps the partners, hands the join to the free tip it crosses, or refuses it (<code>guard_crossings</code> in <code>matching/cross_guard.py</code>, always on).</li>
         <li><b>Guarded warp.</b> A thin-plate spline through the joins bends section k+1's face onto section k's. It is kept only if it neither folds nor swirls; otherwise it is smoothed more, and in the end rejected.</li>
         <li><b>QC certificate.</b> Each interface is accepted or flagged with its reasons, and marked chainable when its decided joins alone are good enough to link the microtubules.</li>
-        <li><b>Rescue and scale gate.</b> Where the first-pass match or the decided joins are under 30%, or the image did not trust its shift, the microtubules re-estimate the pose: their own rotation and rigid fit, and a shift voted by all end-to-end offsets (adopted only if its decided joins beat the image pose's by 10 points). Where the image committed a stretch, it is dropped if rotation alone matches the microtubules at least 10 points better. Only these interfaces are matched and warped again.</li>
+        <li><b>Scale gate, rescue and refit.</b> Where the image committed a stretch, it is dropped if the image's own rotation and shift match the microtubules at least 10 points better without it. Where the first-pass match or the decided joins are under 30%, or the image did not trust its shift, the microtubules re-estimate the pose: their own rotation and rigid fit, and a shift voted by all end-to-end offsets (adopted only if its decided joins beat the image pose's by 10 points). A cut that either changed, or that is still under 30%, is then placed again on its own joins while more ends join. Only these interfaces are matched and warped again.</li>
         <li><b>Image fill.</b> Where there are no microtubules, often in the corners, image patches give a second guarded warp per interface, held at zero on the ends of the chained joins (exactly on the guard's first rung, and on every rung for a pair it would pull apart further than right joins are) and kept only where it improves the half of the face it was not fitted on.</li>
         <li><b>Export.</b> Every section is resampled into one canvas with its pose; the canvas is the box around every section's own corners, so sections of different sizes fit. Each interface's warp (the MT warp plus the fill warp) is split in half between its two faces and blended linearly through Z. The graph gets the same pose and warp; microtubules are joined across chainable interfaces into single filaments. With <code>--refine-tracks</code> the merged graph is then cleaned once more (<code>prepare_merged</code> and <code>MergedRefine.finish</code> in <code>refine/end.py</code>): breaks left near a face are joined, chains ending at section k and starting at section k + 2 with nothing in between are joined across the missing section (at most 5,000 Å, 40°, 600 Å sideways), chains under 250 Å and chains lying on a longer chain are removed, and jerks within 1,000 Å of a joint are smoothed. The removed tracks go to <code>stitched_spatialGraph_removed.am</code>, every change to <code>stitch_record.json</code> (<code>refine</code>).</li>
       </ol>
@@ -887,7 +887,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
   <line class="a-s" x1="640" y1="456" x2="670" y2="456" marker-end="url(#ahs)"/>
   <rect class="pill" x="670" y="444" width="330" height="24" rx="12"/>
   <text class="op-t" x="835" y="460" text-anchor="middle">joins → final warp, QC, chaining</text>
-  <text class="d-note" x="10" y="506">Stage 1's pairs find the frame and drive the rescue and the scale gate; everything after stage 2 uses the joins.</text>
+  <text class="d-note" x="10" y="506">Stage 1's pairs find the frame and drive the scale gate and the rescue; everything after stage 2 uses the joins.</text>
 </svg>
         </div>
         <figcaption><b>1 · One pass.</b> Every gate is in ρ except the distance gate's clamp in Å. The fold-back gate rejects a pair whose in-plane directions point opposite ways, when both are clearly tilted; near-vertical ends are exempt. The Hungarian assignment is one to one, and pairs that fail a gate get a cost so high that it first maximises the number of pairs, then minimises their cost. <b>2 · Bootstrap.</b> Each pass refits one warp from the ends as the pose left them, so no warp lies on another; the frame of the best pass goes to stage 2. <b>3 · Decide.</b> The model is fitted on each interface by soft expectation-maximisation (15 rounds). For one microtubule it weighs: the in-plane offset, a Student-t (ν = 4) whose spread grows with the tips' summed depth below the face and which allows more slack along the fibre's in-plane direction than across it (the ratio is learned, 1–4); the partner of a tilted fibre is expected further along it by a fitted share (0–1) of tan(tilt) × that depth (tilt measured from the section normal), used only when the fit is precise and its evidence is spread over the equivalent of at least 20 likely pairs; that offset after removing the shift its neighbours share (a Gaussian neighbourhood whose width is chosen per interface); the 3D angle between the directions; and a continuation prior per depth bin. For an unrelated end: the local density of candidates and the observed angle spread. The final warp and the QC are computed once more from the joins in the original, un-warped frame, so the export carries one warp per interface and the shift spread is measured on the real residual.</figcaption>
@@ -999,6 +999,7 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <tbody>
           <tr><td>The warp is safe</td><td class="v">det J ≥ 0.05, |curl| ≤ 0.3, and not refused by the image check</td><td>accepted; the MT warp is applied</td></tr>
           <tr><td>Enough ends matched</td><td class="v">match fraction ≥ 0.30</td><td>accepted; chainable</td></tr>
+          <tr><td>Few ends matched, but surely</td><td class="v">0.10 to 0.30, at least 12 joins, a third of them at 9 to 1 or better</td><td>chainable by those joins only; marked <code>weak</code></td></tr>
           <tr><td>The shifts agree</td><td class="v">shift spread ≤ 2.5 ρ</td><td>accepted; chainable</td></tr>
         </tbody>
       </table>
@@ -1006,26 +1007,27 @@ mesh         every pair, every edge midpoint and every triangle centre of the pa
         <li><b>Accepted</b> means every gating check passes; otherwise the interface is flagged and the reasons are logged. The run's overall verdict is "every interface accepted".</li>
         <li><b>Chainable</b> needs only the two match checks, so a joint whose warp failed can still link its microtubules.</li>
         <li>An interface with fewer than 2 ends on a face, or fewer than 2 pairs, is <b>image-only</b>: accepted, not chainable, no MT warp; the fill covers it.</li>
-        <li><b>In the terminal</b> each joint gets one line with a mark: <code>✓ … joined · 76% matched</code>; <code>! … joined</code> with what the run changed there (the microtubules' rotation used, the shift moved by the rescue, the warp left out as too twisty or because the faces agree better without it, where the MT warp is not applied and the fill warp still can be, the warp following a few joins less closely, or joins refused by the crossing guard); or <code>✗ … not joined</code>. The matched % is green from 50 %, yellow from 30 % and red under 30 % (<code>qc_min_match_fraction</code>). A dim line under each heading says what its numbers mean, and a Result panel at the end repeats the page's verdict (<code>written["verdict"]</code>). The full table always goes to <code>stitch_log.txt</code>; <code>--dev</code> also prints it.</li>
+        <li><b>In the terminal</b> each joint gets one line with a mark: <code>✓ … joined · 76% matched</code>; <code>! … joined</code> with what the run changed there (the microtubules' rotation used, the shift moved by the rescue, the warp left out as too twisty or because the faces agree better without it, where the MT warp is not applied and the fill warp still can be, the warp following a few joins less closely, joins refused by the crossing guard, or only the surest joins kept where few ends join); or <code>✗ … not joined</code>. The matched % is green from 50 %, yellow below that where the cut is joined, and red where it is not. A dim line under each heading says what its numbers mean, and a Result panel at the end repeats the page's verdict (<code>written["verdict"]</code>). The full table always goes to <code>stitch_log.txt</code>; <code>--dev</code> also prints it.</li>
       </ul>
     </div>
 
-    <!-- Rescue and scale gate -->
+    <!-- Scale gate, rescue, refit -->
     <div class="panel" id="inside-rescue">
-      <h3>The MT rescue and the scale gate</h3>
-      <p class="small muted">Code: <code>rescue_coarse_poses</code>, <code>_rescue_cut</code>, <code>_rescue_relative</code>, <code>_shift_vote</code> and <code>gate_coarse_scale</code> in <code>pipeline/core.py</code>; called from <code>stitch_sections</code> in <code>pipeline/stitcher.py</code>. They target different interfaces.</p>
+      <h3>The scale gate, the MT rescue and the placement refit</h3>
+      <p class="small muted">Code: <code>rescue_coarse_poses</code>, <code>_rescue_cut</code>, <code>_rescue_relative</code>, <code>_shift_vote</code>, <code>gate_coarse_scale</code>, <code>refit_placements</code> and <code>_refit_cut</code> in <code>pipeline/core.py</code>; called from <code>stitch_sections</code> in <code>pipeline/stitcher.py</code>, in the order gate, rescue, refit.</p>
       <div class="cols">
+        <div>
+          <p><b>Scale gate.</b> For every interface whose relative pose stretches or shrinks by more than 5% along either axis, the bootstrapped match is scored with the full pose and with the image step's own rotation and shift, as they were before the stretch (a wrong stretch also turns and moves the pose). If that reaches 0.30 and beats the full pose by more than 0.10, the stretch is dropped. A caller of <code>stitch_sections</code> that does not pass those poses gets the older check, after the rescue: the ends turned in place about their centre. This is the only check on the stretch: real sections can differ in area by up to 17% (FemalePN), so a stretch is not judged by its size.</p>
+        </div>
         <div>
           <p><b>Pose rescue.</b> Triggered where the first, un-bootstrapped match fraction or the decided joins are under 0.30 (the bootstrap could otherwise lift a collapsed interface above the gate and hide a wrong rotation), and where the image found too few agreeing patches to trust its shift. The microtubule ends are searched for a rotation with the multi-seed Coherent Point Drift (12 seed angles, outlier weight 0.4, seeds ranked by the median residual), and a rigid move is fitted from the matches. A shift vote (<code>_shift_vote</code>) counts every end-to-end offset within 15,000 Å in 100 Å bins; a peak at least 3 times the background gives a shift (the vote-weighted centre of the 3 × 3 bins around it), and the image pose and the microtubule pose are each tried moved by it. The best candidate is adopted only if its decided joins beat the image pose's by 0.10 of the ends and number at least 4; a voted shift must also beat the pose it was moved from by 0.05.</p>
         </div>
         <div>
           <p><b>Stretch recovery inside the rescue.</b> A rescued interface has lost the image's stretch, so with at least 12 bootstrapped pairs a full 2 × 2 map is fitted to them. It is tried only where it predicts held-out pairs better than rotation and shift alone, and kept when the match does not drop. On Monopoles the residual stretch is about 1% where the image already applied it, and about 10% on the rescued sec01→sec02.</p>
-        </div>
-        <div>
-          <p><b>Scale gate.</b> For every interface whose relative pose stretches or shrinks by more than 5% along either axis, the bootstrapped match is scored with the full pose and with rotation alone (rotated in place about the ends' centre). If rotation alone reaches 0.30 and beats the full pose by more than 0.10, the stretch is dropped. This is the only check on the stretch: real sections can differ in area by up to 17% (FemalePN), so a stretch is not judged by its size.</p>
+          <p><b>Placement refit.</b> An interface the gate or the rescue changed, or one still under 0.30, with at least 12 joins, is placed again on its decided joins and decided again while the joined share rises by more than 0.005, at most 5 times. A stretch (0.75 to 1.33) is fitted only where it predicts held-out joins better. An interface nothing corrected takes the new pose only when it joins 0.10 of the ends more. On 154 wrong placements the share climbed once: a section turned by 15° walked back to its right place.</p>
         </div>
       </div>
-      <p>Both checks match and warp with the run's own settings, as the main pass does. Afterwards only the changed interfaces are matched and warped again; the others keep their first-pass result, because their relative poses did not change.</p>
+      <p>All three match and warp with the run's own settings, as the main pass does. Afterwards only the changed interfaces are matched and warped again; the others keep their first-pass result, because their relative poses did not change.</p>
     </div>
 
     <!-- Image fill -->
@@ -1178,7 +1180,7 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
     <div class="panel stand">
       <div class="stand-row">
         <span class="status ok">Built</span>
-        <p><b>The default path, end to end</b> (pandorica 1.18.0): image coarse pose, microtubule warp search with the bootstrap, join decision, rescue and scale gate, image fill, Z-blended export on CPU, CUDA or MPS, with the merged, chained graph; the cuts run side by side in worker processes. 74 test files, all synthetic except three structure-only smoke tests on FemalePN and the file-format fixtures, which IMOD's own programs make.</p>
+        <p><b>The default path, end to end</b> (pandorica 1.19.0): image coarse pose, microtubule warp search with the bootstrap, join decision, stretch check, rescue and refit, image fill, Z-blended export on CPU, CUDA or MPS, with the merged, chained graph; the cuts run side by side in worker processes. 76 test files, all synthetic except three structure-only smoke tests on FemalePN and the file-format fixtures, which IMOD's own programs make.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
@@ -1200,6 +1202,7 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
       <div class="stand-row">
         <span class="status ok">Measured</span>
         <p><b>Joins against a curated ground truth.</b> A five-section stitch made with the Amira Serial Section Aligner and curated by hand, with 43 disputed joins reviewed by an expert (1,226 joins). Image-coarse path: 1,199 of the 1,226 curated joins found and 1,320 joins made: recall <span class="nums">0.978</span>, precision <span class="nums">0.908</span>, F1 <span class="nums">0.942</span> (<a href="../docs/experiments/EXP-022-release-1.17.0-each-change-measured.md">EXP-022</a>). Graph-only path, when it was last scored (EXP-010): recall <span class="nums">0.985</span>, precision <span class="nums">0.901</span>, F1 <span class="nums">0.941</span>. Both paths were measured with <code>pandorica score</code>; the scores of each version are in <code>CHANGELOG.md</code>. One reviewed pair (section 07 end 447 with section 08 end 321) is still disputed. Without images the stitcher finds 1,053, 129 and 10,323 joins on FemalePN, MaleMeiosis and Monopoles, of which 99%, 88% and 99% are joins the run with images also makes; these are not scored (EXP-010).</p>
+        <p><b>A second reviewed stack</b> (1.19.0, <a href="../docs/experiments/EXP-025-release-1.19.0-placement-and-few-joins.md">EXP-025</a>): FemalePN, with its joins judged one by one (174 joins, 536 ends that end for real). 160 of the 174 found and 9 wrong joins made. Of 60 joins on seven cuts of the shared cases that 1.19.0 connects for the first time, 51 were judged right, 5 wrong and 4 could not be told.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Ruled out</span>
@@ -1232,7 +1235,7 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
       </div>
       <div class="stand-row">
         <span class="status run">Next</span>
-        <p><b>More ground truth, then the remaining findings.</b> More curated stacks, so the curated numbers can be called general and the depth slope can be checked on a stack it was not chosen on; the warp check on the summed field; reading from the image whether a tip is a real end (open or flared) or a cut end, as evidence for the join decision. From the README: resolve flagged interfaces beyond flagging, couple microtubules across several gaps, and validate on more datasets. Since 1.9.0 input volumes are read in slabs (EXP-007); warping only each section's canvas footprint was tried and dropped, as it saved no time. Deciding all joins of a stack at once, with path and neighbour terms, was tried and not shipped: it lowered the curated F1 from 0.937 to 0.923–0.931 (EXP-008). A re-examination found that one joint of a path explains about 1% of the next, so a whole-stack decision can only repeat the per-gap ones (EXP-009).</p>
+        <p><b>More ground truth, then the remaining findings.</b> More reviewed stacks (there are two), so the numbers can be called general and the depth slope can be checked on a stack it was not chosen on; the warp check on the summed field; reading from the image whether a tip is a real end (open or flared) or a cut end, as evidence for the join decision. From the README: resolve flagged interfaces beyond flagging, couple microtubules across several gaps, and validate on more datasets. Since 1.9.0 input volumes are read in slabs (EXP-007); warping only each section's canvas footprint was tried and dropped, as it saved no time. Deciding all joins of a stack at once, with path and neighbour terms, was tried and not shipped: it lowered the curated F1 from 0.937 to 0.923–0.931 (EXP-008). A re-examination found that one joint of a path explains about 1% of the next, so a whole-stack decision can only repeat the per-gap ones (EXP-009).</p>
       </div>
     </div>
   </section>
@@ -1324,12 +1327,15 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
           <tr><td><code>tangent_step</code> · <code>tangent_min_xy</code></td><td class="v">0.2 · 0.2</td><td>Step of the tangent points; least in-plane direction to use a pair.</td></tr>
           <tr><td><code>qc_min_match_fraction</code></td><td class="v">0.3</td><td>Least match fraction of the joins to accept and to chain; also the rescue's trigger, read on stage 1's first pass.</td></tr>
           <tr><td><code>qc_max_shift_incoherence_rho</code></td><td class="v">2.5</td><td>Largest shift spread to accept and to chain.</td></tr>
-          <tr class="group"><th colspan="3">Rescue and scale gate (pipeline/core.py, pipeline/stitcher.py)</th></tr>
+          <tr class="group"><th colspan="3">Scale gate, rescue, refit (pipeline/core.py, pipeline/stitcher.py)</th></tr>
           <tr><td><code>cpd_seeds</code> · <code>cpd_w</code> · <code>cpd_quantile</code></td><td class="v">12 · 0.4 · 0.5</td><td>Seed angles, outlier weight, residual quantile for ranking seeds.</td></tr>
           <tr><td><code>_RESCUE_ANISO_MIN_PAIRS</code></td><td class="v">12</td><td>Pairs needed for the stretch recovery inside the rescue; a held-out test decides whether it is tried.</td></tr>
           <tr><td><code>_RESCUE_MARGIN</code> · <code>_RESCUE_MIN_JOINS</code></td><td class="v">0.10 · 4</td><td>Margin by which a rescue's decided joins must beat the image pose's; fewest joins.</td></tr>
           <tr><td><code>_VOTE_RADIUS_A</code> · <code>_VOTE_BIN_A</code> · <code>_VOTE_MIN_PEAK</code> · <code>_VOTE_MARGIN</code></td><td class="v">15000 · 100 · 3.0 · 0.05</td><td>Shift vote: largest offset counted and bin (Å); least peak over the background; margin over the pose the vote moved.</td></tr>
-          <tr><td><code>_SCALE_GATE_MIN_SV_DEV</code> · <code>_SCALE_GATE_MARGIN</code></td><td class="v">0.05 · 0.10</td><td>Stretch that gets scored; margin by which rotation alone must win.</td></tr>
+          <tr><td><code>_SCALE_GATE_MIN_SV_DEV</code> · <code>_SCALE_GATE_MARGIN</code></td><td class="v">0.05 · 0.10</td><td>Stretch that gets scored; margin by which the pose without it must win.</td></tr>
+          <tr><td><code>_REFIT_MIN_JOINS</code> · <code>_REFIT_ROUNDS</code> · <code>_REFIT_MIN_GAIN</code> · <code>_REFIT_STRETCH</code></td><td class="v">12 · 5 · 0.005 · 0.75–1.33</td><td>Placement refit: fewest joins, most refits, smallest gain in the joined share that goes on, stretch it may fit.</td></tr>
+          <tr class="group"><th colspan="3">Few ends joined (pipeline/qc.py)</th></tr>
+          <tr><td><code>WEAK_MIN_FRACTION</code> · <code>WEAK_MIN_JOINS</code> · <code>WEAK_MIN_STRONG</code> · <code>WEAK_MIN_LOG_RATIO</code></td><td class="v">0.10 · 12 · 1/3 · ln 9</td><td>Below the match gate an interface is still chainable from this share, with this many joins, this share of them strong; a strong join's log likelihood ratio. Only the strong ones are kept.</td></tr>
           <tr class="group"><th colspan="3">Image fill (image_warp.py)</th></tr>
           <tr><td><code>grid</code> · <code>half</code> · <code>search</code></td><td class="v">16 · 64 · 64</td><td>Cells per side; window half-size and search radius in face pixels at 23.2 Å, scaled with the face pixel elsewhere (25.72 Å: 58 · 58).</td></tr>
           <tr><td><code>min_peakiness</code> · <code>mask_radius_px</code></td><td class="v">4.0 · 24</td><td>Least peak sharpness; growth of the microtubule mask in face pixels (scaled the same way; 25.72 Å: 22).</td></tr>
@@ -1353,7 +1359,7 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
 
   <footer>
     <p>Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>. Reference and related work: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>. Change log: <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a>.</p>
-    <p>The diagrams are drawn by hand in this page from the code of pandorica 1.18.0; the sketches and the support plot are illustrations, not computed data.</p>
+    <p>The diagrams are drawn by hand in this page from the code of pandorica 1.19.0; the sketches and the support plot are illustrations, not computed data.</p>
   </footer>
 </div>
 </body>

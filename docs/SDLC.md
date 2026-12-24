@@ -87,12 +87,12 @@ maintainer at the end, with its numbers. A second check stitched 30 altered copi
 specimen whose true poses and joins are known (sections of other sizes, pixel sizes, data types,
 NaN values, inverted contrast, Amira origins and voxels taller than wide) and compared each output
 with the truth; five fixes and two new loading steps came from it. Then three fresh reviewers, on
-another model (Fable) than the one that built the code, read the branch: two the code, in two
+another model than the one that built the code, read the branch: two the code, in two
 halves, and one the reference documents against the code. Each fix that could change an output had
 its own full check, and a fourth reviewer read the fixes themselves. The suite also ran on the
 oldest supported Python (3.11) before the pull request: the local environment is 3.14, which
 accepts a type annotation naming a class defined further down the file, and 3.11 does not. With the
-pull request open, three more fresh reviewers on Fable read the whole branch again (the pipeline,
+pull request open, three more fresh reviewers on another model read the whole branch again (the pipeline,
 the inputs, the documents). Their fixes went in the same way, each with a test that failed first
 and each that could change an output with its own full check; the two that came out mixed were
 dropped by the maintainer. A production scan then removed what no run reaches, and the documents
@@ -107,7 +107,7 @@ were checked against their own output files before use, and one proposal was cha
 built (it marked the wrong matches). Each change then went through the same full check, alone: one
 came out better and was kept (a refactor of it came out identical); one came out mixed and waits as
 a patch; one came out worse again, for a single fragile fill, and the maintainer kept it. Then two
-fresh reviewers on another model (Fable) than the one that built the code read the release: one the
+fresh reviewers on another model than the one that built the code read the release: one the
 code, running both changes on synthetic faces, and one the documents against the code and the
 measured results. One code fix (no verdict on a zero noise) had its own full check; the documents'
 findings, numbers that did not match their source among them, were corrected.
@@ -117,14 +117,14 @@ the pins at the joins into the same release, through the same steps. The full ch
 the shared cases by the faces only, so it saw what holding a pin costs and not what it gains: a
 measure of how far the fill pulls joined pairs apart was added first, and the committed state
 rerun with it came out identical. A narrower rule was designed from that measure (hold only the
-pairs pulled apart further than right joins are), reviewed by a fresh reviewer on Fable before
+pairs pulled apart further than right joins are), reviewed by a fresh reviewer on another model before
 it was built (the review changed its tolerance and two parts of the check), built with its
 tests, checked in full alone, reviewed again on the code by another, and the review's fixes
 checked in full again (EXP-024).
 
 While that pull request waited, the maintainer asked for a shorter test run. Four reviewers, one
 per area, read every test file and the code it tests, and listed what repeats, what is slow and
-what guards nothing; a design from their findings was reviewed on Fable before anything was
+what guards nothing; a design from their findings was reviewed on another model before anything was
 built (the review dropped two savings that did not hold and added rules). The work went on its
 own branch, to be merged into the release branch, so the release became 1.18.1 and 1.18.0 was
 never published. The package code that only tests used was removed first, at the maintainer's
@@ -133,7 +133,18 @@ test files, with rules: a test made smaller still reaches its code, a regression
 smaller still fails with its bug put back, and every removed or merged test is mapped to the
 test that covers it. Their work was checked against the package lines the tests run before and
 after, and their planted faults were run again. Then the tests were spread over every core,
-and two fresh reviewers on Fable read the change.
+and two fresh reviewers on another model read the change.
+
+1.19.0 came out of a research phase for a possible 2.0.0, which changed no package code. It compared
+new methods with 1.18.1 on the same data, found none ready to replace it, and found faults in 1.18.1
+that needed no new method. The maintainer chose to fix those first. Two measures were missing, and came
+before the code: the full check now counts the joins gained and lost and the cuts connected, and a second
+stack got a truth, from the maintainer's own judgement of every join in doubt. Where a placement was in
+doubt he chose among placements shown without names. The design carried a condition for its riskiest
+change, connecting cuts where few ends join: a sample of those joins, judged by eye without knowing where
+they came from, had to be about 85 % right (it was 90 %). Each change was checked alone, the kept
+ones together at the end. One change found on the way improved both truths, and was left out all the same:
+on the shared cases it made the faces agree less at more cuts than it helped (EXP-025).
 
 ## Branches and versions
 
@@ -187,6 +198,13 @@ gitGraph
     branch tests-clean-up-1.18.1
     checkout tests-clean-up-1.18.1
     commit id: "test clean-up, 1.18.1"
+    checkout release-1.18.0
+    merge tests-clean-up-1.18.1
+    checkout main
+    merge release-1.18.0 id: "1.18.1 on PyPI"
+    branch release-1.19.0
+    checkout release-1.19.0
+    commit id: "placements and few joins (EXP-025), 1.19.0"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
@@ -241,7 +259,8 @@ with a GitHub security alert.
   synthetic Amira stack and compares the bytes of the output with recorded digests, so a change
   meant to leave Amira output alone cannot change it unnoticed.
 - **Accuracy is measured on real data.** `pandorica score` compares a stitch with a curated ground
-  truth (one stack so far: five sections, 1,226 reviewed joins). Every measured change has an
+  truth (five sections, 1,226 reviewed joins); the full check also counts the right and wrong joins
+  of a second reviewed stack (FemalePN, 174 joins). Every measured change has an
   experiment record with its data kind (real or simulated), the code it ran on, the numbers, and
   what was tried and not shipped.
 - **Style** is `black` (line length 100), `flake8` and `ruff` (rules in `pyproject.toml`), checked

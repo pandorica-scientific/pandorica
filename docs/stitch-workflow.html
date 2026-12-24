@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pandorica Stitch Workflow</title>
-<meta name="description" content="A step-by-step explainer of how the Pandorica 1.18.0 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows eleven numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
+<meta name="description" content="A step-by-step explainer of how the Pandorica 1.19.0 stitcher joins serial-section electron tomograms into one volume and one microtubule network. A reader follows eleven numbered steps, each with what is done, how it is done, the settings used and a hand-drawn diagram. A long reading page with a step list on the left, in light or dark theme. Also called a pipeline walkthrough or workflow guide.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Schibsted+Grotesk:wght@600;700;800&display=swap">
@@ -243,10 +243,10 @@ footer { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line);
 <div class="page">
 
 <header class="top">
-  <p class="version">Pandorica 1.18.0, the stitcher</p>
+  <p class="version">Pandorica 1.19.0, the stitcher</p>
   <h1>The stitching workflow, step by step</h1>
   <p class="lede">Pandorica takes a stack of serial-section tomograms and returns one volume and one microtubule network. This page follows one run of <code>pandorica stitch</code> from the input folder to the output files. For every step it says what we do, how we do it and which numbers we use.</p>
-  <p class="small muted">Describes version 1.18.0 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
+  <p class="small muted">Describes version 1.19.0 with its default settings. Every number comes from the code or the change log. The drawings are sketches that explain a mechanism; none of them plots measured data.</p>
 </header>
 
 <div class="layout">
@@ -823,6 +823,7 @@ my_stack/                       the same with MRC and IMOD
       <tbody>
         <tr><td>The warp is safe</td><td>det J ≥ 0.05 and curl within 0.3, and the image check of step 7 did not refuse it</td><td>Accepted. The warp is applied.</td></tr>
         <tr><td>Enough tips are joined</td><td>joins ÷ the smaller of the two tip counts ≥ 30%</td><td>Accepted and connected.</td></tr>
+        <tr><td>Few tips are joined, but surely</td><td>10 to 30%, at least 12 joins, and at least a third of them with odds of 9 to 1 or better</td><td>Connected by those sure joins only, and marked "few ends joined".</td></tr>
         <tr><td>The joins move together</td><td>spread of the join shifts ≤ 2.5 ρ</td><td>Accepted and connected.</td></tr>
         <tr><td>The directions continue</td><td>reported, with 20° as a guide</td><td>Nothing. Tips that cross the cut steeply have unreliable directions in the plane, so this number misled on real data.</td></tr>
       </tbody>
@@ -833,11 +834,11 @@ my_stack/                       the same with MRC and IMOD
     <h3>How we read it</h3>
     <ul>
       <li><strong>Accepted</strong> means all three checks pass. Otherwise the cut is flagged and its reasons are logged.</li>
-      <li><strong>Connected</strong> means the two checks on the joins pass. Only then are the microtubules of the two sections linked in the output graph. The warp check is not needed for that. If the tips join well but the warp is too twisty to apply, the sections are still connected and that cut keeps the pose from step 4.</li>
+      <li><strong>Connected</strong> means the joins move together and enough tips are joined, or few but surely. Only then are the microtubules of the two sections linked in the output graph. The warp check is not needed for that. If the tips join well but the warp is too twisty to apply, the sections are still connected and that cut keeps the pose from step 4.</li>
       <li><strong>Too few tips.</strong> A cut with fewer than 2 tips on a face, or fewer than 2 joins, is treated as image-only: accepted, not connected, no microtubule warp. Step 10 covers it.</li>
       <li><strong>One last filter for steep microtubules.</strong> A join between two nearly vertical tips has no usable direction in the plane to judge it by. If its shift differs from the median of its 8 nearest joins by more than the cut's own joins make plausible, it is dropped from the list used to link microtubules. The limit is about 11 times the spread of offsets that step 6 fitted on this cut, at the depth of the pair: a step that large has a 1-in-1,000 chance. It is never below 2 ρ, the fixed limit used before, so it can only allow longer steps than the fixed limit did; it changed no join on the four test stacks. A dropped join has still helped to shape the warp.</li>
     </ul>
-    <p>In the terminal each cut gets one line, starting with a mark: <code>✓</code> joined, <code>!</code> joined with something worth knowing (the microtubules' rotation used in place of the image's, the shift moved by the rescue, the warp left out as too twisty or because the faces agree better without it, the warp following a few joins less closely, or joins refused by the crossing guard), <code>✗</code> not joined. The percentage is the share of joined tips from the table above: green from 50 %, yellow from 30 %, red under 30 %, where the cut is not joined. The values here are examples.</p>
+    <p>In the terminal each cut gets one line, starting with a mark: <code>✓</code> joined, <code>!</code> joined with something worth knowing (the microtubules' rotation used in place of the image's, the shift moved by the rescue, the warp left out as too twisty or because the faces agree better without it, the warp following a few joins less closely, joins refused by the crossing guard, or only the surest joins kept where few tips join), <code>✗</code> not joined. The percentage is the share of joined tips from the table above: green from 50 %, yellow below that where the cut is joined, red where it is not. The values here are examples.</p>
 <pre>  ✓ sec01 → sec02   joined · 84% matched
   ! sec02 → sec03   joined · 61% matched · warp left out (too twisty); the volume keeps the rotation and shift
   ✗ sec03 → sec04   not joined · 12% matched · low match fraction (0.12 &lt; 0.3)</pre>
@@ -865,12 +866,21 @@ my_stack/                       the same with MRC and IMOD
     <span class="num">9</span>
     <div><h2>Take a second look at weak cuts</h2><p class="key"><span class="sw chk"></span>A check, made with the microtubules</p></div>
   </div>
-  <p class="short">Use the microtubules to catch two mistakes the image can make: a wrong rotation, and a stretch that is not there.</p>
+  <p class="short">Use the microtubules to catch two mistakes the image can make, a stretch that is not there and a wrong rotation, and then to place the corrected cut exactly.</p>
   <div class="block">
     <h3>What we do</h3>
     <p>The image is reliable on most cuts. On a hard one, such as a nearly round section with nothing distinctive in it, it can still pick a badly wrong rotation, and its stretch fit can invent a stretch. The microtubules show both, because a wrong pose makes the pairing of step 5 collapse. A correction is kept only if the tips pair better with it, so neither check can make a cut worse by its own measure.</p>
   </div>
   <div class="cols">
+    <div class="card">
+      <h3>Stretch check</h3>
+      <ul>
+        <li><strong>When.</strong> Before the rescue, on every cut whose pose from step 4 stretches or shrinks the section by more than 5% along either axis.</li>
+        <li><strong>What.</strong> The pairing is scored twice: with the full pose, and with the image's own rotation and shift as they were before the stretch. A wrong stretch also turns and moves the section, so taking only the stretch away would leave it in the wrong place.</li>
+        <li><strong>Dropped if</strong> the pose without the stretch reaches 30% and beats the full pose by more than 10 percentage points.</li>
+        <li><strong>Never judged by size.</strong> Real sections differ in area by up to 17%, so a large stretch is not wrong in itself.</li>
+      </ul>
+    </div>
     <div class="card">
       <h3>Pose rescue</h3>
       <ul>
@@ -882,17 +892,17 @@ my_stack/                       the same with MRC and IMOD
       </ul>
     </div>
     <div class="card">
-      <h3>Stretch check</h3>
+      <h3>Placement refit</h3>
       <ul>
-        <li><strong>When.</strong> The pose from step 4 stretches or shrinks the section by more than 5% along either axis. A cut whose shift the vote moved is left out.</li>
-        <li><strong>What.</strong> The pairing is scored twice: with the full pose, and with the rotation alone.</li>
-        <li><strong>Dropped if</strong> the rotation alone reaches 30% and beats the full pose by more than 10 percentage points. Then the stretch is removed.</li>
-        <li><strong>Never judged by size.</strong> Real sections differ in area by up to 17%, so a large stretch is not wrong in itself.</li>
+        <li><strong>When.</strong> After the other two, on a cut that one of them changed, or that still joins under 30% of its tips, with at least 12 joins.</li>
+        <li><strong>What.</strong> The section is placed again on its own joins, and the joins are decided again, while more tips join each time (by more than 0.5 percentage points, 5 times at most). A stretch is fitted only where it predicts joins it was not fitted on better than rotation and shift alone.</li>
+        <li><strong>Kept if</strong> more tips join than before; on a cut nothing had corrected, at least 10 percentage points more.</li>
+        <li><strong>It does not rescue a wrong pose.</strong> On 154 wrong placements the share climbed once: a section turned by 15° walked back to its right place.</li>
       </ul>
     </div>
   </div>
   <div class="block">
-    <p>Both checks pair the tips with the same warp settings as steps 5 to 8. Afterwards only the cuts whose pose changed go through steps 5 to 8 again. All the others keep their first result. On Monopoles the image step placed one cut at −131.5°, where 1% of the tips matched; the rescue moved it to −0.5°, where 86% matched. The stretch check acts on none of the four test stacks.</p>
+    <p>All three pair the tips with the same warp settings as steps 5 to 8. Afterwards only the cuts whose pose changed go through steps 5 to 8 again. All the others keep their first result. On Monopoles the image step placed one cut at −131.5°, where 1% of the tips matched; the rescue moved it to −0.5°, where 86% matched. The stretch check acts on none of the four test stacks.</p>
   </div>
   <div class="block">
     <h3>Numbers we use</h3>
@@ -900,19 +910,21 @@ my_stack/                       the same with MRC and IMOD
     <table class="nums">
       <thead><tr><th>Setting</th><th>Value</th><th>What it does</th></tr></thead>
       <tbody>
-        <tr><td>qc_min_match_fraction</td><td class="v">0.3</td><td>Trigger of the rescue, and the share the rotation alone must reach in the stretch check.</td></tr>
+        <tr><td>qc_min_match_fraction</td><td class="v">0.3</td><td>Trigger of the rescue, and the share the pose without the stretch must reach in the stretch check.</td></tr>
         <tr><td>cpd_seeds, cpd_w</td><td class="v">12, 0.4</td><td>Starting angles of the rotation search, and the share of tips it allows to have no partner.</td></tr>
         <tr><td>_RESCUE_ANISO_MIN_PAIRS</td><td class="v">12</td><td>Pairs the rescue needs to fit a stretch; a stretch is tried only where it predicts held-out joins better.</td></tr>
         <tr><td>_RESCUE_MARGIN, _RESCUE_MIN_JOINS</td><td class="v">0.10, 4</td><td>By how much a rescue's share of joined tips must beat the image pose's, and the fewest joins it must make.</td></tr>
         <tr><td>_VOTE_RADIUS_A, _VOTE_BIN_A</td><td class="v">15,000 Å, 100 Å</td><td>How far apart two tips may be to vote for a shift, and the size of a bin.</td></tr>
         <tr><td>_VOTE_MIN_PEAK, _VOTE_MARGIN</td><td class="v">3, 0.05</td><td>How far the peak must stand above the background, and by how much a voted shift must beat the pose it was moved from.</td></tr>
         <tr><td>_SCALE_GATE_MIN_SV_DEV</td><td class="v">0.05</td><td>Stretch above which a pose gets the stretch check.</td></tr>
-        <tr><td>_SCALE_GATE_MARGIN</td><td class="v">0.10</td><td>Lead the rotation alone needs to win.</td></tr>
+        <tr><td>_SCALE_GATE_MARGIN</td><td class="v">0.10</td><td>Lead the pose without the stretch needs to win.</td></tr>
+        <tr><td>_REFIT_MIN_JOINS, _REFIT_ROUNDS, _REFIT_MIN_GAIN</td><td class="v">12, 5, 0.005</td><td>Fewest joins a refit starts from, the most refits, and the smallest gain in the share of joined tips that goes on.</td></tr>
+        <tr><td>_REFIT_STRETCH</td><td class="v">0.75 to 1.33</td><td>The stretch a refit may fit.</td></tr>
       </tbody>
     </table>
     </div>
   </div>
-  <p class="codeline">In the code: <code>rescue_coarse_poses</code> and <code>gate_coarse_scale</code> in <code>pipeline/core.py</code>, called from <code>stitch_sections</code> in <code>pipeline/stitcher.py</code>.</p>
+  <p class="codeline">In the code: <code>gate_coarse_scale</code>, <code>rescue_coarse_poses</code> and <code>refit_placements</code> in <code>pipeline/core.py</code>, called from <code>stitch_sections</code> in <code>pipeline/stitcher.py</code>.</p>
 </section>
 
 <!-- ================================================================== -->
@@ -1083,7 +1095,7 @@ pandorica stitch --input-dir path/to/sections --dev    # also prints every detai
       <tr><td><code>Coarse poses from image</code></td><td class="v">3, 4</td><td>One line per cut: rotation, shift, the stretch if one was kept, and the share of cells that agree. In the terminal a cut the image step was unsure of is marked <code>!</code>, and agree is dim: on its own it says nothing of right or wrong (FemalePN's right rotations had 23–32 %).</td></tr>
       <tr><td><code>MT fine residual warp</code></td><td class="v">5 to 8</td><td>One <code>aligning</code> line per cut while it is worked on, and <code>re-aligning</code> for a cut that step 9 sent back.</td></tr>
       <tr><td><code>Joints</code></td><td class="v">6, 8</td><td>The verdict line of every cut; a <code>crossing guard</code> line for each cut where the guard of step 6 changed a join (swapped, reassigned, refused); then <code>overall accepted</code>.</td></tr>
-      <tr><td><code>Pose rescue</code>, <code>MT scale-gate</code></td><td class="v">9</td><td>Printed only when step 9 changed a cut: the angle or the match before and after.</td></tr>
+      <tr><td><code>MT scale-gate</code>, <code>Pose rescue</code>, <code>Placement refit</code></td><td class="v">9</td><td>Printed only when step 9 changed a cut: the angle or the match before and after.</td></tr>
       <tr><td><code>Image-fill</code></td><td class="v">10</td><td>How many cuts got a fill and why the others did not (too few matches, refused by the guard, not shown to help, no faces, too small for the window); then the settings used, and notes.</td></tr>
       <tr><td><code>Track clean-up after the joins</code></td><td class="v">11</td><td>The counts of the clean-up of the joined graph: break joins, joins across a missing section, short chains (removed, and kept with no track near), chains lying on another, smoothed points; a <code>refine density</code> line with the joins drawn through the image, flagged and not measured, the seconds the step took, and how many parts of the volume it read back from the disk when there were any; the joins that left the graph with a removed chain; where the removed tracks were written.</td></tr>
       <tr><td><code>Writing the volume and the graph</code></td><td class="v">11</td><td>The export's own lines: the sections warped, the merged graph, warnings such as a warp inverse that did not converge everywhere.</td></tr>
@@ -1133,8 +1145,9 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
   <p>A stitch can be scored against a ground truth: the same stack, stitched and corrected by a person.</p>
 <pre>pandorica score path/to/sections/stitched_output SerialSectionStack.am --data path/to/sections</pre>
   <p>The command sorts every join the stitcher made into one of five kinds: correct, ignored (it touches a piece the curator deleted), wrong partner, unmatched end (the curator marked that tip as having no partner) and no evidence. From these it reports three numbers. Recall is the share of the curated joins that were found. Precision is the share of the stitcher's joins that are curated ones. F1 combines the two.</p>
-  <p>So far there is one ground truth: five sections, stitched with the Amira Serial Section Aligner, corrected by hand and reviewed by an expert. It holds 1,226 joins. On it, version 1.18.0 finds 1,199 of them and misses 27 (recall 0.98, F1 0.94). About nine in ten of the joins it makes are curated ones; most of the others go to pieces the curator deleted. The scores of each version are in the change log.</p>
-  <p class="small muted">Default path, measured with <code>pandorica score</code>. One curated stack is a small test. The numbers say that the method works on this kind of data. They do not say that every stack will look the same.</p>
+  <p>So far there are two. The first has five sections, stitched with the Amira Serial Section Aligner, corrected by hand and reviewed by an expert. It holds 1,226 joins. On it, version 1.19.0 finds 1,199 of them and misses 27 (recall 0.98, F1 0.94). About nine in ten of the joins it makes are curated ones; most of the others go to pieces the curator deleted. The scores of each version are in the change log.</p>
+  <p>The second is FemalePN, a <em>C. elegans</em> stack of five sections with few microtubules. Here an expert judged the joins the stitcher makes, one by one, and marked the tips that end for real. It holds 174 joins. Version 1.19.0 finds 160 of them and makes 9 wrong ones.</p>
+  <p class="small muted">Default path, measured with <code>pandorica score</code>. Two stacks are a small test. The numbers say that the method works on this kind of data. They do not say that every stack will look the same.</p>
 </section>
 
 <!-- ================================================================== -->
@@ -1185,7 +1198,7 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
     <li><strong>The clean-up's limits are fixed.</strong> They were set from hand-reviewed cases on the four test stacks and are constants, not flags; <code>--no-refine-tracks</code> turns the whole clean-up off. The rule for a piece lying on another has a thin margin: in the review, an overlap measured a median distance of 95 Å and a pair that was rightly kept 107 Å.</li>
     <li><strong>A join across a missing section follows the image only at full resolution.</strong> With <code>--downscale</code> above 1, or without the volume, it stays a straight step; <code>RefineJoin</code> = 2 marks its two ends for review. The image check finds a missing filament, not a wrong partner: a join to the wrong filament nearby can match the image well.</li>
     <li><strong>The crossing guard sees only tips near a cut.</strong> A piece with no end within 1,000 Å of the face carries no path, so its crossings are not seen. Crossings inside a section are not corrected; none was found among the close pairs reviewed inside sections.</li>
-    <li><strong>One ground truth.</strong> All numbers on joins come from one curated stack of five sections.</li>
+    <li><strong>Two ground truths.</strong> The numbers on right and wrong joins come from two reviewed stacks of five sections each.</li>
     <li><strong>A case bundle reruns exactly only on the same kind of machine.</strong> A replay and the stitched-box builder give the same bytes on the machine and linear-algebra library that made the bundle (measured on macOS). With OpenBLAS (Linux, Windows) a pose can differ in its last digits and, rarely, a join; the replay's check then names the bundle's machine. With <code>--downscale</code> above 1 a bundle has no full-resolution boxes, and a microtubule traced on neither side of a cut cannot be found in a bundle, as the faces are not kept whole at full resolution.</li>
     <li><strong>Processor and graphics card differ slightly.</strong> Their volumes differ by one grey level in places, and the processor leaves a black band one pixel wide along the edge of each section. Microtubules and joins are not affected.</li>
   </ul>
@@ -1209,7 +1222,7 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
     <div><dt>Tracing break</dt><dd>One microtubule traced as two pieces inside a section, with a small gap between them.</dd></div>
     <div><dt>Crossing guard</dt><dd>The check after the join decision that swaps back, or refuses, joins whose lines make an X with a parallel neighbour.</dd></div>
     <div><dt>Accepted</dt><dd>A cut whose warp is safe and whose joins pass both checks.</dd></div>
-    <div><dt>Connected</dt><dd>A cut whose joins pass both checks, so its microtubules are linked in the output. The code says chainable.</dd></div>
+    <div><dt>Connected</dt><dd>A cut whose joins pass the checks of step 8, so its microtubules are linked in the output. The code says chainable.</dd></div>
     <div><dt>Thin-plate spline</dt><dd>The kind of smooth warp used here: it meets every pair and bends as little as possible elsewhere.</dd></div>
     <div><dt>det J</dt><dd>How much a warp changes a small area. Below zero the surface is folded over.</dd></div>
     <div><dt>Curl</dt><dd>How much a warp turns a small area. A large value is a whirlpool.</dd></div>
@@ -1222,7 +1235,7 @@ pandorica truth marks.json pandorica_case_2026-12-14_091200.zip       # marks to
     <div><dt>Recall, precision, F1</dt><dd>The share of true joins found, the share of made joins that are true, and one number that combines both.</dd></div>
   </dl>
   <footer>
-    <p>Written from the code of pandorica 1.18.0 on 23 December 2026.</p>
+    <p>Written from the code of pandorica 1.19.0 on 24 December 2026.</p>
     <p>For every default in one table and the evidence behind each design choice, see <code>docs/stitch-map.html</code>. For a shorter tour without numbers, see <code>pandorica/stitch/HOW_IT_WORKS.md</code>. For what changed in each version, see <code>CHANGELOG.md</code>.</p>
   </footer>
 </section>

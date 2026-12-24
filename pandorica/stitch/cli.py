@@ -210,13 +210,18 @@ _HINTS = {
     ),
     "joints": (
         "matched: the share of microtubule ends joined across the cut; 60–90% is usual; under "
-        "30% the cut is not joined.",
+        "30% only the surest joins are kept; under 10%, or with too few sure joins, the cut is not "
+        "joined.",
     ),
     "rescue": (
         "Where the image pose was wrong, the microtubules' rotation or shift was used. Nothing to "
         "do.",
     ),
     "scale-gate": ("Where the image stretch made the match worse, it was dropped. Nothing to do.",),
+    "refit": (
+        "Where a cut's placement was a little off, it was fitted again on the joins it made, and "
+        "more ends joined. Nothing to do.",
+    ),
     "image-only": (
         "Rotation and shift from the images alone: no microtubules check them, so look at any "
         "cut marked !.",
@@ -260,6 +265,7 @@ def _cut_line(
     rescue: tuple[float, float] | None = None,
     rescue_shift_um: float | None = None,
     stretch_dropped: bool = False,
+    refitted: bool = False,
     refused: int = 0,
     rotation_unsure: bool = False,
 ) -> str:
@@ -267,7 +273,9 @@ def _cut_line(
     log): a mark (✗ not joined; ! joined with a change worth knowing: the microtubules'
     pose used (``rescue``: the image's and the new angle; ``rescue_shift_um``: how far the
     shift was moved, ``None`` when it was not), the warp left out or softened, joins refused by
-    the crossing guard; ✓ joined), the matched % and what the run did."""
+    the crossing guard, only the surest joins kept where few ends join; ✓ joined), the matched
+    % and what the run did (without a mark: the image's stretch dropped, the placement
+    refitted)."""
     lbl = row["interface"].replace("->", " → ").strip()
     notes = [row["reasons"]] if not row["chained"] and row["reasons"] else []
     warn = False
@@ -291,11 +299,19 @@ def _cut_line(
     elif rotation_unsure:
         notes.append(
             "rotation unsure; the microtubule match confirmed it"
-            if row["chained"]
+            if row["chained"] and not row.get("weak")
             else "the rotation was unsure too"
         )
+    if row.get("weak"):
+        notes.append(
+            f"few ends joined: the {row['joins']} surest of {row['joins_before']} joins kept, "
+            "check them"
+        )
+        warn = True
     if stretch_dropped:
         notes.append("image stretch dropped")
+    if refitted:
+        notes.append("placement refitted from its own joins")
     if row["chained"] and not row["warp_ok"]:
         check = row.get("warp_check")
         why = (
@@ -838,6 +854,7 @@ def _run_stitch(
             "rot": float(info["rot"]),
             "flagged": flagged,
             "trans_ok": bool(info.get("trans_ok", True)),
+            "plain": info["plain"] if info.get("aniso_committed") else None,
         }
 
     def _explain(key):
@@ -985,8 +1002,8 @@ def _run_stitch(
             def _solve_progress(phase, k, ntot):
                 # Fired as interface k is finished; with several workers they finish in any
                 # order, so the count is of interfaces finished in this phase.
-                finished[phase] = finished.get(phase, 0) + 1
-                i = finished[phase]
+                i = finished.get(phase, 0) + 1
+                finished[phase] = i if i < ntot else 0  # a later correction counts afresh
                 _dev(f"  [{phase}] interface {i}/{ntot}")
                 verb = "re-aligned" if phase == "rescue-warp" else "aligned"
                 _clean(f"  {verb} {ds.interface_label(k).replace('->', ' → ')}  ({i}/{ntot})")
@@ -1040,6 +1057,10 @@ def _run_stitch(
                     pool=pool,
                     section_names=ds.names,
                     rescue_cuts=guessed,
+                    plain_rels=[
+                        image_cuts.get(ds.interface_label(k), {}).get("plain")
+                        for k in range(len(ds.sections) - 1)
+                    ],
                 )
                 t_solve = time.perf_counter() - _ts
             else:
@@ -1088,6 +1109,10 @@ def _run_stitch(
             ]
             # How many joins each exported warp follows less closely, for the record.
             interface_softened = [int(iface.warp.softened) for iface in result.base.interfaces]
+            # The joins a weak cut had before only its strong ones were kept, for the record.
+            interface_weak = [
+                iface.confidence.get("joins_before") for iface in result.base.interfaces
+            ]
             # Chain on match trustworthiness, NOT the full QC: an interface whose warp is
             # too twisty to apply to pixels (rejected) but whose MT matches are coherent
             # is still safe to CONNECT. The volume already falls back to coarse for the
@@ -1107,6 +1132,7 @@ def _run_stitch(
             rows = stitch.interface_rows(result, ds)
             rescued = {r.k: r for r in result.rescues}
             gated = {g[0] for g in result.scale_gates}
+            refitted = {r.k for r in result.refits}
             for k, row in enumerate(rows):
                 _dev(
                     f"  {row['interface']:>16}: coarse={row['coarse_deg']:+7.1f}°  "
@@ -1120,7 +1146,7 @@ def _run_stitch(
                     + (f"  [{row['reasons']}]" if row["reasons"] else "")
                     + (
                         "  [warp flagged but MTs chained]"
-                        if row["chained"] and not row["qc_ok"]
+                        if row["chained"] and not row["warp_ok"]
                         else ""
                     )
                     + (
@@ -1140,6 +1166,7 @@ def _run_stitch(
                             else hypot(*rescue.shift) / 1e4
                         ),
                         stretch_dropped=k in gated,
+                        refitted=k in refitted,
                         refused=len((interface_guard[k] or {}).get("refused", [])),
                         rotation_unsure=bool(row["hybrid_flag"])
                         or image_cuts.get(row["interface"].strip(), {}).get("flagged", False),
@@ -1171,6 +1198,7 @@ def _run_stitch(
                     or image_cuts.get(row["interface"].strip(), {}).get("flagged", False),
                     "pairs": len(chain_pairs[k]),
                     "reasons": row["reasons"],
+                    **({"weak_from": row["joins_before"]} if row["weak"] else {}),
                     **({"warp_check": row["warp_check"]} if row["warp_check"] else {}),
                 }
                 for k, row in enumerate(rows)
@@ -1255,24 +1283,50 @@ def _run_stitch(
                 _say("")
                 _say(
                     f"--- MT scale-gate: {len(result.scale_gates)} interface(s) where the "
-                    "image-coarse scale was dropped (the dense MTs matched better "
-                    "rotation-only — an overfit stretch that warps the volume corner) ---"
+                    "image-coarse scale was dropped (the dense MTs matched better with the "
+                    "image's rotation and shift alone) ---"
                 )
                 _explain("scale-gate")
-                for k, det, m_full, m_rot in result.scale_gates:
+                for k, det, m_full, m_without in result.scale_gates:
                     _say(
                         f"  {ds.interface_label(k):>16}: image scale det={det:.3f} "
-                        f"(match {m_full * 100:.0f}%)  ->  rotation-only "
-                        f"(match {m_rot * 100:.0f}%)"
+                        f"(match {m_full * 100:.0f}%)  ->  without the stretch "
+                        f"(match {m_without * 100:.0f}%)"
                     )
             facts["scale_gates"] = [
                 {
                     "label": ds.interface_label(k).replace("->", " → "),
                     "det": float(det),
                     "match_full": float(m_full),
-                    "match_rot": float(m_rot),
+                    "match_without": float(m_without),
                 }
-                for k, det, m_full, m_rot in result.scale_gates
+                for k, det, m_full, m_without in result.scale_gates
+            ]
+
+            if result.refits:
+                _say("")
+                _say(
+                    f"--- Placement refit: {len(result.refits)} interface(s) placed again from "
+                    "their own joins ---"
+                )
+                _explain("refit")
+                for r in result.refits:
+                    stretch_s = (
+                        f"  stretch=({r.stretch[0]:.3f},{r.stretch[1]:.3f})"
+                        if r.stretch is not None
+                        else ""
+                    )
+                    _say(
+                        f"  {ds.interface_label(r.k):>16}: joined {r.before * 100:.0f}%  ->  "
+                        f"{r.after * 100:.0f}% (refits tried: {r.rounds}){stretch_s}"
+                    )
+            facts["refits"] = [
+                {
+                    "label": ds.interface_label(r.k).replace("->", " → "),
+                    "before": float(r.before),
+                    "after": float(r.after),
+                }
+                for r in result.refits
             ]
         else:
             from pandorica.stitch.image_pose import image_only_poses
@@ -1302,6 +1356,7 @@ def _run_stitch(
             chain_fit = None
             interface_guard = None
             interface_softened = None
+            interface_weak = None
             interface_warp = None
             facts["cuts"] = [
                 {
@@ -1440,6 +1495,7 @@ def _run_stitch(
             interface_softened=interface_softened,
             interface_warp=interface_warp,
             interface_fill_check=fill_checks,
+            interface_weak=interface_weak,
             share=None if sharing is None else sharing.export_hooks(),
             replay=args["replay"],
         )

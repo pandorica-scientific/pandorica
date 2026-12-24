@@ -10,6 +10,56 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.19.0 (2026-12-24)</b></summary>
+
+Faults found while researching a possible 2.0.0, each fixed and measured on its own: the four
+test stacks and the four shared cases, 101 cuts (EXP-025). FemalePN is now a second reviewed
+stack: 174 joins and 536 ends that end for real. 81 joins of the shared cases were judged by eye.
+
+📊 Against 1.18.1: seven more cuts of the shared cases are connected, with 1,105 joins (case 1: 4,
+case 2: 2, case 3: 1), and no cut is lost. The two sections' faces agree better at those of them
+that gained a fill or a placement (case 2, cut 19→20: 0.035 → 0.101) and worse at one cut (case
+2, 15→16: 0.110 → 0.100). FemalePN: 160 of its 174 joins found, 155 before, and 9 wrong ones as
+before. The curated stack (F1 0.942), MaleMeiosis and Monopoles are byte-identical.
+
+* **🧵 Stitcher:**
+  * *🐛 Fixed*: **a wrong stretch is found and dropped**: the stretch check compared the stretched
+    pose with the same pose turned in place, but a wrong stretch also turns and moves it, so
+    both joined few ends and the check never acted. It now compares with the image step's own
+    rotation and shift, as they were before the stretch, and runs before the rescue. `on_interface`
+    hands that pose on (`plain`), and `stitch_sections` takes it (`plain_rels`); without it the
+    check works as before.
+  * *✨ New*: **a corrected placement is fitted again on its own joins** while more ends join, at
+    most 5 times: a pose the rescue or the stretch check changed, or one still under 30%. Case 2,
+    cut 19→20 goes from 21% of its ends joined to 64%. A wrong placement gains nothing (154
+    tried). The log has a "Placement refit" block, and the cut's line says so.
+  * *✨ New*: **a cut with few joins is connected by its surest ones**: under 30% of the ends
+    joined a cut was left out, though none of 760 wrong placements joined a tenth of its ends
+    with 12 joins. From 10% on, with at least 12 joins and a third of them at odds of 9 to 1 or
+    better, it is now connected by those joins only and marked "few ends joined" in the
+    terminal, the log, the report and the record (`weak`). Check these cuts: of 40 such joins
+    judged by eye 36 are right (90%), against an estimated 97% elsewhere. No join across a
+    missing section is made beside such a cut.
+  * *🐛 Fixed*: **without images, a right rotation is no longer turned by half a turn**: the step
+    that keeps rotations consistent along the stack turned an unsure one when the opposite fitted
+    the trend better, and with no sure cut the trend was 0°. It now only confirms. Of 42
+    cuts with a known rotation 42 are right, 34 before.
+  * *🐛 Fixed*: **two microtubule ends are one only within 250 Å**, a microtubule's width: the
+    distance was a tenth of the ends' spacing, up to 800 Å on sparse faces, and hid real ends.
+    FemalePN: five more right joins, no new wrong one. On four sparse cuts of case 2 it adds 13
+    joins and takes 8 away; judged by eye, 7 of the added ones are right and 5 wrong, and 3 and 3
+    of those taken away.
+  * *⚠️ Known issues*: on evenly spread microtubules that all stand upright, about half of the ends
+    join whatever the placement, so the share of joined ends says little there. On one sparse cut
+    of FemalePN (sec10→sec11) the stitcher makes five wrong joins that 1.12.0 did not.
+* **📦 General:**
+  * *🔧 Changed* (Python): `gate_coarse_scale` and `stitch_sections` take `plain_rels`;
+    `assess_interface` takes the cut's `joins`; `SerialStitchResult` gains `refits` and
+    `InterfaceQC` gains `weak`.
+
+</details>
+
+<details>
     <summary><b>1.18.1 (2026-12-23)</b></summary>
 
 1.18.0 was not released: its changes are part of 1.18.1, with a clean-up of the tests and of

@@ -39,7 +39,7 @@ n+1 is ``top(n) ↔ bottom(n+1)``. (Empirically validated on sec09-13: this pair
 gives the best cross-gap MT-tangent continuity.)
 """
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
 from typing import NamedTuple
@@ -124,8 +124,8 @@ class CutSettings:
 
     ``soften`` lets the cut's final warp pass by following the few joins that break it less
     closely when the smoothing ladder refuses it (see :func:`.warp.fit_guarded_warp`). It is
-    on for the warps that are exported, and off where a cut is only scored (the pose rescue
-    and the scale check read the joins, not the warp).
+    on for the warps that are exported, and off where a cut is only scored (the pose rescue,
+    the scale check and the placement refit read the joins, not the warp).
 
     ``face_fit`` fits the cut's final warp where each joined microtubule crosses the faces, with
     a smoothing chosen by cross-validation of the joins (see :func:`_final_warp`). Like
@@ -544,6 +544,7 @@ def _register_cut(
         j_conf,
         min_match_fraction=cut.qc_min_match_fraction,
         max_shift_incoherence_rho=cut.qc_max_shift_incoherence_rho,
+        joins=id_pairs,
     )
     cut_pairs = _cut_vertical_jog(
         id_pairs,
@@ -962,6 +963,7 @@ def _warp_cut(ref_eps: FaceEnds, mov_eps: FaceEnds, rel: Pose, cut: CutSettings)
         conf,
         min_match_fraction=cut.qc_min_match_fraction,
         max_shift_incoherence_rho=cut.qc_max_shift_incoherence_rho,
+        joins=id_pairs,
     )
     # Cut split-blind wrong matches: near-vertical pairs with a large residual lateral jog
     # (split_chains can't judge them by direction). Conservative — only the genuine outliers.
@@ -1240,7 +1242,7 @@ def rescue_coarse_poses(
     beyond what the matcher looks for. A candidate is adopted when its decided joins beat the
     image pose's by :data:`_RESCUE_MARGIN` (see :func:`_rescue_cut`). There is no floor at
     ``match_gate``: on faces where nothing continues the whole search reaches at most 0.03, so
-    the margin is far above chance; whether the cut is *joined* is still decided by the gate.
+    the margin is far above chance; whether the cut is *joined* is decided by :mod:`.qc`.
 
     :param match_fractions: per-interface MT match fraction from a first
         :func:`register_warps_to_coarse` pass (length ``n-1``).
@@ -1350,31 +1352,36 @@ def _seed_match_fraction(ref_eps: FaceEnds, mov_eps: FaceEnds, seed, cut: CutSet
     Scores through the SAME path the export uses —
     :func:`register_warps_to_coarse` on the two sections, reading the best pass of the warp
     **bootstrap** (``match_fraction_search``) — not a single match, and not the decided
-    joins, which answer a different question. This matters: a single match badly
-    under-reads rotation-only (it keeps the scale-fit translation and never recovers the
-    residual), so a single-pass comparison would wrongly favour the overfit scale; the
-    bootstrap recovers the residual and reveals rotation-only's true quality. ``0.0`` when
-    the interface yields no warp.
+    joins, which answer a different question. This matters: a single match badly under-reads
+    the pose without its scale (it keeps a residual the warp has not taken up yet), so a single-pass
+    comparison would wrongly favour the overfit scale; the bootstrap recovers the residual and
+    reveals that pose's true quality. ``0.0`` when the interface yields no warp.
     """
     it = _warp_cut(ref_eps, mov_eps, seed, cut)
     return float(it.confidence.get("match_fraction_search", 0.0))
 
 
 def _scale_scores(
-    ref_eps: FaceEnds, mov_eps: FaceEnds, rel: Pose, m_full: float | None, cut: CutSettings
+    ref_eps: FaceEnds,
+    mov_eps: FaceEnds,
+    rel: Pose,
+    m_full: float | None,
+    cut: CutSettings,
+    plain: Pose | None = None,
 ) -> tuple[float, float, Pose]:
     """The scale check of one cut: the match fraction under the full pose (``m_full`` when it
-    is already known) and under rotation only, and the rotation-only pose.
+    is already known) and under the pose without its stretch, and that pose.
 
-    Rotation-only seed = rotate the moving cloud IN PLACE about its centroid (the rescue's
-    seed). Keeping the scale-fit translation instead misplaces the section (that translation
-    was fit FOR the bad scale); rotating in place lets the register recover the true
-    translation, the same way the export will.
+    Without its stretch, the pose is ``plain``: the rotation and shift the image step had before
+    it fitted the stretch. The stretch's fit is a full affine, so a wrong one turns and moves the
+    pose too, and neither its angle nor its shift can be kept. Where ``plain`` is not known, the
+    moving cloud is turned IN PLACE about its centroid by the full pose's angle (the rescue's
+    seed), and the register finds the shift.
     """
-    rot_rel = _centroid_rotation_seed(float(rel.angle), mov_eps)
+    alone = _centroid_rotation_seed(float(rel.angle), mov_eps) if plain is None else plain
     if m_full is None:
         m_full = _seed_match_fraction(ref_eps, mov_eps, rel, cut)
-    return m_full, _seed_match_fraction(ref_eps, mov_eps, rot_rel, cut), rot_rel
+    return m_full, _seed_match_fraction(ref_eps, mov_eps, alone, cut), alone
 
 
 def gate_coarse_scale(
@@ -1386,7 +1393,8 @@ def gate_coarse_scale(
     scale_margin: float = _SCALE_GATE_MARGIN,
     min_sv_dev: float = _SCALE_GATE_MIN_SV_DEV,
     full_match_fractions=None,
-    skip: Collection[int] = (),
+    plain_rels: Sequence[Pose | None] | None = None,
+    skip: Sequence[int] = (),
     warp_eps: float = 0.05,
     warp_omega_max: float = 1.0,
     warp_tangent_weight: float = 0.0,
@@ -1405,25 +1413,26 @@ def gate_coarse_scale(
     that warps the volume corner by thousands of Å. Real sections can differ in area by up
     to 17% (FemalePN), so the size of a stretch alone does not tell. The MTs are the
     detector: *a wrong scale collapses
-    the match while rotation-only recovers it*. For each interface whose relative pose
+    the match while the pose without it recovers it*. For each interface whose relative pose
     carries a non-trivial scale (singular-value deviation > ``min_sv_dev``), this scores
-    the MT match under the full image pose vs rotation-only; when rotation-only clears
-    ``match_gate`` AND beats the full pose by ``scale_margin`` it drops the scale to
-    rotation-only (turned about the moving centroid, its shift found again by the matching, as
-    :func:`_scale_scores` scores it) and re-accumulates the absolute chain. A genuine
+    the MT match under the full image pose and under the rotation and shift the image step had
+    before the stretch (``plain_rels``; see :func:`_scale_scores`); when that pose clears
+    ``match_gate`` AND beats the full pose by ``scale_margin`` it takes its place, and the
+    absolute chain is accumulated again. A genuine
     aniso — which makes the FULL pose match better — is left untouched, so the gate can
     never make an interface worse. This is the SCALE analogue of
-    :func:`rescue_coarse_poses` (which replaces a wrong pose); a cut whose shift the
-    rescue's vote moved is not checked again (``skip``).
+    :func:`rescue_coarse_poses` (which replaces a wrong pose), and runs before it where the
+    pose without the stretch is known.
 
     :param full_match_fractions: optional per-interface ``match_fraction_search`` from the first
         :func:`register_warps_to_coarse` pass, reused as the full-pose score (``None`` per
-        entry forces a fresh score — pass ``None`` for any rescued interface whose rel
-        changed). Saves one bootstrap registration per scored interface, exactly: the main
-        pass warped with the same settings.
-    :param skip: interfaces not to check: those whose shift the rescue's vote moved. The
-        rotation-only pose turns the moving ends in place and would lose that shift, so it could
-        only keep the stretch there.
+        entry forces a fresh score). Saves one bootstrap registration per scored interface,
+        exactly: the main pass warped with the same settings.
+    :param plain_rels: optional per-interface relative pose (moving → fixed) before the image
+        step's stretch; ``None`` per entry where it committed none, and nothing is checked.
+        Without the list the pose is turned in place (see :func:`_scale_scores`).
+    :param skip: interfaces not to check: without ``plain_rels``, those whose shift the rescue's
+        vote moved, as the pose turned in place would lose that shift.
     :param warp_eps / warp_omega_max / warp_tangent_weight / cut_vertical_jog_rho / warp_grid_n /
         warp_pad: the warp of the main pass (see :func:`register_warps_to_coarse`): a pose is
         judged by warping with it as the main pass does.
@@ -1432,13 +1441,15 @@ def gate_coarse_scale(
     :param pool: the processes that score the interfaces (see :func:`.parallel.cut_pool`); by
         default all are scored in this process.
     :return: ``(poses, gated)`` — the corrected absolute pose chain (unchanged where
-        nothing was gated) and a list of ``(k, det_before, full_match, rot_match)`` for
+        nothing was gated) and a list of ``(k, det_before, full_match, match_without)`` for
         logging.
     """
     n = len(coords_list)
     check_section_names(section_names, n)
     if n < 2:
         return list(coarse_poses), []
+    if plain_rels is not None and len(plain_rels) != n - 1:
+        raise ValueError(f"plain_rels has {len(plain_rels)} entries for {n - 1} cuts")
     rels = [compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1]) for k in range(n - 1)]
     cut = CutSettings(
         face_zone_A=face_zone_A,
@@ -1448,7 +1459,7 @@ def gate_coarse_scale(
     )
     scored, tasks = [], []
     for k in range(n - 1):
-        if k in skip:
+        if k in skip or (plain_rels is not None and plain_rels[k] is None):
             continue
         rel = rels[k]
         sv = np.linalg.svd(linear_part(rel), compute_uv=False)
@@ -1457,22 +1468,190 @@ def gate_coarse_scale(
         mov_eps = face_endpoints(coords_list[k + 1], "bottom", face_zone_A)
         if len(mov_eps) < 3:
             continue
-        # The "full pose" match under this interface's (unchanged) rel was already computed by
-        # the first register_warps_to_coarse pass — reuse it instead of re-registering. The
-        # caller passes None for any interface whose rel changed upstream (a rescue), forcing a
-        # fresh score there. Same number, ~half the gate's registrations.
+        # The "full pose" match under this interface's rel was already computed by the first
+        # register_warps_to_coarse pass — reuse it instead of re-registering. Same number,
+        # ~half the gate's registrations.
         known = None if full_match_fractions is None else full_match_fractions[k]
+        plain = None if plain_rels is None else plain_rels[k]
+        ref_eps = face_endpoints(coords_list[k], "top", face_zone_A)
         scored.append(k)
-        tasks.append((face_endpoints(coords_list[k], "top", face_zone_A), mov_eps, rel, known, cut))
+        tasks.append((ref_eps, mov_eps, rel, known, cut, plain))
     scores = pool.map(_scale_scores, tasks, labels=[_cut_label(k, section_names) for k in scored])
     gated = []
-    for k, (m_full, m_rot, rot_rel) in zip(scored, scores, strict=True):
-        if m_rot >= match_gate and m_rot > m_full + scale_margin:
-            gated.append((k, float(np.linalg.det(linear_part(rels[k]))), m_full, m_rot))
-            rels[k] = rot_rel
+    for k, (m_full, m_alone, alone) in zip(scored, scores, strict=True):
+        if m_alone >= match_gate and m_alone > m_full + scale_margin:
+            gated.append((k, float(np.linalg.det(linear_part(rels[k]))), m_full, m_alone))
+            rels[k] = alone
     if not gated:
         return list(coarse_poses), []
     new_poses = [coarse_poses[0]]
     for k in range(n - 1):
         new_poses.append(compose_poses(new_poses[-1], rels[k]))
     return new_poses, gated
+
+
+# The placement refit (see refit_placements): at most this many refits of a cut, each worth more
+# than this share of the ends; from at least this many joins; a fitted stretch within these limits
+# per axis and in area (real sections differ in area by up to 17%).
+_REFIT_ROUNDS = 5
+_REFIT_MIN_GAIN = 0.005
+_REFIT_MIN_JOINS = 12
+_REFIT_STRETCH = (0.75, 1.33)
+
+
+class Refit(NamedTuple):
+    """One cut whose placement was refitted from its own joins."""
+
+    k: int
+    before: float  # the share of the ends joined before
+    after: float  # and after
+    rounds: int  # refits tried
+    stretch: tuple[float, float] | None  # singular values of the fitted stretch, if one was
+
+
+class RefitTrial(NamedTuple):
+    """The best placement a cut's refits found, ``None`` when none is to be adopted."""
+
+    rel: Pose | None
+    joined: float
+    rounds: int
+    stretch: tuple[float, float] | None
+
+
+def _pose_of_joins(
+    ref_xy: np.ndarray, mov_xy: np.ndarray
+) -> tuple[Pose | None, tuple[float, float] | None]:
+    """The relative pose the joined ends give: with a stretch where it predicts joins it was not
+    fitted on better (:func:`.mt_transform.stretch_predicts_better`; joins on one side of a face
+    fit a stretch by chance that throws the other side off), else rotation and shift. ``None``
+    for a stretch no section shows."""
+    if not stretch_predicts_better(ref_xy, mov_xy):
+        angle, tx, ty, _ = fit_rigid_transform_2d(ref_xy, mov_xy, allow_scale=False)
+        return make_pose(angle, tx, ty), None
+    lin, t = fit_affine_2d(ref_xy, mov_xy)
+    s1, s2 = (float(s) for s in np.linalg.svd(lin, compute_uv=False))
+    lo, hi = _REFIT_STRETCH
+    if not (lo <= s2 and s1 <= hi and lo <= np.linalg.det(lin) <= hi):
+        return None, None
+    return pose_from_matrix(lin, t), (s1, s2)
+
+
+def _refit_cut(
+    ref_eps: FaceEnds,
+    mov_eps: FaceEnds,
+    rel: Pose,
+    joined: float,
+    id_pairs: Sequence[tuple[int, int, float]],
+    need: float,
+    cut: CutSettings,
+) -> RefitTrial:
+    """The placement refit of one cut (see :func:`refit_placements`), from the joins
+    ``id_pairs`` it made under ``rel`` (a share ``joined`` of its ends). The best placement seen
+    is adopted when it joins more than ``need`` more of the ends."""
+    best = RefitTrial(None, joined, 0, None)
+    last, rounds = joined, 0
+    while rounds < _REFIT_ROUNDS and len(id_pairs) >= _REFIT_MIN_JOINS:
+        pose, stretch = _pose_of_joins(
+            ref_eps.xy[ref_eps.index_of([a for a, _, _ in id_pairs])],
+            mov_eps.xy[mov_eps.index_of([b for _, b, _ in id_pairs])],
+        )
+        if pose is None:
+            break
+        rounds += 1
+        it = _warp_cut(ref_eps, mov_eps, pose, cut)
+        share = float(it.qc.match_fraction)
+        if share >= best.joined:  # of equals the later one, which was fitted on more joins
+            best = RefitTrial(pose, share, rounds, stretch)
+        if share <= last + _REFIT_MIN_GAIN:
+            break
+        last, id_pairs = share, it.id_pairs
+    if best.rel is None or best.joined <= joined + need:
+        return RefitTrial(None, joined, rounds, None)
+    return best._replace(rounds=rounds)
+
+
+def refit_placements(
+    coords_list,
+    coarse_poses,
+    interfaces: Sequence[InterfaceResult],
+    corrected: Sequence[int],
+    *,
+    face_zone_A: float = FACE_ZONE_A,
+    match_gate: float = 0.3,
+    warp_eps: float = 0.05,
+    warp_omega_max: float = 1.0,
+    warp_tangent_weight: float = 0.0,
+    cut_vertical_jog_rho: float | None = None,
+    warp_grid_n: int = 48,
+    warp_pad: float = 0.1,
+    pool: CutPool = SERIAL,
+    section_names: Sequence[str] | None = None,
+    **match_kwargs,
+):
+    """Fit a cut's placement again on the joins it made, while more of its ends join.
+
+    A placement some end spacings or a degree or two off still joins part of the ends, most of
+    them rightly. Fitted on those, it moves towards the right place, where more ends join; two or
+    three refits end there from quite different starts. On faces that do not belong together no
+    refit finds more joins (at most 13% of the ends on 154 wrong placements).
+
+    Tried where the image pose is in doubt: at the cuts the scale check or the rescue
+    ``corrected``, whose new pose is a first guess, and at those that join less than
+    ``match_gate`` of their ends. Each refit starts from the ends before any warp and replaces the
+    pose, never adding to it. The best placement seen is adopted when it joins more of the ends
+    than the start: by :data:`_REFIT_MIN_GAIN` at a corrected cut, by the rescue's
+    :data:`_RESCUE_MARGIN` where the image pose had been kept.
+
+    :param interfaces: each cut's current result, under ``coarse_poses``: its joins start the
+        refit.
+    :param warp_eps / warp_omega_max / warp_tangent_weight / cut_vertical_jog_rho / warp_grid_n /
+        warp_pad: the warp of the main pass (see :func:`register_warps_to_coarse`).
+    :param section_names: the names of the sections, so that a cut that fails is named as
+        the log names it (``"a->b"``); by default it is named by its index.
+    :param pool: the processes that refit the cuts (see :func:`.parallel.cut_pool`).
+    :return: ``(poses, refits)``: the absolute pose chain (unchanged where nothing was adopted)
+        and a list of :class:`Refit`.
+    """
+    n = len(coords_list)
+    check_section_names(section_names, n)
+    moved = {int(k) for k in corrected}
+    tried = [
+        k
+        for k, it in enumerate(interfaces)
+        if (k in moved or not it.qc.match_fraction >= match_gate)
+        and len(it.id_pairs) >= _REFIT_MIN_JOINS
+    ]
+    if not tried:
+        return list(coarse_poses), []
+    rels = [compose_poses(invert_pose(coarse_poses[k]), coarse_poses[k + 1]) for k in range(n - 1)]
+    cut = CutSettings(
+        face_zone_A=face_zone_A,
+        match=MatchSettings(**match_kwargs),
+        warp=WarpSettings(warp_eps, warp_omega_max, warp_grid_n, warp_pad, warp_tangent_weight),
+        cut_vertical_jog_rho=cut_vertical_jog_rho,
+    )
+    tasks = [
+        (
+            face_endpoints(coords_list[k], "top", face_zone_A, with_trace=True),
+            face_endpoints(coords_list[k + 1], "bottom", face_zone_A, with_trace=True),
+            rels[k],
+            float(interfaces[k].qc.match_fraction),
+            interfaces[k].id_pairs,
+            _REFIT_MIN_GAIN if k in moved else _RESCUE_MARGIN - _MARGIN_SLACK,
+            cut,
+        )
+        for k in tried
+    ]
+    trials = pool.map(_refit_cut, tasks, labels=[_cut_label(k, section_names) for k in tried])
+    refits = []
+    for k, trial in zip(tried, trials, strict=True):
+        if trial.rel is not None:
+            before = float(interfaces[k].qc.match_fraction)
+            refits.append(Refit(k, before, trial.joined, trial.rounds, trial.stretch))
+            rels[k] = trial.rel
+    if not refits:
+        return list(coarse_poses), []
+    new_poses = [coarse_poses[0]]
+    for k in range(n - 1):
+        new_poses.append(compose_poses(new_poses[-1], rels[k]))
+    return new_poses, refits

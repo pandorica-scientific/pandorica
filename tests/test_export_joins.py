@@ -12,6 +12,8 @@ A steep microtubule moves only a few nanometres sideways within a section, so th
 chords were mostly tracing wobble and good joins were cut.
 """
 
+import json
+
 import numpy as np
 
 from pandorica.io.amira import read_spatial_graph
@@ -59,3 +61,25 @@ def test_steep_join_with_opposite_xy_wobble_stays_one_edge(tmp_path):
     assert len(g.num_edge_points) == 1, "the decided join was cut at export"
     assert sorted(set(np.asarray(g.point_int_fields["SectionIdx"]).tolist())) == [0, 1]
     assert "WasSplit" not in g.edge_int_fields
+
+
+def test_a_weak_cut_is_recorded_and_exported_without_a_strong_join(tmp_path):
+    # Connected although few of its ends join (qc.py), and none of its joins was sure enough.
+    line = np.array([[1, 10.0, 10.0, z] for z in (0.0, 50.0, 100.0)])
+    ds = Dataset(
+        folder=str(tmp_path),
+        sections=[Section(f"s{i}", i, None, None, line.copy()) for i in range(3)],
+    )
+    written = export_stitched(
+        ds,
+        [_IDENTITY] * 3,
+        str(tmp_path / "out"),
+        write_volume=False,
+        interface_id_pairs=[[], [(1, 1, -4.0)]],
+        interface_accepted=[True, True],
+        interface_weak=[14, None],
+    )
+    with open(written["record"]) as f:
+        first, second = json.load(f)["interfaces"]
+    assert first["chained"] and first["joins"] == [] and first["weak"] == {"joins_before": 14}
+    assert len(second["joins"]) == 1 and "weak" not in second
