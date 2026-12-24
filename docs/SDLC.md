@@ -143,8 +143,10 @@ stack got a truth, from the maintainer's own judgement of every join in doubt. W
 doubt he chose among placements shown without names. The design carried a condition for its riskiest
 change, connecting cuts where few ends join: a sample of those joins, judged by eye without knowing where
 they came from, had to be about 85 % right (it was 90 %). Each change was checked alone, the kept
-ones together at the end. One change found on the way improved both truths, and was left out all the same:
-on the shared cases it made the faces agree less at more cuts than it helped (EXP-025).
+ones together at the end. One change found on the way seemed to improve both truths, and was left out all the same:
+on the shared cases it made the faces agree less at more cuts than it helped. After the release the gain on
+FemalePN turned out to be an error in the new truth: its pictures came from a volume stitched by an
+older version, which favoured that version's joins (EXP-025).
 
 ## Branches and versions
 
@@ -260,7 +262,8 @@ with a GitHub security alert.
   meant to leave Amira output alone cannot change it unnoticed.
 - **Accuracy is measured on real data.** `pandorica score` compares a stitch with a curated ground
   truth (five sections, 1,226 reviewed joins); the full check also counts the right and wrong joins
-  of a second reviewed stack (FemalePN, 174 joins). Every measured change has an
+  of a second reviewed stack (FemalePN, 177 joins). Joins are judged on pictures cut from the raw
+  sections: a stitched volume is bent so that its own joins meet, and favours them (EXP-025). Every measured change has an
   experiment record with its data kind (real or simulated), the code it ran on, the numbers, and
   what was tried and not shipped.
 - **Style** is `black` (line length 100), `flake8` and `ruff` (rules in `pyproject.toml`), checked

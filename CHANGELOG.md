@@ -14,12 +14,12 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
 
 Faults found while researching a possible 2.0.0, each fixed and measured on its own: the four
 test stacks and the four shared cases, 101 cuts (EXP-025). FemalePN is now a second reviewed
-stack: 174 joins and 536 ends that end for real. 81 joins of the shared cases were judged by eye.
+stack: 177 joins and 532 ends that end for real. 81 joins of the shared cases were judged by eye.
 
 📊 Against 1.18.1: seven more cuts of the shared cases are connected, with 1,105 joins (case 1: 4,
 case 2: 2, case 3: 1), and no cut is lost. The two sections' faces agree better at those of them
 that gained a fill or a placement (case 2, cut 19→20: 0.035 → 0.101) and worse at one cut (case
-2, 15→16: 0.110 → 0.100). FemalePN: 160 of its 174 joins found, 155 before, and 9 wrong ones as
+2, 15→16: 0.110 → 0.100). FemalePN: 166 of its 177 joins found, 161 before, and 3 wrong ones as
 before. The curated stack (F1 0.942), MaleMeiosis and Monopoles are byte-identical.
 
 * **🧵 Stitcher:**
@@ -50,12 +50,15 @@ before. The curated stack (F1 0.942), MaleMeiosis and Monopoles are byte-identic
     joins and takes 8 away; judged by eye, 7 of the added ones are right and 5 wrong, and 3 and 3
     of those taken away.
   * *⚠️ Known issues*: on evenly spread microtubules that all stand upright, about half of the ends
-    join whatever the placement, so the share of joined ends says little there. On one sparse cut
-    of FemalePN (sec10→sec11) the stitcher makes five wrong joins that 1.12.0 did not.
+    join whatever the placement, so the share of joined ends says little there.
 * **📦 General:**
   * *🔧 Changed* (Python): `gate_coarse_scale` and `stitch_sections` take `plain_rels`;
     `assess_interface` takes the cut's `joins`; `SerialStitchResult` gains `refits` and
     `InterfaceQC` gains `weak`.
+  * *📝 Corrected after the release*: these notes first gave 160 of 174 joins and 9 wrong ones on
+    FemalePN, and five wrong joins that 1.12.0 did not make. Those five are right: their
+    review had used pictures that favoured another version's joins (EXP-025). The stitcher is
+    unchanged.
 
 </details>
 
