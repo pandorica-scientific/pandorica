@@ -70,13 +70,6 @@ dev = [
     # Jupyter
     "jupyter>=1.0.0",
     "notebook>=7.6.3",
-    # Documentation
-    "sphinx",
-    "myst_parser",
-    "pydata_sphinx_theme",
-    "sphinx_markdown_tables",
-    "sphinxcontrib-mermaid",
-    "sphinx_rtd_dark_mode",
 ]
 
 [tool.setuptools.dynamic]
