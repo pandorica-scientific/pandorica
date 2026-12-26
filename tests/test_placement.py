@@ -267,9 +267,9 @@ def test_the_same_place_is_found_whichever_section_is_the_lower_one():
 
 
 def test_a_section_is_placed_when_the_two_witnesses_together_reach_the_limit():
-    seen = lambda joins, z: Placement(
-        IDENTITY, joins * JOINS_LIMIT, z * PICTURES_LIMIT
-    )  # noqa: E731
+    def seen(joins, z):
+        return Placement(IDENTITY, joins * JOINS_LIMIT, z * PICTURES_LIMIT)
+
     assert seen(1.01, 0.0).placed and seen(0.0, 1.01).placed and seen(0.51, 0.5).placed
     assert not seen(0.98, 0.0).placed and not seen(0.0, 0.98).placed and not seen(0.5, 0.48).placed
     assert not seen(-9.0, 0.9).placed  # a bad witness is no witness, not one against
