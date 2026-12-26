@@ -158,7 +158,7 @@ def test_a_section_the_clean_up_empties_keeps_the_run_on_the_graphs(monkeypatch,
     _memory_stack(tmp_path, monkeypatch, [_line(0, 300.0), _line(1, 50.0), _line(2, 300.0)])
     seen = {}
 
-    def capture(coords, **kwargs):
+    def capture(coords, faces, **kwargs):
         seen["coords"] = coords
         raise _Stop
 
@@ -190,16 +190,6 @@ def test_without_a_graph_for_every_section_the_clean_up_is_skipped(monkeypatch, 
     with pytest.raises(_Stop):
         run_stitch(str(tmp_path), str(tmp_path / "out"), workers=1, log=lines.append)
     assert any("Track clean-up skipped" in line for line in lines)
-
-
-def test_the_guard_is_logged_only_where_it_acted():
-    guard = [
-        None,
-        {"swapped": [], "reassigned": [], "refused": []},
-        {"swapped": [[1, 2, 3, 4]], "reassigned": [], "refused": [[5, 6]]},
-    ]
-    lines = stitch_cli._guard_lines(guard, ["a->b", "b->c", "c->d"])
-    assert lines == ["  crossing guard c → d: swapped 1, reassigned 0, refused 1"]
 
 
 def test_the_log_says_which_faces_the_removals_moved():

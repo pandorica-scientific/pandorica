@@ -958,8 +958,9 @@ def load_dataset(
         the log.
     :raises ValueError: a pairing or file that cannot be read correctly (see the message).
     """
-    from pandorica.io.amira import read_segmented_points
+    from pandorica.io.amira import read_spatial_graph
     from pandorica.io.volume import volume_format
+    from pandorica.stitch.possible import microtubules_only
 
     if not isdir(folder):
         _raise_no_sections(folder)  # says the folder does not exist
@@ -1037,7 +1038,12 @@ def load_dataset(
         coords = np.empty((0, 4))
         if gfmt == "amira":
             try:
-                c = read_segmented_points(coord)
+                graph = read_spatial_graph(coord)
+                alone = microtubules_only(graph)
+                if links := graph.n_edges - alone.n_edges:
+                    joins = f"{links} possible join{'s' if links > 1 else ''}"
+                    notes.append(f"{basename(coord)}: {joins} of an earlier stitch left out")
+                c = alone.segmented_points()
             except Exception as e:  # noqa: BLE001 — malformed / misclassified .am
                 load_errors.append(f"{basename(coord)}: {e}")
                 c = None

@@ -29,13 +29,16 @@ before the real data marker.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
 from datetime import datetime
+from numbers import Integral
 from os import listdir, stat
 from os import path as _osp
 from os.path import isfile, join, split, splitext
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from pandorica._version import version as __version__
 from pandorica.io._raw import PartialFileWriter, RawVolume
@@ -77,6 +80,58 @@ class AmiraFormatError(ValueError):
     """Raised when a ``.am`` file does not match the expected schema."""
 
 
+Color = tuple[float, float, float]  # red, green, blue, each 0 to 1
+_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_MAX_LABEL = 2**31 - 1  # Amira stores labels as 32-bit whole numbers
+# What a graph's header says itself: no label group may have one of these names.
+_RESERVED = {
+    "VertexCoordinates",
+    "EdgeConnectivity",
+    "NumEdgePoints",
+    "EdgePointCoordinates",
+    "Units",
+    "ContentType",
+    "SpatialGraphUnitsVertex",
+    "SpatialGraphUnitsEdge",
+    "SpatialGraphUnitsPoint",
+}
+
+
+def _is_color(color) -> bool:
+    return len(color) == 3 and all(0 <= c <= 1 for c in color)
+
+
+@dataclass(frozen=True)
+class LabelGroup:
+    """
+    An Amira label group: what the values of a graph's labels are called, and their colours.
+
+    :param labels: ``{name: (value, colour)}``, names without spaces, values from 1.
+    :param color: the colour of the value 0, which means "no label".
+
+    :meth:`SpatialGraph.with_labels` puts one on a graph.
+    """
+
+    labels: dict[str, tuple[int, Color]]
+    color: Color = (1.0, 0.0, 0.0)
+
+    def __post_init__(self):
+        for name in self.labels:
+            if not re.fullmatch(r'[^\s{}",\u0100-\U0010ffff]+', name):  # the header is Latin-1
+                raise ValueError(
+                    f"not a name for a label (no space, comma, quote, brace): {name!r}"
+                )
+        values = [value for value, _ in self.labels.values()]
+        whole = all(isinstance(v, Integral) and not isinstance(v, bool) for v in values)
+        if not whole or len(set(values)) < len(values):
+            raise ValueError(f"every label needs a whole number of its own, got {values}")
+        if values and not 1 <= min(values) <= max(values) <= _MAX_LABEL:
+            raise ValueError(f"the value of a label is 1 to {_MAX_LABEL}, got {values}")
+        for color in (self.color, *(color for _, color in self.labels.values())):
+            if not _is_color(color):
+                raise ValueError(f"a label's colour is three numbers from 0 to 1, got {color}")
+
+
 # ---------------------------------------------------------------------------
 # SpatialGraph container
 # ---------------------------------------------------------------------------
@@ -92,6 +147,10 @@ class SpatialGraph:
     dict — ``vertex_int_fields``, ``edge_float_fields`` etc. — so reads are
     lossless and writes preserve whatever the caller chooses to keep.
 
+    ``label_groups`` names the values of the int fields that are Amira label
+    groups, by field (:meth:`with_labels`). Labels that lie inside other
+    labels in Amira are read as one flat list, and a space in a name becomes ``_``.
+
     Coordinates are normalised to **Ångströms** on read regardless of the
     file's declared ``Coordinates`` unit; writes always emit ``"Å"``.
     """
@@ -106,6 +165,7 @@ class SpatialGraph:
     edge_float_fields: dict[str, np.ndarray] = field(default_factory=dict)
     point_int_fields: dict[str, np.ndarray] = field(default_factory=dict)
     point_float_fields: dict[str, np.ndarray] = field(default_factory=dict)
+    label_groups: dict[str, LabelGroup] = field(default_factory=dict)
 
     # ----- convenience ------------------------------------------------------
 
@@ -139,6 +199,80 @@ class SpatialGraph:
                 f"count ({self.n_points})"
             )
         return np.column_stack((seg, self.point_coordinates.astype(float)))
+
+    def with_labels(
+        self,
+        name: str,
+        group: LabelGroup,
+        *,
+        nodes: ArrayLike | None = None,
+        segments: ArrayLike | None = None,
+        points: ArrayLike | None = None,
+        whole: bool = False,
+    ) -> SpatialGraph:
+        """
+        This graph with one more label group. The graph itself stays as it is.
+
+        In Amira a label can sit on a node (the end of a segment), on a segment (``EDGE``) and
+        on a point. Give the labels of one, two or all three, one value of ``group`` per node,
+        segment or point, 0 for none::
+
+            red, blue, grey = (1, 0, 0), (0, 0, 1), (0.8, 0.8, 0.8)
+            poles = LabelGroup({"Pole1": (1, red), "Pole2": (2, blue)}, color=grey)
+            graph = graph.with_labels("KMT", poles, segments=[1, 0, 2], whole=True)
+            write_spatial_graph("labelled.am", graph, binary=True)
+
+        :param name: the group's name, ``[A-Za-z_][A-Za-z0-9_]*``.
+        :param whole: label entire segments: the label of each segment also goes on its two nodes
+            and on all its points. A node where two different labels meet gets none. Mind that
+            Amira deletes a segment with either of its nodes, so deleting a label that is on
+            shared nodes takes their other segments too.
+        """
+        if not _NAME_RE.fullmatch(name) or name in _RESERVED:
+            raise ValueError(f"not a name for a label group (letters, digits and _): {name!r}")
+        fields = {
+            f"{scope}_{kind}_fields": dict(getattr(self, f"{scope}_{kind}_fields"))
+            for scope in ("vertex", "edge", "point")
+            for kind in ("int", "float")
+        }
+        if any(name in of_scope for of_scope in fields.values()):
+            raise ValueError(f"the graph already has a field {name!r}")
+        if whole:
+            if segments is None or nodes is not None or points is not None:
+                raise ValueError("to label an entire segment, give the labels of the segments only")
+            segments = self._labels(name, group, segments, "segments", self.n_edges)
+            points = np.repeat(segments, self.num_edge_points)
+            nodes = np.zeros(self.n_vertices, dtype=np.int64)
+            on = segments != 0
+            ends, of = self.edge_connectivity[on].T, segments[on]
+            for end in ends:
+                nodes[end] = of
+            for end in ends:
+                nodes[end[nodes[end] != of]] = 0
+        given = {
+            "vertex_int_fields": (nodes, "nodes", self.n_vertices),
+            "edge_int_fields": (segments, "segments", self.n_edges),
+            "point_int_fields": (points, "points", self.n_points),
+        }
+        if nodes is None and segments is None and points is None:
+            raise ValueError("give the labels of the nodes, segments or points")
+        for scope, (labels, what, n) in given.items():
+            if labels is not None:
+                fields[scope][name] = self._labels(name, group, labels, what, n)
+        return replace(self, label_groups=self.label_groups | {name: group}, **fields)
+
+    @staticmethod
+    def _labels(name: str, group: LabelGroup, labels: ArrayLike, what: str, n: int) -> np.ndarray:
+        """``labels`` as an array, checked: ``n`` whole numbers that ``group`` names, or 0."""
+        labels = np.asarray(labels)
+        if labels.shape != (n,):
+            raise ValueError(f"{name!r}: {labels.size} labels for {n} {what}")
+        if labels.size and labels.dtype.kind not in "iu":
+            raise ValueError(f"{name!r}: labels are whole numbers, got {labels.dtype}")
+        known = [0, *(value for value, _ in group.labels.values())]
+        for value in np.setdiff1d(labels, known)[:1]:
+            raise ValueError(f"{name!r}: no label has the value {value}")
+        return labels.astype(np.int64)
 
     @classmethod
     def from_segmented_points(cls, coords: np.ndarray) -> SpatialGraph:
@@ -252,6 +386,51 @@ def _coordinate_unit(lines: list[str]) -> str:
             u = m.group(1).strip()
             return _UNIT_ALIASES.get(u, u)
     return "A"
+
+
+def _label_groups(lines: list[str], fields: set[str]) -> dict[str, LabelGroup]:
+    """
+    The label groups of a header, those of the int ``fields`` only, by field.
+
+    Nothing here fails a read: a value or colour that is none is left out. Labels inside labels
+    come as one list; a name that is taken gets the outer label's name in front.
+    """
+    groups: dict[str, LabelGroup] = {}
+    labels: dict[str, tuple[int, Color]] = {}
+    seen = set()  # the values of ``labels``
+    start = next((i for i, line in enumerate(lines) if line.strip().startswith("Parameters")), 0)
+    # A text over several lines (the history of Amira's modules) may hold braces of its own.
+    header = re.sub(r'"(?:[^"\\]|\\.)*"', _one_line, "\n".join(lines[start:]), flags=re.S)
+    blocks = []  # the open ones, outermost first: [name, value, colour]
+    for line in header.split("\n"):
+        text = line.strip().rstrip(",")
+        if text.endswith("{"):
+            name = re.sub(r'[\s{}",]+', "_", text[:-1].strip(' "')) or "_"
+            blocks.append([name, 0, LabelGroup.color])
+        elif text == "}" and blocks:
+            name, value, color = blocks.pop()
+            if len(blocks) == 1:  # a block of Parameters: all its labels are read
+                if name in fields:
+                    groups[name] = LabelGroup(labels, color)
+                labels, seen = {}, set()
+            elif blocks and 0 < value <= _MAX_LABEL and value not in seen:
+                if name in labels:
+                    name = f"{blocks[-1][0]}_{name}"
+                while name in labels:
+                    name = f"{name}_{value}"
+                labels[name] = value, color
+                seen.add(value)
+        elif blocks and (m := re.fullmatch(r"Id (\d+)", text)):
+            blocks[-1][1] = int(m[1])
+        elif blocks and text.startswith("Color "):
+            with suppress(ValueError):
+                color = tuple(float(c) for c in text.split()[1:])
+                blocks[-1][2] = color if _is_color(color) else LabelGroup.color
+    return groups
+
+
+def _one_line(text: re.Match) -> str:
+    return '""' if "\n" in text[0] else text[0]
 
 
 def _scale_to_A(coords: np.ndarray, unit: str) -> np.ndarray:
@@ -527,6 +706,7 @@ def _assemble_spatial_graph(
         edge_float_fields=edge_float,
         point_int_fields=point_int,
         point_float_fields=point_float,
+        label_groups=_label_groups(header_lines, {*vertex_int, *edge_int, *point_int}),
     )
 
 
@@ -1076,6 +1256,9 @@ def write_spatial_graph(
             history           = ["pandorica labelled run on 2026-05-30"],
         )
 
+    Labels with names and colours, which Amira lists and selects by, go on the graph first
+    (:meth:`SpatialGraph.with_labels`): on nodes, on segments, on points or on entire segments.
+
     **4. Field merging.**
 
     When ``data`` is a SpatialGraph that already carries fields (e.g.
@@ -1161,8 +1344,9 @@ def write_spatial_graph(
     # binary and emit either ASCII data lines (iso-8859-1) or raw little-
     # endian bytes after the data marker; both paths use the same encoding
     # for the header.
+    header = header_text.encode(_ENC)  # before the file is opened: a name may not fit
     with open(p, "wb") as f:
-        f.write(header_text.encode(_ENC))
+        f.write(header)
         if binary:
             _emit_binary_data_section(f, sg, decl_blocks)
         else:
@@ -1207,15 +1391,18 @@ def _build_sg_header_text(
         out.append("            Dimension -1")
         out.append("        }")
     out.append("    }")
-    # Label-group blocks (one per int-typed VERTEX field — Amira's color group).
-    for idx, nm in enumerate(v_int.keys()):
+    # Label-group blocks: the graph's, and one per other int-typed VERTEX field.
+    named = {nm: g for nm, g in sg.label_groups.items() if nm in {*v_int, *e_int, *p_int}}
+    groups = {nm: LabelGroup({"Label0": (i + 1, (1, 0.5, 0.5))}) for i, nm in enumerate(v_int)}
+    for nm, group in (groups | named).items():
         out.append(f"    {nm} {{")
-        out.append("        Label0 {")
-        out.append("            Color 1 0.5 0.5,")
-        out.append(f"            Id {idx + 1}")
-        out.append("        }")
+        for label, (label_id, color) in group.labels.items():
+            out.append(f"        {label} {{")
+            out.append(f"            Color {' '.join(f'{c:.15g}' for c in color)},")
+            out.append(f"            Id {label_id}")
+            out.append("        }")
         out.append("        Id 0,")
-        out.append("        Color 1 0 0")
+        out.append(f"        Color {' '.join(f'{c:.15g}' for c in group.color)}")
         out.append("    }")
     out.append('    ContentType "HxSpatialGraph"')
     out.append("}")

@@ -4,17 +4,23 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-"""The ``stitch`` options derived from ``run_stitch``'s signature."""
+"""The ``stitch`` options derived from ``run_stitch``'s signature, and what a run hands on."""
 
 from typing import Optional
 
 import click
-import numpy as np
 import pytest
 
 from click.testing import CliRunner
 
 from pandorica import cli
+from pandorica.stitch import cli as stitch_cli
+from pandorica.stitch.cli import run_stitch
+from pandorica.stitch.cuts import Stitch
+from pandorica.stitch.image_warp import FillOutcome, FillResult, fill_settings
+from pandorica.stitch.transform.solver import IDENTITY
+from tests.cut_maker import make_result
+from tests.test_cli_refine import _line, _memory_stack
 
 
 def test_optional_annotations_unwrap_in_both_spellings():
@@ -57,39 +63,60 @@ class _Stop(Exception):
 
 
 @pytest.mark.parametrize("with_volumes", [False, True])
-def test_run_stitch_passes_the_section_names(monkeypatch, tmp_path, with_volumes):
-    from pandorica.stitch import cli as stitch_cli
-    from pandorica.stitch import contrast, image_pose
-    from pandorica.stitch.dataset import Dataset, Section
-    from pandorica.stitch.transform.solver import IDENTITY
-
-    sections = [
-        Section(
-            name=f"sec0{i}",
-            index=i,
-            image_path=str(tmp_path / f"sec0{i}.am") if with_volumes else None,
-            coord_path=f"sec0{i}.am",
-            coords=np.array([[i, 0.0, 0.0, 0.0], [i, 0.0, 0.0, 100.0]]),
-            pixel_size_full=23.2,
-        )
-        for i in range(3)
-    ]
-    seen = {}
-
-    def capture(coords, **kwargs):
-        seen.update(kwargs)
-        raise _Stop
-
-    monkeypatch.setattr(
-        stitch_cli, "load_dataset", lambda *a, **k: Dataset(str(tmp_path), sections)
+def test_a_run_hands_the_faces_the_names_and_the_cuts_on(monkeypatch, tmp_path, with_volumes):
+    # The faces are read once, for the placement and for the fill; the cuts go to the fill and to
+    # the export. Without volumes there are no faces and no fill.
+    sections = [_line(i, 3000.0) for i in range(3)]
+    _memory_stack(tmp_path, monkeypatch, sections, with_volumes=with_volumes)
+    faces, fill = [object()], FillResult(
+        ["w0", "w1"], fill_settings(23.2), [FillOutcome.FILLED] * 2
     )
-    monkeypatch.setattr(stitch_cli, "stack_formats_line", lambda ds: "amira")
-    monkeypatch.setattr(stitch_cli, "stitch_sections", capture)
-    monkeypatch.setattr(image_pose, "image_only_poses", lambda ds, **kw: [IDENTITY] * len(ds))
-    monkeypatch.setattr(contrast, "check_contrast", lambda *a, **k: None)  # no volume files
+    stitched = Stitch([IDENTITY] * 3, [make_result(), make_result()])
+    read, seen = [], {}
+
+    def note(what, result):
+        def called(*args, **kwargs):
+            seen[what] = args, kwargs
+            if result is _Stop:
+                raise _Stop
+            return result
+
+        return called
+
+    monkeypatch.setattr(stitch_cli.imgwarp, "read_faces", lambda ds: read.append(ds) or faces)
+    monkeypatch.setattr(stitch_cli, "stitch_sections", note("stitch", stitched))
+    monkeypatch.setattr(stitch_cli.imgwarp, "image_residual_warps", note("fill", fill))
+    monkeypatch.setattr(stitch_cli.stitch, "export_stitched", note("export", _Stop))
     with pytest.raises(_Stop):
-        stitch_cli.run_stitch(str(tmp_path), str(tmp_path / "out"), log=lambda line: None)
-    assert seen["section_names"] == ["sec00", "sec01", "sec02"]
+        run_stitch(str(tmp_path), str(tmp_path / "out"), use_gpu=False, log=lambda line: None)
+
+    assert len(read) == with_volumes
+    (_, given), named = seen["stitch"]
+    assert given is (faces if with_volumes else None)
+    assert named["section_names"] == ["sec00", "sec01", "sec02"]
+    (_, poses, _), export = seen["export"]
+    assert poses is stitched.poses and export["cuts"] is stitched.cuts
+    if with_volumes:
+        (_, poses, cuts), kwargs = seen["fill"]
+        assert poses is stitched.poses and cuts is stitched.cuts and kwargs["faces"] is faces
+        assert export["image_warps"] is fill.warps
+        assert export["interface_fill"] == ["filled", "filled"]
+    else:
+        assert "fill" not in seen and export["image_warps"] is None
+
+
+@pytest.mark.parametrize("exists, message", [(False, "does not exist"), (True, "empty")])
+def test_run_stitch_leaves_nothing_behind_when_the_input_folder_has_no_sections(
+    tmp_path, exists, message
+):
+    # A mistyped or empty input folder must fail before any output folder is made. Making
+    # <input>/stitched_output first created the mistyped folder and then called it empty.
+    folder = tmp_path / "sections"
+    if exists:
+        folder.mkdir()
+    with pytest.raises(FileNotFoundError, match=message):
+        run_stitch(str(folder), use_gpu=False, log=lambda line: None)
+    assert [p.name for p in tmp_path.rglob("*")] == (["sections"] if exists else [])
 
 
 def test_an_error_with_square_brackets_is_printed_as_it_is(monkeypatch, tmp_path):

@@ -33,11 +33,11 @@ def make_inverse_map(pose: Pose, warp=None) -> Callable[[np.ndarray], np.ndarray
     The forward map (moving → reference) is ``f(x) = warp(pose(x))``. To fill an
     output (reference-frame) pixel ``y`` we need ``f⁻¹(y) = pose⁻¹(warp⁻¹(y))``.
     The pose inverse is analytic; the TPS inverse uses the small-displacement
-    approximation ``warp⁻¹(y) ≈ y − u(y)``, valid because the warp guard
-    guarantees a small, smooth (diffeomorphic) field.
+    approximation ``warp⁻¹(y) ≈ y − u(y)``, good for a small, smooth field; a caller that needs
+    the exact inverse passes a warp whose ``y - displacement(y)`` is that (the image fill does).
 
     :param pose: the section's rigid+scale pose (moving → reference).
-    :param warp: optional ``GuardedWarp``; ignored unless ``warp.accepted``.
+    :param warp: optional warp; ignored unless ``warp.accepted``.
     :return: callable mapping ``[M, 2]`` output ``(x, y)`` to input ``(x, y)``.
     """
     inv_pose = invert_pose(pose)

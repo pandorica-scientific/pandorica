@@ -29,7 +29,7 @@ from scipy.ndimage import map_coordinates
 
 from pandorica.io.mrc import LazyMrcVolume
 from pandorica.io.volume import recording
-from pandorica.share._demo import demo_id_pairs, demo_poses
+from pandorica.share._demo import demo_poses
 from pandorica.share.bundle import Bundle, BundleWriter
 from pandorica.share.capture import ExportGeometry, ReadRecorder, ShareHooks
 from pandorica.share.errors import MissingBundleData
@@ -41,7 +41,7 @@ from pandorica.stitch import stitch as st
 from pandorica.stitch.cli import _linear_algebra
 from pandorica.stitch.dataset import load_dataset
 from pandorica.stitch.refine.settings import RefineSettings
-from tests.share_helpers import run_case, small_bundle_copy, small_stack
+from tests.share_helpers import demo_cuts, run_case, small_bundle_copy, small_stack
 from tests.share_helpers import small_case as session_small_case
 from tests.test_export_inverse import _Field
 from tests.test_share_replay import _rewrite, _shift_second_section
@@ -89,10 +89,8 @@ def _export_demo(tmp: Path, folder: Path, **kw) -> SimpleNamespace:
             ds,
             demo_poses(),
             str(tmp / "out"),
-            warps=[_Field(_w0), _Field(_w1)],
+            cuts=demo_cuts([_Field(_w0), _Field(_w1)]),
             image_warps=[_Field(_i0), None],
-            interface_id_pairs=demo_id_pairs(),
-            interface_accepted=[True, True],
             refine=RefineSettings(),
             use_gpu=False,
             share=hooks,

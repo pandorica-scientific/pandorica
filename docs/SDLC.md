@@ -2,7 +2,7 @@
 
 This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
 release on PyPI, which checks it passes on the way, and where each record of it is kept. It
-describes the process as it ran for 1.8.0 to 1.18.1.
+describes the process as it ran for 1.8.0 to 1.20.0.
 
 ## Who does what
 
@@ -148,6 +148,18 @@ on the shared cases it made the faces agree less at more cuts than it helped. Af
 FemalePN turned out to be an error in the new truth: its pictures came from a volume stitched by an
 older version, which favoured that version's joins (EXP-025).
 
+1.20.0 replaced the join step after the maintainer asked whether its many guards hid one fault. No package
+code changed until that was answered. Assistants who did not see each other's work audited every step, then
+built three designs against one test, with the bars written down before any design existed. All three missed
+two bars. The bars were not moved: a page of 98 places, answered by the maintainer without knowing which
+design made what, showed that both measures were at fault. A set of judged joins had been hidden at the start
+and was used once, for the design that went on. One later change, to the placement, missed its own rules; it
+was reported as missed and included with the reason written down, for the maintainer to decide. Then the
+design was written, read by a fresh reader and built test-first, with the old parts removed in the same
+change. Two checks were new: deliberate faults were put into the new code one at a time to see whether a test
+noticed (five went unnoticed at first), and every number asked of the build was written into the design
+beforehand, so that a miss could not be overlooked (EXP-026).
+
 ## Branches and versions
 
 ```mermaid
@@ -207,6 +219,12 @@ gitGraph
     branch release-1.19.0
     checkout release-1.19.0
     commit id: "placements and few joins (EXP-025), 1.19.0"
+    checkout main
+    merge release-1.19.0 id: "1.19.0 on PyPI"
+    commit id: "documents and developer tools"
+    branch release-1.20.0
+    checkout release-1.20.0
+    commit id: "sure joins first (EXP-026), 1.20.0"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
@@ -329,25 +347,31 @@ flowchart LR
     RD --> L
     L --> CC[check_contrast<br/>a section stored inverted<br/>is read flipped]
     CC --> RS["refine_sections<br/>track clean-up of each section graph<br/>--refine-tracks, on by default"]
-    RS --> P[pipeline<br/>image coarse pose → microtubule search<br/>and join decision → crossing guard<br/>→ guarded warp → QC → image fill<br/>one cut per worker process]
-    P --> X[export_stitched<br/>poses and warps on volume and graph<br/>→ prepare_merged, finish: track clean-up<br/>of the stitched graph]
+    RS --> F["read_faces, face_endpoints<br/>a picture and the microtubule ends<br/>of both faces of every section"]
+    F --> ST["stitch_sections, one cut per worker process<br/>place: from ends and pictures, or 'not placed'<br/>→ decide, five times: sure and possible joins,<br/>seam law and field from the sure ones only<br/>→ pose and warp; poses chained"]
+    ST --> IF["image_residual_warps<br/>image fill, with its own guard,<br/>zero at the sure joins"]
+    F --> IF
+    IF --> X["export_stitched<br/>poses and warps on volume and graph,<br/>sure joins chained, possible joins as labelled segments<br/>→ prepare_merged, finish: track clean-up<br/>of the stitched graph"]
     X --> WR
-    X --> REC[stitch_record.json<br/>with refine and guard]
-    REC --> SC[pandorica score<br/>against a curated truth]
+    X --> REC["stitch_record.json<br/>per cut: placed, joins, possible, seam;<br/>refine"]
+    REC --> SC["pandorica score<br/>against a curated truth,<br/>sure and possible joins apart"]
+    CC -- "a section without a graph" --> IP["image_only_poses<br/>rotation, shift and stretch<br/>from the images alone"]
+    IP --> IF
     RJ["report<br/>stitch_log.txt, written as the run goes<br/>stitch_report.html, rebuilt at each step<br/>resources, seam pictures"]
     L -. steps, warnings .-> RJ
-    P -. cuts .-> RJ
+    ST -. "cuts: placed, sure, possible" .-> RJ
     X -. faces, ends, warp .-> RJ
-    SH["share, with --share<br/>a recorder on the volume reads,<br/>taps on the export's slices<br/>→ case bundle, one ZIP"]
+    SH["share, with --share<br/>a recorder on the volume reads,<br/>taps on the export's slices<br/>→ case bundle, one ZIP; full-resolution<br/>boxes at most half of the volume"]
     RD -. planes read .-> SH
     X -. plan, slices, density blocks .-> SH
     SH --> RB["pandorica replay, bench<br/>rerun bundles without the volumes,<br/>stitched-box builder"]
-    TR["pandorica truth<br/>seam-inspector marks → truth file"] --> RB
 ```
 
-The stitcher's own stages are described in [`HOW_IT_WORKS.md`](../pandorica/stitch/HOW_IT_WORKS.md)
-(plain language), [`pandorica/stitch/README.md`](../pandorica/stitch/README.md) (reference), the
-workflow page [`docs/stitch-workflow.html`](stitch-workflow.html) (each step with its settings) and
+The solid arrows are the run, the dotted ones what the report and a shared case read from it. One
+section without a graph makes the whole run image-only. The stitcher's own stages are described in
+[`HOW_IT_WORKS.md`](../pandorica/stitch/HOW_IT_WORKS.md) (plain language),
+[`pandorica/stitch/README.md`](../pandorica/stitch/README.md) (reference), the workflow page
+[`docs/stitch-workflow.html`](stitch-workflow.html) (each step with its settings) and
 the stitch map [`docs/stitch-map.html`](stitch-map.html) (diagrams and what has been measured).
 
 ## Licence

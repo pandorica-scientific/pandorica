@@ -22,7 +22,7 @@ from click.testing import CliRunner
 
 from pandorica import cli
 from pandorica.io import volume
-from pandorica.share import browser, terms
+from pandorica.share import browser, capture, terms
 from pandorica.share.bundle import Bundle, BundleWriter, redact_home
 from pandorica.share.capture import FullTap, QuarterTap, ShareHooks
 from pandorica.share.store import ArrayWriter
@@ -34,6 +34,7 @@ from tests.share_helpers import (
     FORM_URL,
     SECTIONS,
     demo_consent,
+    doubled_case,
     make_demo_stack,
     run_case,
     sharing_set_up,
@@ -69,7 +70,7 @@ def _no_recorder_left():
 @pytest.fixture(scope="module")
 def small(tmp_path_factory):
     """The session's 256 px demo stack, read only (``tests/share_helpers.py``): its joins are
-    the true ones, but its image steps fail; every step runs (failure paths)."""
+    the true ones, and every step runs."""
     return small_stack(tmp_path_factory)
 
 
@@ -112,7 +113,7 @@ def test_a_shared_run_writes_one_bundle_with_every_kind_of_piece(shared_case):
 
         # run/: the run's own files; the text ones with the home folder as ~
         run = sorted(n for n in b.names() if n.startswith("run/"))
-        keys = ("graph", "removed", "record", "log", "page")
+        keys = ("graph", "possible", "removed", "record", "log", "page")
         want = sorted(f"run/{Path(case.written[k]).name}" for k in keys if k in case.written)
         assert run == want and len(run) >= 4
         graph = (case.out / "stitched_spatialGraph.am").read_bytes()
@@ -145,7 +146,7 @@ def test_a_shared_run_writes_one_bundle_with_every_kind_of_piece(shared_case):
 
 
 def test_sharing_changes_no_output_byte(shared_case, plain_case):
-    for key in ("volume", "graph", "removed", "record"):
+    for key in ("volume", "graph", "possible", "removed", "record"):
         assert (key in shared_case.written) == (key in plain_case.written), key
         if key in plain_case.written:
             got = Path(shared_case.written[key]).read_bytes()
@@ -238,6 +239,27 @@ def test_a_run_that_fails_in_the_export_leaves_a_failed_bundle_with_its_own_file
     assert run == ["run/stitch_log.txt", "run/stitch_report.html", "run/stitched_spatialGraph.am"]
     assert "--- Stopped ---" in log and "RuntimeError: the record could not be written" in log
     assert "--- Case bundle ---" in log and "  status   : failed" in _lines(log)
+
+
+def test_a_bundle_holds_at_most_half_of_the_volume_at_full_resolution(
+    tmp_path, monkeypatch, real_boxes_share, small
+):
+    """What the terms promise, on a whole run: pieces are left out until it holds, and that is
+    said in the log's own block, not as a thing for the user to check."""
+    monkeypatch.setattr(capture, "BOXES_SHARE", real_boxes_share)
+    case = run_case(small, tmp_path / "out", share=True)
+    with Bundle(case.bundle) as b:
+        full = [a for a in b.manifest["arrays"] if a["kind"] == "full"]
+        held = sum(a["chunks_written"] * np.prod(a["chunks"]) for a in full)
+        assert held <= sum(np.prod(a["shape"]) for a in full) / 2
+        assert any("more than 50% of the volume" in note for note in b.manifest["notes"])
+    assert "50% of the volume" in (case.out / "stitch_log.txt").read_text()
+    assert not any(line.startswith("WARNING") for line in case.lines)
+
+
+def test_the_export_tells_the_bundle_which_ends_have_a_possible_join(tmp_path_factory):
+    with Bundle(doubled_case(tmp_path_factory).bundle) as b:
+        assert b.manifest["full_boxes"]["possible_ends"] > 0
 
 
 def test_ctrl_c_leaves_a_stopped_bundle_and_sigterm_none(tmp_path, monkeypatch, small):

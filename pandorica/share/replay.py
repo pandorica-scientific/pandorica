@@ -22,6 +22,9 @@ writes ``OUT/replay_check.txt``.
 
 A read of something the bundle does not hold raises
 :class:`~pandorica.share.errors.MissingBundleData` naming it: nothing is ever filled with zeros.
+Only the density step goes on without a block: another version may choose other joins, and so ask
+for places the bundle's run never read. It leaves what needs the block unmeasured, and the check
+says so.
 Bundles come from users and are not trusted: entries are read only by the names the manifest
 lists, an input whose name is not a plain file name is refused, ``.npy`` files are loaded
 without pickles and every array's ``.zarray`` is checked.
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import inspect
 import io
+import itertools
 import json
 import os
 import shutil
@@ -58,7 +62,8 @@ COMPARED = (
 _IMOD_GRAPH = "stitched_model.mod"
 _AMIRA_GRAPH = "stitched_spatialGraph.am"  # beside an IMOD graph, the bundle's Amira copy
 _RECORD = "stitch_record.json"
-_WRITTEN = ("graph", "removed", "record")  # run_stitch's result: the compared files it wrote
+# run_stitch's result: the compared files it wrote
+_WRITTEN = ("graph", "removed", "record")
 # run_stitch's arguments a replay sets itself, whatever the bundle says.
 _FIXED = ("input_dir", "output_dir", "share", "share_consent", "replay", "log")
 _FORMATS = ("amira", "mrc", "tiff")
@@ -224,20 +229,19 @@ _RENAMED_VALUES = {"use_gpu": {None: True}}
 
 
 def _settings(bundle: Bundle, run_stitch) -> tuple[dict, list[str]]:
-    """The run's settings as ``run_stitch`` takes them now, and the notes on the ones it does
-    not take (dropped) or that the bundle does not hold (the default is used)."""
+    """The run's settings as ``run_stitch`` takes them now, and the notes: one on all the
+    settings it does not take (dropped), one on each that the bundle does not hold (the default
+    is used)."""
     raw = bundle.manifest.get("settings")
     if not isinstance(raw, dict):
         raise ValueError("the bundle's manifest holds no settings")
     params = inspect.signature(run_stitch).parameters
-    settings, notes = {}, []
+    settings, notes, dropped = {}, [], []
     for key, value in raw.items():
         if key in _FIXED:
             continue
         if key not in params or params[key].kind is not inspect.Parameter.KEYWORD_ONLY:
-            notes.append(
-                f"setting {key} = {value!r} dropped: this pandorica's run_stitch does not take it"
-            )
+            dropped.append(f"{key} = {value!r}")
             continue
         if value is not None and not isinstance(value, (bool, int, float, str)):
             raise ValueError(f"the bundle's manifest: setting {key} is not a plain value")
@@ -247,6 +251,8 @@ def _settings(bundle: Bundle, run_stitch) -> tuple[dict, list[str]]:
             value = renamed[value]
         _check_setting(key, value, params[key].annotation)
         settings[key] = value
+    if dropped:
+        notes.append(f"settings this pandorica no longer has, ignored: {', '.join(dropped)}")
     for key, p in params.items():
         annotated = p.annotation is not inspect.Parameter.empty
         if annotated and key not in raw and key not in _FIXED:
@@ -460,6 +466,7 @@ class BundleCrops:
         self.dtype: np.dtype | None = None
         self.listed: list[tuple] = []  # the boxes keep() was told, clipped
         self.absent: list[tuple] = []  # of those, the ones neither served nor buildable
+        self.lacking: list[str] = []  # the reads that failed, each by its message
         self.differs: list[str] = []  # what of the replay's geometry is not the bundle's
         # The bundle's geometry, as geometry/export.json stores it, and its node fields.
         self._stored_geometry: dict | None = None
@@ -563,7 +570,15 @@ class BundleCrops:
                 self.absent.append(key)
 
     def crop(self, lo_zyx, hi_zyx) -> tuple[np.ndarray, np.ndarray]:
-        """The block ``[lo, hi)`` clipped to the stitched volume, and its first voxel."""
+        """The block ``[lo, hi)`` clipped to the stitched volume, and its first voxel. A block
+        that cannot be served is noted in :attr:`lacking` as it raises."""
+        try:
+            return self._crop(lo_zyx, hi_zyx)
+        except MissingBundleData as e:
+            self.lacking.append(str(e))
+            raise
+
+    def _crop(self, lo_zyx, hi_zyx) -> tuple[np.ndarray, np.ndarray]:
         key, lo, hi = self._key(lo_zyx, hi_zyx)
         if np.any(hi <= lo):
             return np.empty(key[1], self.dtype), lo
@@ -630,8 +645,8 @@ class Comparison:
         ``pandorica_version`` is set equal).
     :param verdict: one line: ``same as the bundle`` or what differs.
     :param files: each output compared, and how it compared.
-    :param cuts: per cut, the joins in the bundle and now, those added and removed (in the
-        record's terms) and the largest move of the cut's pose (``pose_A``, ``pose_deg``).
+    :param cuts: per cut its ``label``, what became of its joins (:func:`join_changes`, in the
+        record's terms) and the largest move of its pose (``pose_A``, ``pose_deg``).
     :param machine: the machine the bundle was made on, when it is not this one.
     :param notes: what the replay changed about the run (settings dropped or defaulted).
     :param lines: ``replay_check.txt``, line by line.
@@ -706,22 +721,110 @@ def _version_set_equal(replayed: bytes, bundled: bytes) -> tuple[bytes, tuple | 
     return replayed.replace(was, now, 1), (old, new)
 
 
-def _record(data: bytes):
-    """A record's cuts and poses, checked: ``([(label, joins)], [Pose] | None)``."""
-    from pandorica.stitch.transform.solver import Pose
-
-    r = json.loads(data)
+def cut_joins(record: dict) -> list[tuple[str, set, set | None]]:
+    """A stitch record's cuts, checked: each one's label, its joins and its possible joins, a
+    join as ``(edge_a, end_a, edge_b, end_b)``. The possible ones are ``None`` where the record
+    has no such group: it was written before 1.20.0, or stitched from the images alone."""
     cuts = []
-    for it in r["interfaces"]:
+    for it in record["interfaces"]:
         label = it["label"]
         if not isinstance(label, str):
             raise ValueError("an interface label is not text")
-        joins = set()
-        for j in it["joins"]:
+        groups = [it["joins"], [p["join"] for p in it.get("possible") or []]]
+        for j in itertools.chain(*groups):
             if not isinstance(j, list) or len(j) != 4 or not all(isinstance(v, int) for v in j):
                 raise ValueError(f"a join of {label} is not four whole numbers")
-            joins.add(tuple(j))
-        cuts.append((label, joins))
+        sure, possible = ({tuple(j) for j in group} for group in groups)
+        cuts.append((label, sure, possible if "possible" in it else None))
+    return cuts
+
+
+def join_changes(before: tuple, now: tuple) -> dict:
+    """
+    What became of a cut's joins.
+
+    :param before: ``(sure, possible)``, two sets of joins; ``possible`` is ``None`` for a
+        record with one group (:func:`cut_joins`), and ``sure`` then holds all its joins.
+    :param now: the same of the later record.
+    :return: ``before``, ``now``, ``possible_before``, ``possible_now``: how many joins each
+        group has (``None``: no such group); ``kept``: how many stayed sure; and, each a sorted
+        list of joins: ``added`` (sure now, in neither group before), ``removed`` (sure before,
+        in neither group now), ``to_possible``, ``to_sure`` (went from one group to the other),
+        ``possible_added`` and ``possible_removed`` (possible in one record, in neither group of
+        the other).
+    """
+    (sure_b, possible_b), (sure_n, possible_n) = before, now
+    maybe_b, maybe_n = possible_b or set(), possible_n or set()
+    lists = {
+        "added": sure_n - sure_b - maybe_b,
+        "removed": sure_b - sure_n - maybe_n,
+        "to_possible": sure_b & maybe_n,
+        "to_sure": maybe_b & sure_n,
+        "possible_added": maybe_n - maybe_b - sure_b,
+        "possible_removed": maybe_b - maybe_n - sure_n,
+    }
+    return {
+        "before": len(sure_b),
+        "now": len(sure_n),
+        "possible_before": None if possible_b is None else len(possible_b),
+        "possible_now": None if possible_n is None else len(possible_n),
+        "kept": len(sure_b & sure_n),
+        **{name: [list(j) for j in sorted(joins)] for name, joins in lists.items()},
+    }
+
+
+# How the check names a join's change: the list of join_changes, and the words for it.
+_CHANGES = (
+    ("added", "new"),
+    ("to_sure", "now sure"),
+    ("to_possible", "now possible"),
+    ("removed", "gone"),
+)
+_POSSIBLE_CHANGES = (("possible_added", "new possible"), ("possible_removed", "possible gone"))
+
+
+def _changes(cut: dict) -> list[tuple[str, list]]:
+    """What changed among a cut's joins (:func:`join_changes`): ``[(words, joins)]``. Against a
+    record with one group of joins, a new possible join is no change to its joins."""
+    names = _CHANGES if cut["possible_before"] is None else _CHANGES + _POSSIBLE_CHANGES
+    return [(words, cut[name]) for name, words in names if cut[name]]
+
+
+def _changes_text(cuts: list[dict]) -> str | None:
+    """``joins changed at 2 of 5 cuts (3 new, 1 gone)``, or ``None`` where none did."""
+    changed = [c for c in map(_changes, cuts) if c]
+    if not changed:
+        return None
+    count: dict[str, int] = {}
+    for words, joins in itertools.chain(*changed):
+        count[words] = count.get(words, 0) + len(joins)
+    text = ", ".join(f"{count[w]} {w}" for _, w in _CHANGES + _POSSIBLE_CHANGES if w in count)
+    return f"joins changed at {len(changed)} of {len(cuts)} cuts ({text})"
+
+
+def _cut_text(cut: dict) -> str:
+    """Where the bundle's joins at one cut went, and what is new."""
+    n = {name: len(cut[name]) for name, _ in _CHANGES + _POSSIBLE_CHANGES}
+    one_group = cut["possible_before"] is None
+    text = (
+        f"{cut['before']} {'joins' if one_group else 'sure joins'} in the bundle: "
+        f"{cut['kept']} still sure, {n['to_possible']} now possible, {n['removed']} gone"
+    )
+    if not one_group:
+        still = cut["possible_before"] - n["to_sure"] - n["possible_removed"]
+        text += (
+            f"; {cut['possible_before']} possible joins: {n['to_sure']} now sure, "
+            f"{still} still possible, {n['possible_removed']} gone"
+        )
+    return f"{text}; new: {n['added']} sure, {n['possible_added']} possible"
+
+
+def _record(data: bytes):
+    """A record's cuts (:func:`cut_joins`) and poses, checked: ``(cuts, [Pose] | None)``."""
+    from pandorica.stitch.transform.solver import Pose
+
+    r = json.loads(data)
+    cuts = cut_joins(r)
     try:
         poses = [Pose.from_dict(p) for p in r["poses"]]
     except Exception:  # noqa: BLE001 - the joins are still compared
@@ -758,9 +861,9 @@ def _pose_change(before, now, corners) -> tuple[float, float]:
 
 
 def _cuts(bundled: bytes, replayed: bytes, corners) -> tuple[list[dict], list[str]]:
-    """Per cut of the bundle's record: the joins added and removed in the replay's, and the
-    largest change of the cut's pose (the upper section on the lower, as the score compares
-    poses)."""
+    """Per cut of the bundle's record: what became of its joins in the replay's
+    (:func:`join_changes`), and the largest change of the cut's pose (the upper section on the
+    lower, as the score compares poses)."""
     notes: list[str] = []
     try:
         cuts_b, poses_b = _record(bundled)
@@ -770,22 +873,14 @@ def _cuts(bundled: bytes, replayed: bytes, corners) -> tuple[list[dict], list[st
         cuts_n, poses_n = _record(replayed)
     except Exception as e:  # noqa: BLE001
         return [], [f"the replay's stitch_record.json could not be read: {type(e).__name__}: {e}"]
-    now = dict(cuts_n)
+    now = {label: groups for label, *groups in cuts_n}
     out = []
-    for k, (label, joins) in enumerate(cuts_b):
+    for k, (label, *before) in enumerate(cuts_b):
         if label not in now:
             notes.append(f"the cut {label} of the bundle is not in the replay's record")
             continue
-        added, removed = sorted(now[label] - joins), sorted(joins - now[label])
-        entry = {
-            "label": label,
-            "before": len(joins),
-            "now": len(now[label]),
-            "added": [list(j) for j in added],
-            "removed": [list(j) for j in removed],
-            "pose_A": None,
-            "pose_deg": None,
-        }
+        entry = {"label": label, **join_changes(before, now[label])}
+        entry |= {"pose_A": None, "pose_deg": None}
         ok = poses_b is not None and poses_n is not None and len(poses_b) == len(poses_n)
         if ok and k + 1 < len(poses_b):
             rel_b = poses_b[k].inverse().compose(poses_b[k + 1])
@@ -793,7 +888,17 @@ def _cuts(bundled: bytes, replayed: bytes, corners) -> tuple[list[dict], list[st
             field_k = corners[k + 1] if k + 1 < len(corners) else None
             entry["pose_A"], entry["pose_deg"] = _pose_change(rel_b, rel_n, field_k)
         out.append(entry)
+    if _one_group(out):
+        notes.append(
+            "the bundle's record is from before 1.20.0 and has one group of joins: each is looked "
+            "for among the replay's sure and possible joins"
+        )
     return out, notes
+
+
+def _one_group(cuts: list[dict]) -> bool:
+    """Whether the bundle's record has one group of joins where the replay's has two."""
+    return any(c["possible_before"] is None and c["possible_now"] is not None for c in cuts)
 
 
 def compare(bundle, output_dir, notes=(), written=None) -> Comparison:
@@ -803,17 +908,16 @@ def compare(bundle, output_dir, notes=(), written=None) -> Comparison:
 
     The graphs are compared byte for byte (beside an IMOD model, the bundle's Amira copy of
     the graph is not an output of the replay and is left out), the record byte for byte once
-    its ``pandorica_version`` is set equal to the bundle's. Per cut: the joins added and
-    removed, and the largest move of the cut's pose (Å, over the upper section's field) and of
-    its angle (degrees). When the bundle was made on another machine (system, processor,
-    linear-algebra library, thread settings) the verdict names it: differences in the last
-    digits are expected there.
+    its ``pandorica_version`` is set equal to the bundle's. Per cut: which joins are still sure, now
+    possible, gone or new, and the largest move of the cut's pose (Å, over the upper section's
+    field) and of its angle (degrees). When the bundle was made on another machine (system,
+    processor, linear-algebra library, thread settings) the verdict names it: differences in the
+    last digits are expected there.
 
     :param bundle: a :class:`~pandorica.share.bundle.Bundle` or its path.
     :param notes: lines for the check's notes (what :func:`replay` changed about the run).
-    :param written: what the replay wrote (``run_stitch``'s result): only the graph, the removed
-        tracks and the record it names are its outputs, whatever else ``output_dir`` holds (an
-        earlier run's files are left there and never compared). ``None``: the files
+    :param written: what the replay wrote (``run_stitch``'s result): only the graphs and the
+        record it names are its outputs, whatever else ``output_dir`` holds. ``None``: the files
         ``output_dir`` holds are taken as the outputs.
     """
     from pandorica import __version__
@@ -835,6 +939,13 @@ def compare(bundle, output_dir, notes=(), written=None) -> Comparison:
     if _IMOD_GRAPH in produced and _AMIRA_GRAPH in produced and _AMIRA_GRAPH not in expected:
         produced.remove(_AMIRA_GRAPH)
     names = expected + [n for n in produced if n not in expected]
+    notes = list(notes)
+    cuts: list[dict] = []
+    if _RECORD in expected and _RECORD in produced:
+        cuts, more = _cuts(
+            bundle.read_bytes(f"run/{_RECORD}"), (out / _RECORD).read_bytes(), _field_corners(m)
+        )
+        notes += more
     files: dict[str, str] = {}
     differs: list[str] = []
     versions = None
@@ -861,19 +972,11 @@ def compare(bundle, output_dir, notes=(), written=None) -> Comparison:
             )
         else:
             files[name] = "same bytes"
-    notes = list(notes)
     if _RECORD not in expected:
         notes.append(
             f"the bundle holds no {_RECORD}: its run did not finish (status {m.get('status')})"
         )
-    cuts: list[dict] = []
-    if _RECORD in expected and _RECORD in produced:
-        cuts, more = _cuts(
-            bundle.read_bytes(f"run/{_RECORD}"), (out / _RECORD).read_bytes(), _field_corners(m)
-        )
-        notes += more
     same = bool(names) and not differs and _RECORD in expected
-    changed = [c for c in cuts if c["added"] or c["removed"]]
     made, here = m.get("machine"), _this_machine()
     machine = None if _decides(made) == _decides(here) else _describe_machine(made)
     if same:
@@ -882,14 +985,9 @@ def compare(bundle, output_dir, notes=(), written=None) -> Comparison:
             verdict += f", which was made on {machine}"
     else:
         what = list(differs)
-        if changed:
-            what.append(
-                "joins changed at "
-                + ", ".join(
-                    f"{c['label']} ({len(c['added'])} added, {len(c['removed'])} removed)"
-                    for c in changed
-                )
-            )
+        changed = _changes_text(cuts)
+        if changed is not None:
+            what.append(changed)
         if not names:
             what.append("nothing to compare")
         verdict = "differs: " + "; ".join(what) if what else "differs"
@@ -925,12 +1023,8 @@ def _check_lines(bundle: Bundle, c: Comparison, version: str, here: str) -> list
                 pose = "the pose not compared"
             else:
                 pose = f"the pose moved at most {cut['pose_A']:.2f} Å and {cut['pose_deg']:.4f}°"
-            lines.append(
-                f"  {cut['label']}: {cut['before']} joins in the bundle, {cut['now']} now; "
-                f"{len(cut['added'])} added, {len(cut['removed'])} removed; {pose}"
-            )
-            lines += [f"    added   {j}" for j in cut["added"]]
-            lines += [f"    removed {j}" for j in cut["removed"]]
+            lines.append(f"  {cut['label']}: {_cut_text(cut)}; {pose}")
+            lines += [f"    {words:<13} {j}" for words, joins in _changes(cut) for j in joins]
     if c.notes:
         lines += ["", "Notes"] + [f"  {note}" for note in c.notes]
     return lines
@@ -990,8 +1084,9 @@ def replay(bundle_path, output_dir, log=print, **overrides) -> dict:
     first) under each entry's file name only; the stitch run there with the bundle's settings
     (``run_stitch``; the input and output folders replaced, without sharing, ``replay`` set),
     every volume served by a :class:`BundleVolume`; then :func:`compare`. A setting the
-    current ``run_stitch`` does not take is dropped, and one the bundle lacks takes its
-    default; each is a note in ``replay_check.txt``.
+    current ``run_stitch`` does not take is dropped, one the bundle lacks takes its default, and
+    a block of the stitched volume the density step asks for and the bundle cannot give is not
+    measured: ``replay_check.txt`` notes each.
 
     :param bundle_path: the bundle (``pandorica_case_*.zip``).
     :param output_dir: where the replay writes its outputs (made when missing).
@@ -1043,6 +1138,12 @@ def replay(bundle_path, output_dir, log=print, **overrides) -> dict:
                 share_consent=None,
                 replay=source,
                 log=log,
+            )
+        lacking = source.crops.lacking
+        if lacking:
+            notes.append(
+                "the clean-up's image step asked for places the bundle does not hold, and did not "
+                f"measure what needs them ({len(lacking)}); the first: {lacking[0]}"
             )
         comparison = compare(bundle, out, notes, written)
     return {**written, "comparison": comparison, "check": str(out / CHECK_NAME)}

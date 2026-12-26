@@ -9,15 +9,15 @@ The case bundle's test helpers: the demo stacks, a consent, and the runs several
 share.
 
 At the default 256 px the demo stack's default stitch already makes every true join on both
-cuts and measures the gap join (:func:`assert_true_case` holds), but its image steps fail: the
-image pose step places no cells (the microtubules' pose rescue sets the poses), and a section
-stored inverted is not confirmed as flipped from the images. Of the sizes tried (256, 384, 512
-and 640 px), 640 px is the smallest where both succeed. So one 640 px stack is made per test
-session and stitched twice, with and without sharing (:func:`shared_case`, :func:`plain_case`,
-registered in ``tests/conftest.py``), for the tests that need those steps or the run a user
-would share. The other tests use the 256 px stack and its runs, also made once per session
-(:func:`small_stack`, :func:`small_case`, :func:`small_case_at_downscale_two`), and copies of its
-bundle (:func:`small_bundle_copy`).
+cuts and measures the gap join (:func:`assert_true_case` holds), but a section stored inverted is
+not confirmed as flipped from the images. Of the sizes tried (256, 384, 512 and 640 px), 640 px is
+the smallest where it is. (The faces of all of them are too small for the image fill.) So one
+640 px stack is made per test session and stitched twice, with and without sharing
+(:func:`shared_case`, :func:`plain_case`, registered in ``tests/conftest.py``), for the tests that
+need that check or the run a user would share. The other tests use the 256 px stack and its runs,
+also made once per session (:func:`small_stack`, :func:`small_case`,
+:func:`small_case_at_downscale_two`), and copies of its bundle (:func:`small_bundle_copy`).
+:func:`doubled_case` is the run with joins that are only possible.
 """
 
 from __future__ import annotations
@@ -28,20 +28,23 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from pandorica.io import volume
+from pandorica.io.amira import read_segmented_points, write_spatial_graph
 from pandorica.share import terms
 from pandorica.share._demo import (  # noqa: F401 (re-exported)
     N_SECTIONS,
+    SIZE,
     demo_consent,
-    demo_id_pairs,
+    demo_joins,
     demo_poses,
     gap_mt,
     make_demo_stack,
 )
 
-TRUE_SIZE = 640  # the smallest demo tried whose image pose step and contrast check succeed
+TRUE_SIZE = 640  # the smallest demo tried whose contrast check succeeds
 FORM_URL = "https://example.org/pandorica-upload"
 CONTACT = "cases@example.org"
 SECTIONS = [f"sec{k + 1:02d}" for k in range(N_SECTIONS)]
@@ -106,13 +109,21 @@ def _nothing():
     yield
 
 
+def demo_cuts(warps=(None, None), size: int = SIZE) -> list:
+    """The demo's cuts as ``export_stitched`` takes them: every true join sure, each cut with
+    its warp (``None``: none)."""
+    from tests.cut_maker import make_result
+
+    return [make_result(j, warp=w) for j, w in zip(demo_joins(size), warps, strict=True)]
+
+
 def assert_true_case(record: dict, size: int = TRUE_SIZE) -> None:
     """The run joined every cut with exactly the true pairs and measured the one gap join,
     so a test on it does not pass on an empty case."""
-    for k, iface in enumerate(record["interfaces"]):
-        want = {(m, 1, m, 0) for m, _, _ in demo_id_pairs(size)[k]}
-        got = {tuple(j) for j in iface["joins"]}
-        assert iface["chained"] and got == want, f"cut {k}: {len(got & want)} of {len(want)}"
+    for iface, joins in zip(record["interfaces"], demo_joins(size), strict=True):
+        got, want = {tuple(j) for j in iface["joins"]}, {tuple(j) for j in joins}
+        assert iface["placed"] and iface["chained"] and iface["possible"] == []
+        assert got == want, f"{iface['label']}: {len(got & want)} of {len(want)}"
     end = record["refine"]["end"]
     gap = gap_mt(size)
     join = [0, gap, 1, 2, gap, 0]
@@ -186,3 +197,58 @@ def small_bundle_copy(factory) -> Path:
     """A copy of :func:`small_case`'s bundle, under its own name, in a new folder."""
     bundle = small_case(factory).bundle
     return Path(shutil.copy2(bundle, factory.mktemp("small_bundle") / bundle.name))
+
+
+def change_graph(path, change) -> None:
+    """The Amira graph at ``path`` written again with its rows ``[id, x, y, z]`` changed by
+    ``change``."""
+    write_spatial_graph(str(path), change(read_segmented_points(str(path))))
+
+
+DOUBLED = (2, 3)  # the microtubules traced twice in the middle section of doubled_case
+
+
+def doubled_case(factory) -> Case:
+    """The 256 px stack with two microtubules (:data:`DOUBLED`) traced twice in its middle
+    section, the copies 40 Å aside, stitched with sharing and without the track clean-up (which
+    removes such copies). Each copy is as good a partner as the other, so at both cuts these two
+    have a possible join and no sure one. Read only."""
+
+    def twice(c):
+        copies = []
+        for n, m in enumerate(DOUBLED):
+            rows = c[c[:, 0] == m].copy()
+            rows[:, 0] = c[:, 0].max() + 1 + n
+            rows[:, 1] += 40.0
+            copies.append(rows)
+        return np.vstack([c, *copies])
+
+    def build(tmp):
+        folder = shutil.copytree(small_stack(factory), tmp / "in")
+        change_graph(folder / "sec02_spatialGraph.am", twice)
+        case = run_case(folder, tmp / "out", share=True, refine_tracks=False)
+        for iface, joins in zip(case.record()["interfaces"], demo_joins(), strict=True):
+            sure, possible = iface["joins"], [p["join"][0] for p in iface["possible"]]
+            assert possible == list(DOUBLED) and len(sure) == len(joins) - 2, iface
+        return case
+
+    return _once(factory, "doubled_case", build)
+
+
+# What run_stitch took up to 1.19.0 and does not take any more, as those runs recorded it.
+SETTINGS_1_19 = {"warp_tangent_weight": 0.4, "cut_vertical_jog_rho": None, "cpd_coarse": True}
+
+
+def record_of_1_19(record: dict) -> dict:
+    """``record`` as 1.19.0 wrote it: one group of joins at each cut, and what that version
+    noted instead of ``placed``, ``possible`` and ``seam``. A new dict."""
+    old = json.loads(json.dumps(record))
+    old["pandorica_version"] = "1.19.0"
+    for it in old["interfaces"]:
+        for key in ("placed", "possible", "seam"):
+            it.pop(key, None)
+        it["join_fit"] = {"along_ratio": 2.0, "depth_slope": 0.0, "offset_sd": 42.0}
+        it["warp"] = {"face_share": 0.0, "smoothing": 100.0}
+    if "refine" in old:
+        del old["refine"]["end"]["removed_possible"]
+    return old

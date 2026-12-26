@@ -23,6 +23,7 @@ from pandorica.stitch.refine.geometry import arc_lengths
 from pandorica.stitch.refine.settings import RefineSettings
 from pandorica.stitch.stitch import export_stitched
 from pandorica.stitch.transform.solver import make_pose
+from tests.cut_maker import make_result
 from tests.test_export_inverse import _Field
 
 S = RefineSettings()
@@ -30,9 +31,9 @@ _IDENTITY = make_pose(0.0, 0.0, 0.0, 1.0)
 REMOVED = "stitched_spatialGraph_removed.am"
 
 
-def _refine_merged(merged, rows, faces, chained, s, threshold_A, **finish):
+def _refine_merged(merged, rows, faces, sure_cuts, s, threshold_A, **finish):
     """End steps 1–6 on a stitched graph, as the command line runs them."""
-    return en.prepare_merged(merged, rows, faces, chained, s, threshold_A).finish(**finish)
+    return en.prepare_merged(merged, rows, faces, sure_cuts, s, threshold_A).finish(**finish)
 
 
 def _piece(pid, *corners, step=100.0):
@@ -64,15 +65,28 @@ def _dataset(*sections):
     return Dataset(folder="memory", sections=list(sections))
 
 
-def _export(ds, out, pairs, accepted=None, poses=None, **kw):
-    n = len(ds.sections)
+# Eight microtubules through every section: with their joins, chains may be joined across a
+# section the cut bounds. They stand far from everything else, and nothing ever changes them.
+OTHERS = [(pid, 1, pid, 0) for pid in range(100, 108)]
+
+
+def _add_others(ds):
+    """``ds`` with the pieces of :data:`OTHERS` in each section, as deep as its own pieces."""
+    for s in ds.sections:
+        z0, z1 = s.coords[:, 3].min(), s.coords[:, 3].max()
+        at = [(pid, 3000.0 * (pid - 100), -50000.0) for pid, *_ in OTHERS]
+        s.coords = np.vstack([s.coords, *(_piece(i, (x, y, z0), (x, y, z1)) for i, x, y in at)])
+    return ds
+
+
+def _export(ds, out, sure, poses=None, **kw):
+    """The export of ``ds`` with the joins ``sure`` (per cut, ``(lower, end, upper, end)``)."""
     return export_stitched(
         ds,
-        poses or [_IDENTITY] * n,
+        poses or [_IDENTITY] * len(ds.sections),
         str(out),
         write_volume=False,
-        interface_id_pairs=pairs,
-        interface_accepted=[True] * (n - 1) if accepted is None else accepted,
+        cuts=[make_result(joins) for joins in sure],
         **kw,
     )
 
@@ -81,6 +95,11 @@ def _edges(g):
     """Row slices of each edge of a spatial graph, in edge order."""
     stops = np.cumsum(g.num_edge_points)
     return [slice(a, b) for a, b in zip(np.r_[0, stops[:-1]], stops, strict=True)]
+
+
+def _own(g):
+    """The places of the edges that are none of :data:`OTHERS`, in edge order."""
+    return [k for k, e in enumerate(_edges(g)) if g.point_int_fields["PieceId"][e].max() < 100]
 
 
 def _record(out):
@@ -99,53 +118,66 @@ def _gap_stack():
     a = _piece(0, (0, 0, 0), (500, 0, 1650))
     b = _piece(0, (1000, 0, 0), (1500, 0, 1650))[::-1]
     far = _piece(0, (20000, 5000, 0), (20000, 5000, 1650))
-    return _dataset(_section(0, a), _section(1, far), _section(2, b))
+    return _add_others(_dataset(_section(0, a), _section(1, far), _section(2, b)))
 
 
 def test_two_chains_across_a_missing_section_become_one(tmp_path):
     out = tmp_path / "out"
-    written = _export(_gap_stack(), out, [[], []], refine=S)
+    ds = _gap_stack()
+    n_a = int((ds.sections[0].coords[:, 0] == 0).sum())
+    written = _export(ds, out, [OTHERS, OTHERS], refine=S)
     g = read_spatial_graph(written["graph"])
-    assert len(g.num_edge_points) == 2  # the joined chain and section 1's piece
-    edges = _edges(g)
+    own = _own(g)
+    assert len(own) == 2  # the joined chain and section 1's piece
+    assert len(g.num_edge_points) == 2 + len(OTHERS)
     sec = g.point_int_fields["SectionIdx"]
-    joined = next(e for e in edges if set(sec[e].tolist()) == {0, 2})
-    np.testing.assert_array_equal(g.edge_int_fields["GapJoins"], [1, 0])
-    np.testing.assert_array_equal(g.edge_int_fields["BreakJoins"], [0, 0])
+    joined = next(e for e in _edges(g) if set(sec[e].tolist()) == {0, 2})
+    np.testing.assert_array_equal(g.edge_int_fields["GapJoins"][own], [1, 0])
+    assert g.edge_int_fields["GapJoins"].sum() == 1 and not g.edge_int_fields["BreakJoins"].any()
     rj = g.point_int_fields["RefineJoin"]
     assert np.flatnonzero(rj).tolist() == np.flatnonzero(rj == 2).tolist()
     # The two joined points sit side by side: section 0's top end, then section 2's bottom.
     at = np.flatnonzero(rj == 2)
-    n_a = len(_gap_stack().sections[0].coords)
     assert at.tolist() == [joined.start + n_a - 1, joined.start + n_a]
     np.testing.assert_allclose(g.point_coordinates[at], [[500, 0, 1650], [1000, 0, 3300]])
     assert np.all(np.diff(g.point_coordinates[joined, 2]) > 0)  # one run, in path order
     np.testing.assert_array_equal(g.point_int_fields["AtJoint"][at], [1, 1])
-    assert g.edge_int_fields["NJoints"].tolist() == [1, 0]
+    assert g.edge_int_fields["NJoints"][own].tolist() == [1, 0]
     record = _record(out)
     assert record["refine"]["end"]["gap_joins"] == [[0, 0, 1, 2, 0, 1]]
     assert record["refine"]["settings"] == S.to_dict()
     assert record["refine"]["start"] is None
-    assert record["interfaces"][0]["joins"] == [] and record["interfaces"][1]["joins"] == []
+    assert [cut["joins"] for cut in record["interfaces"]] == [[list(j) for j in OTHERS]] * 2
     assert not (out / REMOVED).exists()
     log = Path(written["log"]).read_text()
     assert "gap joins 1" in log
 
 
-@pytest.mark.parametrize("accepted", [[True, False], [False, True]])
-def test_an_untrusted_cut_is_not_bridged(tmp_path, accepted):
-    written = _export(_gap_stack(), tmp_path / "out", [[], []], accepted=accepted, refine=S)
+@pytest.mark.parametrize("k", [0, 1])
+@pytest.mark.parametrize(
+    "cut",
+    [
+        make_result(placed=False),
+        # Placed, with one sure join too few: most of its ends are free, and two of them facing
+        # each other across the missing section are often of two microtubules.
+        make_result(OTHERS[1:]),
+    ],
+    ids=["not placed", "few sure joins"],
+)
+def test_an_untrusted_cut_is_not_bridged(tmp_path, k, cut):
+    cuts = [make_result(OTHERS), make_result(OTHERS)]
+    cuts[k] = cut
+    written = export_stitched(
+        _gap_stack(),
+        [_IDENTITY] * 3,
+        str(tmp_path / "out"),
+        write_volume=False,
+        cuts=cuts,
+        refine=S,
+    )
     g = read_spatial_graph(written["graph"])
-    assert len(g.num_edge_points) == 3
+    assert len(_own(g)) == 3
     assert not g.edge_int_fields["GapJoins"].any()
-    assert _record(tmp_path / "out")["refine"]["end"]["gap_joins"] == []
-
-
-@pytest.mark.parametrize("weak", [[14, None], [None, 14]])
-def test_a_cut_with_few_ends_joined_is_not_bridged(tmp_path, weak):
-    # Such a cut is connected, but most of its ends are free: two of them facing each other
-    # across it are often of two microtubules.
-    _export(_gap_stack(), tmp_path / "out", [[], []], refine=S, interface_weak=weak)
     assert _record(tmp_path / "out")["refine"]["end"]["gap_joins"] == []
 
 
@@ -172,7 +204,7 @@ def test_a_break_near_a_face_is_joined_at_the_end_on_free_chain_ends(tmp_path, c
     rep = st.refine_sections(ds, S, smooth=False)
     assert rep.break_joins == []
     rep.threshold_A = 1e9  # nothing moves
-    written = _export(ds, out, [[(0, 0, 1.0), (cut_piece, 1, 1.0)]], refine=S, refine_start=rep)
+    written = _export(ds, out, [[(0, 1, 0, 0), (cut_piece, 1, 1, 0)]], refine=S, refine_start=rep)
     end = _record(out)["refine"]["end"]
     assert end["break_joins"] == ([[0, 1, 1, 2, 0]] if joined else [])
     g = read_spatial_graph(written["graph"])
@@ -191,21 +223,35 @@ def test_a_break_near_a_face_is_joined_at_the_end_on_free_chain_ends(tmp_path, c
         assert at[1] == at[0] + 1
 
 
+def _flat_chains(*spans):
+    """One chain of 21 points along x per span ``(x0, x1)``, all in section 0: rows and facts."""
+    n = 21 * len(spans)
+    cid = np.repeat(np.arange(len(spans)), 21)
+    x = np.concatenate([np.linspace(x0, x1, 21) for x0, x1 in spans])
+    rows = en.RowInfo(section=0 * cid, piece=cid, row=np.arange(n), flags=0 * cid)
+    return np.column_stack([cid, x, np.zeros(n), np.full(n, 500.0)]), rows
+
+
+@pytest.mark.parametrize(
+    "held, joined",
+    [
+        ([], True),
+        ([(0, 20)], False),  # the end at the break may belong to another microtubule
+        ([(0, 0)], True),  # the far end of the same chain: the break is still free
+    ],
+)
+def test_an_end_with_a_possible_join_is_not_joined_across_a_break(held, joined):
+    merged, rows = _flat_chains((0, 2000), (2300, 4300))
+    run = en.prepare_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9, held=held)
+    _, _, report, _ = run.finish()
+    assert report.break_joins == ([[0, 0, 1, 1, 0]] if joined else [])
+
+
 def test_break_joins_at_the_end_follow_the_start_rule():
     # Three chains end in section 0 in a row along x, gaps 500 Å and 200 Å; chain 1 runs
     # backwards. The better join is made first; the three become one chain with the lowest
     # id, and the two pairs never close a ring.
-    def chain(cid, x0, x1, n=21):
-        x = np.linspace(x0, x1, n)
-        return np.column_stack([np.full(n, cid), x, np.zeros(n), np.full(n, 500.0)])
-
-    merged = np.vstack([chain(0, 0, 2000), chain(1, 4500, 2500), chain(2, 4700, 6700)])
-    rows = en.RowInfo(
-        section=np.zeros(63, dtype=int),
-        piece=np.repeat([0, 1, 2], 21),
-        row=np.arange(63),
-        flags=np.zeros(63, dtype=int),
-    )
+    merged, rows = _flat_chains((0, 2000), (4500, 2500), (4700, 6700))
     out, info, report, _ = _refine_merged(merged, rows, {0: (0.0, 1000.0)}, [], S, 1e9)
     assert report.break_joins == [[0, 1, 0, 2, 0], [0, 0, 1, 1, 1]]
     assert set(out[:, 0].tolist()) == {0.0}
@@ -233,13 +279,14 @@ def test_a_gap_join_never_bridges_a_traced_piece(tmp_path, x, z_top, bridged):
     n = _piece(1, (8000, 0, 0), (8000, 0, 2000))
     ds = _dataset(_section(0, m, n), _section(1, n, _piece(2, (x, 0, 0), (x, 0, z_top))))
     ds.sections.append(_section(2, m, n))
-    written = _export(ds, out, [[(1, 1, 0.0)], [(1, 1, 0.0)]], refine=S)
+    joins = [(1, 1, 1, 0), *OTHERS]
+    written = _export(_add_others(ds), out, [joins, joins], refine=S)
     end = _record(out)["refine"]["end"]
     assert end["gap_joins"] == ([[0, 0, 1, 2, 0, 0]] if bridged else [])
     assert end["overlaps"] == [] and end["short"] == []
     assert "removed" not in written
     g = read_spatial_graph(written["graph"])
-    assert len(g.num_edge_points) == (3 if bridged else 4)
+    assert len(_own(g)) == (3 if bridged else 4)
 
 
 def test_a_chain_along_a_gap_join_step_is_never_removed():
@@ -268,10 +315,11 @@ def test_a_chain_along_a_gap_join_step_is_never_removed():
 def test_a_chain_with_a_piece_in_the_missing_section_is_not_bridged(tmp_path):
     # Section 1's piece continues section 0's piece: their chain is not free at the cut.
     ds = _gap_stack()
-    ds.sections[1].coords = _piece(0, (500, 0, 0), (700, 0, 400))
-    written = _export(ds, tmp_path / "out", [[(0, 0, 1.0)], []], refine=S)
+    others = ds.sections[1].coords[ds.sections[1].coords[:, 0] >= 100]
+    ds.sections[1].coords = np.vstack([_piece(0, (500, 0, 0), (700, 0, 400)), others])
+    written = _export(ds, tmp_path / "out", [[(0, 1, 0, 0), *OTHERS], OTHERS], refine=S)
     g = read_spatial_graph(written["graph"])
-    assert len(g.num_edge_points) == 2
+    assert len(_own(g)) == 2
     assert not g.edge_int_fields["GapJoins"].any()
 
 
@@ -286,7 +334,7 @@ def test_a_200_A_chain_beside_another_is_removed_into_the_removed_graph(tmp_path
         _section(0, _piece(0, (0, 0, 0), (0, 0, 1650)), short),
         _section(1, _piece(0, (0, 0, 0), (0, 0, 1650))),
     )
-    written = _export(ds, out, [[(0, 0, 1.0)]], refine=S)
+    written = _export(ds, out, [[(0, 1, 0, 0)]], refine=S)
     g = read_spatial_graph(written["graph"])
     assert len(g.num_edge_points) == 1
     assert written["removed"] == str(out / REMOVED)
@@ -312,7 +360,7 @@ def test_an_isolated_200_A_chain_is_kept(tmp_path):
         _section(0, _piece(0, (0, 0, 0), (0, 0, 1650)), short),
         _section(1, _piece(0, (0, 0, 0), (0, 0, 1650))),
     )
-    written = _export(ds, out, [[(0, 0, 1.0)]], refine=S)
+    written = _export(ds, out, [[(0, 1, 0, 0)]], refine=S)
     g = read_spatial_graph(written["graph"])
     assert len(g.num_edge_points) == 2
     assert "removed" not in written
@@ -320,7 +368,10 @@ def test_an_isolated_200_A_chain_is_kept(tmp_path):
     assert end["short"] == []
     assert [e["pieces"] for e in end["short_kept"]] == [[[0, 1]]]
     assert end["short_kept"][0]["near_A"] == pytest.approx(5000.0)
-    assert "short chains 0 (1 kept, no track within 150 Å)" in Path(written["log"]).read_text()
+    assert (
+        "short chains 0 (1 kept: no track within 150 Å, or a possible join)"
+        in Path(written["log"]).read_text()
+    )
 
 
 def test_of_two_short_chains_side_by_side_the_shorter_goes():
@@ -353,7 +404,7 @@ def test_a_chain_lying_on_another_is_removed_with_its_join(tmp_path):
         _section(0, _piece(0, (0, 0, 0), (0, 0, 1650)), _piece(1, (50, 0, 800), (50, 0, 1650))),
         _section(1, _piece(0, (0, 0, 0), (0, 0, 1650)), _piece(1, (50, 0, 0), (50, 0, 800))),
     )
-    written = _export(ds, out, [[(0, 0, 1.0), (1, 1, 1.0)]], refine=S)
+    written = _export(ds, out, [[(0, 1, 0, 0), (1, 1, 1, 0)]], refine=S)
     g = read_spatial_graph(written["graph"])
     assert len(g.num_edge_points) == 1
     np.testing.assert_allclose(g.point_coordinates[:, 0], 0.0)
@@ -385,9 +436,9 @@ def test_a_chain_joined_across_a_gap_and_then_short_is_removed(tmp_path):
         _section(1, _piece(0, (40000, 0, 0), (42000, 0, 100))),
         _section(2, _piece(0, (60000, 0, 0), (60000, 0, 1000)), _piece(1, (0, 0, 0), (0, 0, 60))),
     )
-    written = _export(ds, out, [[], []], refine=S)
+    written = _export(_add_others(ds), out, [OTHERS, OTHERS], refine=S)
     g = read_spatial_graph(written["graph"])
-    assert len(g.num_edge_points) == 4
+    assert len(_own(g)) == 4
     assert not g.edge_int_fields["GapJoins"].any()
     r = read_spatial_graph(written["removed"])
     assert r.edge_int_fields["RemovedReason"].tolist() == [en.REASON_SHORT_CHAIN]
@@ -411,10 +462,11 @@ def test_a_chain_joined_across_a_gap_and_then_lying_on_another_is_removed(tmp_pa
         _section(1, _piece(0, (20000, 0, 0), (20000, 0, 1650))),
         _section(2, z, _piece(1, (50, 0, 0), (50, 0, 750))),
     )
-    written = _export(ds, out, [[], []], refine=S)
+    written = _export(_add_others(ds), out, [OTHERS, OTHERS], refine=S)
     g = read_spatial_graph(written["graph"])
-    assert len(g.num_edge_points) == 2
-    assert g.edge_int_fields["GapJoins"].tolist() == [1, 0]
+    own = _own(g)
+    assert len(own) == 2
+    assert g.edge_int_fields["GapJoins"][own].tolist() == [1, 0]
     r = read_spatial_graph(written["removed"])
     assert r.edge_int_fields["RemovedReason"].tolist() == [en.REASON_OVERLAP_CHAIN]
     end = _record(out)["refine"]["end"]
@@ -424,7 +476,7 @@ def test_a_chain_joined_across_a_gap_and_then_lying_on_another_is_removed(tmp_pa
     assert end["overlaps"][0]["on_pieces"] == [[0, 0], [2, 0]]
     assert end["short"] == []
     assert (
-        "joins in removed chains: 0 between sections, 1 made at the end"
+        "joins in removed chains: 0 between sections, 0 possible, 1 made at the end"
         in Path(written["log"]).read_text()
     )
 
@@ -449,7 +501,7 @@ def test_a_kink_near_a_joint_is_smoothed_and_flagged(tmp_path):
     ds, before, n0 = _kinked_chain()
     out = tmp_path / "out"
     written = _export(
-        ds, out, [[(0, 0, 1.0)]], refine=S, refine_start=st.StartReport(threshold_A=30.0)
+        ds, out, [[(0, 1, 0, 0)]], refine=S, refine_start=st.StartReport(threshold_A=30.0)
     )
     g = read_spatial_graph(written["graph"])
     pts = g.point_coordinates
@@ -470,7 +522,7 @@ def test_a_kink_near_a_joint_is_smoothed_and_flagged(tmp_path):
 
 def test_without_the_start_steps_the_end_measures_the_threshold(tmp_path):
     ds, *_ = _kinked_chain()
-    written = _export(ds, tmp_path / "out", [[(0, 0, 1.0)]], refine=S, refine_start=None)
+    written = _export(ds, tmp_path / "out", [[(0, 1, 0, 0)]], refine=S, refine_start=None)
     g = read_spatial_graph(written["graph"])
     moved = g.point_int_fields["Smoothed"] == 1
     assert moved[_NEAR] and not moved[_FAR]
@@ -517,7 +569,7 @@ def _mixed_stack():
         # short, starting 100 Å beside M (which crosses z 800 at x 1537.5): removed
         _piece(2, (1637.5, 0, 800), (1837.5, 0, 800)),
     )
-    return _dataset(s0, s1, s2)
+    return _add_others(_dataset(s0, s1, s2))
 
 
 @pytest.fixture(scope="module")
@@ -531,7 +583,8 @@ def mixed_export(tmp_path_factory):
     rep.threshold_A = 1e9  # nothing moves, so every point can be found in the input
     out = tmp_path_factory.mktemp("mixed") / "out"
     # M's piece at section 0's top face is piece 1.
-    written = _export(ds, out, [[(1, 0, 1.0)], [(0, 1, 1.0)]], refine=S, refine_start=rep)
+    sure = [[(1, 0, 0, 1), *OTHERS], [(0, 0, 1, 0), *OTHERS]]
+    written = _export(ds, out, sure, refine=S, refine_start=rep)
     return original, rep, out, written
 
 
@@ -581,8 +634,9 @@ def test_the_record_names_original_edges_and_ends(mixed_export):
     assert refine["end"]["gap_joins"] == [[0, 6, 0, 2, 0, 0]]
     assert refine["end"]["removed_with_chain"] == []
     assert [e["pieces"] for e in refine["end"]["short"]] == [[[2, 2]]]
-    assert record["interfaces"][0]["joins"] == [[1, 0, 0, 1]]
-    assert record["interfaces"][1]["joins"] == [[0, 0, 1, 0]]
+    others = [list(j) for j in OTHERS]
+    assert record["interfaces"][0]["joins"] == [[1, 0, 0, 1], *others]
+    assert record["interfaces"][1]["joins"] == [[0, 0, 1, 0], *others]
     r = read_spatial_graph(written["removed"])
     assert r.edge_int_fields["RemovedReason"].tolist() == [st.REASON_COPY, en.REASON_SHORT_CHAIN]
     log = Path(written["log"]).read_text()
@@ -609,7 +663,7 @@ def test_a_removed_copy_lands_on_its_kept_twin(tmp_path):
         tmp_path / "out",
         [[]],
         poses=[_IDENTITY, make_pose(2.0, 30.0, -20.0)],
-        warps=[_Field(_bend)],
+        image_warps=[_Field(_bend)],
         refine=S,
         refine_start=rep,
     )
@@ -649,9 +703,10 @@ def _scene():
     ds = _dataset(s0, s1, s2)
     kw = {
         "poses": [_IDENTITY, make_pose(2.0, 30.0, -20.0), make_pose(-1.0, -15.0, 25.0)],
-        "warps": [_Field(_bend), _Field(lambda xy: -0.5 * _bend(xy[:, ::-1]))],
+        "image_warps": [_Field(_bend), _Field(lambda xy: -0.5 * _bend(xy[:, ::-1]))],
     }
-    return ds, [[(0, 1, 1.0), (1, 0, 1.0)], [(1, 0, 1.0), (0, 1, 1.0)]], kw
+    sure = [[(0, 1, 1, 1), (1, 0, 0, 0)], [(1, 0, 0, 0), (0, 1, 1, 1)]]
+    return ds, sure, kw
 
 
 def _digest(written) -> tuple[str, str]:
@@ -664,10 +719,12 @@ def _digest(written) -> tuple[str, str]:
     return hashlib.sha1(graph).hexdigest(), hashlib.sha1(text).hexdigest()
 
 
-# Recorded with the export of 1.12.0 (before the end steps), on _scene().
+# Recorded with 1.20.0, on _scene(). The points, filaments and joins are to the bit those of
+# 1.12.0 (before the end steps); new are the label group of the joins, the joint angles in 3D,
+# and "placed", "possible" and "seam" in the record.
 _SCENE_DIGEST = (
-    "1d025db3053f5b426944a0b1fccc462673e8092d",
-    "e01e17fe8e035629bc2fc8227137495bd5f27365",
+    "9c5e479246962d7a83c5346a4070f5fc19c7cbc9",
+    "b24c6ff1dfe1f1b8015a2b9b197749cb99acfb55",
 )
 
 
@@ -675,9 +732,9 @@ _SCENE_DIGEST = (
 def plain_scene(tmp_path_factory):
     """The export of :func:`_scene` without refine, written once: its folder and files. The
     tests only read it."""
-    ds, pairs, kw = _scene()
+    ds, sure, kw = _scene()
     out = tmp_path_factory.mktemp("scene") / "plain"
-    return out, _export(ds, out, pairs, **kw)
+    return out, _export(ds, out, sure, **kw)
 
 
 def test_without_refine_the_output_is_unchanged(plain_scene):
@@ -689,11 +746,11 @@ def test_without_refine_the_output_is_unchanged(plain_scene):
 
 def test_with_refine_and_nothing_to_do_only_fields_are_added(tmp_path, plain_scene):
     plain_out, plain = plain_scene
-    ds, pairs, kw = _scene()
+    ds, sure, kw = _scene()
     refined = _export(
         ds,
         tmp_path / "refined",
-        pairs,
+        sure,
         refine=S,
         refine_start=st.StartReport(threshold_A=1e9),
         **kw,
@@ -725,31 +782,16 @@ def test_with_refine_and_nothing_to_do_only_fields_are_added(tmp_path, plain_sce
 
 
 # --------------------------------------------------------------------------- #
-# The record: guard actions; the unchained export; IMOD output
+# The record; the unchained export; IMOD output
 # --------------------------------------------------------------------------- #
-def test_the_record_carries_the_guard_where_it_acted(tmp_path):
-    # Each tip is named like the joins: [original edge, original end], the reference tips
-    # (even places) in section 0, the moving tips (odd places) in section 1. Section 0's piece
-    # 1 was merged at the start: its top end is the original edge 7's end 1.
-    ds, pairs, kw = _scene()
+def test_the_record_names_a_possible_join_by_its_original_ends(tmp_path):
+    # Section 0's piece 1 was merged at the start: its end at the cut is edge 7's end 1.
+    ds, sure, kw = _scene()
     ds.sections[0].refine_origin = {(1, 0): (7, 1), (1, 1): (1, 1)}
-    guard = [
-        {
-            "swapped": [[np.int64(1), 0, 0, 1]],
-            "reassigned": [[0, 0, 2, 1]],
-            "refused": [[2, 1], [3, 0]],
-        },
-        {"swapped": [], "reassigned": [], "refused": []},
-    ]
-    _export(ds, tmp_path / "out", pairs, interface_guard=guard, **kw)
-    interfaces = _record(tmp_path / "out")["interfaces"]
-    assert interfaces[0]["guard"] == {
-        "swapped": [[[7, 1], [0, 0], [0, 1], [1, 1]]],
-        "reassigned": [[[0, 1], [0, 0], [2, 1], [1, 1]]],
-        # Piece 3 is a single point: no tip at the face, so its end is unknown.
-        "refused": [[[2, 1], [1, 1]], [[3, None], [0, 0]]],
-    }
-    assert "guard" not in interfaces[1]
+    cuts = [make_result(sure[0][:1], [((1, 0, 0, 0), 2, "x")]), make_result(sure[1])]
+    written = export_stitched(ds, output_dir=str(tmp_path), write_volume=False, cuts=cuts, **kw)
+    (possible,) = json.loads(Path(written["record"]).read_text())["interfaces"][0]["possible"]
+    assert possible["join"] == [7, 1, 0, 0]
 
 
 def test_refine_is_skipped_when_the_graph_is_not_chained(tmp_path):
@@ -776,7 +818,7 @@ def test_with_imod_output_removed_tracks_are_only_listed(tmp_path):
         ),
         _section(1, _piece(0, (0, 0, 0), (0, 0, 1650)), graph_format="imod"),
     )
-    written = _export(ds, out, [[(0, 0, 1.0)]], refine=S)
+    written = _export(ds, out, [[(0, 1, 0, 0)]], refine=S)
     assert written["graph"].endswith(".mod")
     assert "removed" not in written and not (out / REMOVED).exists()
     assert len(_record(out)["refine"]["end"]["short"]) == 1

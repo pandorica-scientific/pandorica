@@ -148,36 +148,15 @@ def test_moved_equals_moving_one_end_at_a_time(pose):
     )
 
 
-def test_index_of_finds_each_id():
-    ends = face_endpoints(_random_graph(np.random.default_rng(7)), "top")
-    rows = [len(ends) - 1, 0, len(ends) // 2]
-    np.testing.assert_array_equal(ends.index_of(ends.ids[rows]), rows)
-
-
-def test_index_of_an_unknown_id_raises():
-    ends = face_endpoints(_random_graph(np.random.default_rng(8)), "top")
-    with pytest.raises(KeyError):
-        ends.index_of([-1])
-
-
-def test_with_xy_replaces_only_the_in_plane_position():
-    ends = face_endpoints(_random_graph(np.random.default_rng(9)), "top")
-    xy = ends.xy + 10.0
-    out = ends.with_xy(xy)
-    np.testing.assert_array_equal(out.xy, xy)
-    np.testing.assert_array_equal(out.pos[:, 2], ends.pos[:, 2])
-    np.testing.assert_array_equal(out.dir, ends.dir)
-
-
 def _all_arrays(ends: FaceEnds):
-    names = ("ids", "end", "pos", "dir", "zgap", "xy", "trace")
+    names = ("ids", "end", "pos", "dir", "zgap", "xy")
     return {name: getattr(ends, name) for name in names}
 
 
 def test_face_ends_cannot_be_changed_in_place():
     # ``xy`` is cached from ``pos``: a write to ``pos`` would leave it stale. What is made from
     # the ends (``moved`` and the rest) are new ends; the ends stay as they were.
-    ends = face_endpoints(_random_graph(np.random.default_rng(3), n_mt=20), "top", with_trace=True)
+    ends = face_endpoints(_random_graph(np.random.default_rng(3), n_mt=20), "top")
     with pytest.raises(FrozenInstanceError):
         ends.pos = ends.pos.copy()
     before = {name: array.copy() for name, array in _all_arrays(ends).items()}
@@ -185,7 +164,6 @@ def test_face_ends_cannot_be_changed_in_place():
         "face_endpoints": ends,
         "take": ends.take([2, 0]),
         "moved": ends.moved(make_pose(10.0, 5.0, -3.0)),
-        "with_xy": ends.with_xy(ends.xy + 1.0),
         "pickled": pickle.loads(pickle.dumps(ends)),
         # Protocol 5 keeps a read-only array read-only by itself; these two need __reduce__.
         "pickled with protocol 4": pickle.loads(pickle.dumps(ends, protocol=4)),
@@ -206,3 +184,10 @@ def test_face_ends_keep_their_own_copy_of_the_given_arrays():
     assert ends.xy[0, 0] == 0.0
     pos[0, 0] = 1.0  # the caller's array stays theirs and writable; the ends do not change
     assert ends.pos[0, 0] == 0.0 and ends.xy[0, 0] == 0.0
+
+
+def test_a_piece_with_both_ends_at_one_height_offers_a_different_end_to_each_face():
+    """No end is ever offered at two cuts, so none can be joined twice."""
+    flat = np.array([[7, 0.0, 0.0, 50.0], [7, 100.0, 0.0, 60.0], [7, 200.0, 0.0, 50.0]])
+    assert face_endpoints(flat, "top").end.tolist() == [1]
+    assert face_endpoints(flat, "bottom").end.tolist() == [0]

@@ -11,23 +11,19 @@ import os
 import subprocess
 import sys
 import textwrap
+from itertools import pairwise
 
 import numpy as np
 import pytest
 
 from pandorica.stitch import image_warp as iw
 from pandorica.stitch.dataset import Dataset, Section
-from pandorica.stitch.pipeline import core, parallel as par
-from pandorica.stitch.pipeline.stitcher import stitch_sections
-from pandorica.stitch.transform.solver import (
-    IDENTITY,
-    compose_poses,
-    linear_part,
-    make_pose,
-    pose_from_matrix,
-)
+from pandorica.stitch.cuts import stitch_sections
+from pandorica.stitch import parallel as par
+from pandorica.stitch.transform.solver import IDENTITY, compose_poses, invert_pose
+from tests.cut_maker import make_pictures
 from tests.rounding import EXACT, assert_same_values
-from tests.test_warps_to_coarse import _coarse_chain, _stack, _wavy
+from tests.test_cuts import _stack
 
 
 def _square(x):
@@ -100,55 +96,35 @@ def _same_field(x, y, grid):
     assert np.array_equal(d1, d2) if EXACT else np.allclose(d1, d2, rtol=1e-6, atol=1e-6)
 
 
-def _same_interfaces(a, b):
-    grid = np.random.default_rng(3).uniform(-3000.0, 3000.0, (64, 2))
-    assert len(a) == len(b)
-    for x, y in zip(a, b, strict=True):
-        assert x.id_pairs == y.id_pairs
-        assert (x.warp.accepted, x.warp.smoothing) == (y.warp.accepted, y.warp.smoothing)
-        for name in ("coarse", "relative", "confidence", "qc"):
+def _faces_of(poses):
+    """Pictures of the faces of a stack whose sections lie at ``poses``."""
+    cuts = [
+        make_pictures(compose_poses(invert_pose(a), b), seed=k, size_A=20000.0)
+        for k, (a, b) in enumerate(pairwise(poses))
+    ]
+    tops, bottoms = [c[0] for c in cuts] + [None], [None] + [c[1] for c in cuts]
+    return [(top, bottom, 100.0) for top, bottom in zip(tops, bottoms, strict=True)]
+
+
+@pytest.mark.parametrize("with_faces", [False, True])
+def test_the_stitch_is_the_same_with_workers(with_faces):
+    coords, poses = _stack(n=60, turns=(0.0, 10.0, 25.0))  # small turns: the pictures overlap
+    faces = _faces_of(poses) if with_faces else None
+    one = stitch_sections(coords, faces)
+    assert all(c.placed and not c.few for c in one.cuts) and all(
+        (c.placement.pictures > 0) == with_faces for c in one.cuts
+    )
+    with par.cut_pool(2) as pool:
+        two = stitch_sections(coords, faces, pool=pool)
+        assert pool.worker_pids()  # the workers started: the cuts went to them
+    _same(one.poses, two.poses, "poses")
+    grid = np.random.default_rng(3).uniform(0.0, 20000.0, (64, 2))
+    for x, y in zip(one.cuts, two.cuts, strict=True):
+        assert (x.sure, x.possible, x.ends) == (y.sure, y.possible, y.ends)
+        assert (x.warp.accepted, x.warp.smoothing) == (True, y.warp.smoothing)
+        for name in ("placement", "pose", "law", "spread"):
             _same(getattr(x, name), getattr(y, name), name)
-        _same(x.warp.certificate, y.warp.certificate, "certificate")
         _same_field(x.warp, y.warp, grid)
-
-
-def test_warp_stage_is_the_same_with_workers():
-    gt = _coarse_chain(4)
-    coords = _stack(gt, m=30, seed=5, residual=_wavy, spread=(60.0, 60.0))
-    one = core.register_warps_to_coarse(coords, gt)
-    with par.cut_pool(2) as pool:
-        two = core.register_warps_to_coarse(coords, gt, pool=pool)
-    _same_interfaces(one.interfaces, two.interfaces)
-
-
-def test_mt_only_register_is_the_same_with_workers():
-    gt = _coarse_chain(4)
-    coords = _stack(gt, m=30, seed=6, residual=_wavy, spread=(60.0, 60.0))
-    one = core.register_section_stack(coords, [0.5, 0.5, 0.5])
-    with par.cut_pool(2) as pool:
-        two = core.register_section_stack(coords, [0.5, 0.5, 0.5], pool=pool)
-    _same_interfaces(one.interfaces, two.interfaces)
-    _same(one.poses, two.poses, "poses")
-
-
-def test_stitch_with_a_correction_is_the_same_with_workers():
-    # An overfit stretch on section 2 that the scale check drops: the main pass, the rescue
-    # check, the scale check and the re-warp of the changed cuts all run.
-    gt = _coarse_chain(4)
-    coords = _stack(gt, m=45, seed=5, spread=(60.0, 60.0))
-    R, t = linear_part(gt[2]), np.array([gt[2].tx, gt[2].ty])
-    S, c0 = np.diag([1.16, 0.97]), np.array([5000.0, 0.0])
-    bad = [gt[0], gt[1], pose_from_matrix(R @ S, R @ ((np.eye(2) - S) @ c0) + t)]
-    bad.append(gt[3])
-
-    one = stitch_sections(coords, coarse_poses=bad, workers=1)
-    two = stitch_sections(coords, coarse_poses=bad, workers=2)
-    assert one.scale_gates or one.rescues
-    _same(one.rescues, two.rescues, "rescues")
-    _same(one.scale_gates, two.scale_gates, "scale_gates")
-    _same(one.refits, two.refits, "refits")
-    _same(one.poses, two.poses, "poses")
-    _same_interfaces(one.base.interfaces, two.base.interfaces)
 
 
 def _texture(size, seed):
@@ -207,7 +183,7 @@ def test_an_unguarded_script_stops_with_the_fix_named(tmp_path):
     script = tmp_path / "unguarded.py"
     script.write_text(textwrap.dedent("""
             import os
-            from pandorica.stitch.pipeline.parallel import cut_pool
+            from pandorica.stitch.parallel import cut_pool
 
             with cut_pool(2) as pool:
                 print(pool.map(os.getpid, [(), (), ()]))
@@ -247,7 +223,7 @@ import os
 SEEN = {k: os.environ.get(k) for k in %r}  # when the worker loads this script, numpy too
 import numpy  # noqa: E402,F401
 
-from pandorica.stitch.pipeline.parallel import cut_pool  # noqa: E402
+from pandorica.stitch.parallel import cut_pool  # noqa: E402
 
 
 def seen():
@@ -291,97 +267,6 @@ def test_workers_stay_within_the_windows_limit(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     with par.cut_pool(100) as pool:
         assert pool.workers == 61
-
-
-def _fails_on_the_second_cut(real):
-    calls = []
-
-    def fn(*args):
-        calls.append(1)
-        if len(calls) == 2:
-            raise ValueError("no matches")
-        return real(*args)
-
-    return fn
-
-
-@pytest.mark.parametrize("image_coarse", [True, False])
-def test_a_failing_cut_is_named_by_its_sections(monkeypatch, image_coarse):
-    # The fill and the log name a cut "s1->s2"; the alignment names it the same way.
-    gt = _coarse_chain(3)
-    coords = _stack(gt, m=30, seed=5, spread=(60.0, 60.0))
-    stage = "_warp_cut" if image_coarse else "_register_cut"
-    monkeypatch.setattr(core, stage, _fails_on_the_second_cut(getattr(core, stage)))
-    with pytest.raises(ValueError, match="no matches") as err:
-        stitch_sections(
-            coords,
-            coarse_poses=gt if image_coarse else None,
-            section_names=["s0", "s1", "s2"],
-            workers=1,
-        )
-    assert "in s1->s2" in err.value.__notes__
-
-
-@pytest.mark.parametrize(
-    "stage",
-    [
-        "stitch_sections",
-        "register_section_stack",
-        "register_warps_to_coarse",
-        "warp_cuts",
-        "rescue_coarse_poses",
-        "gate_coarse_scale",
-        "refit_placements",
-    ],
-)
-def test_section_names_must_name_every_section(stage):
-    gt = _coarse_chain(3)
-    coords = _stack(gt, m=30, seed=5, spread=(60.0, 60.0))
-    names = ["s0", "s1"]
-    calls = {
-        "stitch_sections": lambda: stitch_sections(coords, coarse_poses=gt, section_names=names),
-        "register_section_stack": lambda: core.register_section_stack(
-            coords, [0.0, 0.0], section_names=names
-        ),
-        "register_warps_to_coarse": lambda: core.register_warps_to_coarse(
-            coords, gt, section_names=names
-        ),
-        "warp_cuts": lambda: core.warp_cuts(
-            coords, gt, [0], core.CutSettings(), section_names=names
-        ),
-        "rescue_coarse_poses": lambda: core.rescue_coarse_poses(
-            coords, gt, [1.0, 1.0], section_names=names
-        ),
-        "gate_coarse_scale": lambda: core.gate_coarse_scale(coords, gt, section_names=names),
-        "refit_placements": lambda: core.refit_placements(
-            coords, gt, [None, None], (), section_names=names
-        ),
-    }
-    with pytest.raises(ValueError, match="2 section names for 3 sections"):
-        calls[stage]()
-
-
-def test_the_re_warp_after_a_rescue_names_its_cuts(monkeypatch):
-    from pandorica.stitch.pipeline import stitcher
-
-    seen = []
-    real = stitcher.warp_cuts
-
-    def spy(*args, **kwargs):
-        seen.append(args[6] if len(args) > 6 else kwargs.get("section_names"))
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(stitcher, "warp_cuts", spy)
-    # The rescue's decision is replaced by one that corrects the cut: on this dense synthetic
-    # cloud a wrong pose keeps most ends joined, so no real decision is certain to change it.
-    gt = _coarse_chain(2)
-    coords = _stack(gt, m=40, seed=7)
-    bad = [gt[0], compose_poses(gt[1], make_pose(90.0))]
-    fixed = core.Rescue(0, 90.0, float(gt[1].angle), 0.1, 1.0, None)
-    monkeypatch.setattr(stitcher, "rescue_coarse_poses", lambda *a, **k: (list(gt), [fixed]))
-    kw = {"coarse_poses": bad, "section_names": ["a", "b"], "workers": 1}
-    assert stitch_sections(coords, **kw).rescues == [fixed]
-    assert seen == [["a", "b"]]
 
 
 def test_a_pool_lists_its_worker_processes_while_it_is_open():

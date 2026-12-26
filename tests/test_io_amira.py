@@ -242,3 +242,286 @@ def test_binary_graph_layout_matches_amira(tmp_path):
     raw = Path(p).read_bytes()
     assert b"# Data section follows\n@1\n" in raw and raw.endswith(b"\n")
     assert amira.read_segmented_points(p).shape == (12, 4)
+
+
+# --------------------------------------------------------------------------- #
+# label groups: names and colours for nodes, points and segments
+# --------------------------------------------------------------------------- #
+_KMT = amira.LabelGroup(
+    {"Pole1": (1, (1.0, 0.0, 0.0)), "Pole2": (2, (0.0, 0.0, 0.900000035762787))},
+    color=(0.8, 0.8, 0.800000011920929),
+)
+
+
+def _graph():
+    """Three microtubules of four points; the third starts at the last node of the first."""
+    g = amira.SpatialGraph.from_segmented_points(_three_mts())
+    g.edge_connectivity[2, 0] = 1
+    return g
+
+
+def _written(tmp_path, graph, binary):
+    path = str(tmp_path / "g.am")
+    amira.write_spatial_graph(path, graph, binary=binary)
+    header = Path(path).read_bytes().split(b"# Data section follows")[0].decode("iso-8859-1")
+    return amira.read_spatial_graph(path), header
+
+
+@pytest.mark.parametrize("binary", [True, False])
+@pytest.mark.parametrize(
+    "scope, field, values",
+    [
+        ("nodes", "vertex_int_fields", [0, 1, 0, 2, 0, 0]),
+        ("segments", "edge_int_fields", [0, 2, 1]),
+        ("points", "point_int_fields", [1, 1, 0, 0] + [0, 2, 2, 2] + [0] * 4),
+    ],
+)
+def test_nodes_segments_and_points_can_each_have_a_label(tmp_path, binary, scope, field, values):
+    plain = _graph()
+    labelled = plain.with_labels("KMT", _KMT, **{scope: values})
+    assert not plain.label_groups and not getattr(plain, field)  # the graph itself stays as it is
+    back, header = _written(tmp_path, labelled, binary)
+    every = ("vertex_int_fields", "edge_int_fields", "point_int_fields")
+    assert {f: getattr(back, f)["KMT"].tolist() for f in every if getattr(back, f)} == {
+        field: values
+    }
+    # As Amira writes a label group itself.
+    block = """
+    KMT {
+        Pole1 {
+            Color 1 0 0,
+            Id 1
+        }
+        Pole2 {
+            Color 0 0 0.900000035762787,
+            Id 2
+        }
+        Id 0,
+        Color 0.8 0.8 0.800000011920929
+    }
+"""
+    assert header.count(block) == 1
+
+
+def test_a_label_can_go_on_an_entire_segment(tmp_path):
+    graph = _graph().with_labels("KMT", _KMT, segments=[1, 0, 0], whole=True)
+    back, header = _written(tmp_path, graph, True)
+    assert back.edge_int_fields["KMT"].tolist() == [1, 0, 0]
+    assert back.point_int_fields["KMT"].tolist() == [1] * 4 + [0] * 8
+    # Its two nodes, also the one that the third segment, without a label, shares.
+    assert back.vertex_int_fields["KMT"].tolist() == [1, 1, 0, 0, 0, 0]
+    assert header.count("\n    KMT {\n") == 1
+
+    # A node between two labels has neither.
+    graph = _graph().with_labels("KMT", _KMT, segments=[1, 0, 2], whole=True)
+    assert graph.vertex_int_fields["KMT"].tolist() == [1, 0, 0, 0, 0, 2]
+
+
+def test_a_graph_can_have_several_label_groups_beside_its_other_fields(tmp_path):
+    graph = _graph()
+    graph.edge_int_fields["NJoints"] = np.array([0, 2, 5])
+    seen = amira.LabelGroup({"Seen": (7, (0.0, 1.0, 0.0))})
+    graph = graph.with_labels("KMT", _KMT, segments=[1, 0, 2], nodes=[1, 1, 0, 0, 0, 2])
+    graph = graph.with_labels("Review", seen, segments=[7, 0, 0])
+    back, header = _written(tmp_path, graph, True)
+    assert {k: v.tolist() for k, v in back.edge_int_fields.items()} == {
+        "NJoints": [0, 2, 5],
+        "KMT": [1, 0, 2],
+        "Review": [7, 0, 0],
+    }
+    assert "\n    KMT {\n        Pole1 {" in header and "\n    Review {\n        Seen {" in header
+    assert "\n    NJoints {\n" not in header  # numbers, not labels
+
+
+@pytest.mark.parametrize(
+    "labels, message",
+    [
+        ({}, "nodes, segments or points"),
+        ({"segments": [0, 3, 0]}, "'KMT': no label has the value 3"),
+        ({"segments": [0, 1]}, "'KMT': 2 labels for 3 segments"),
+        ({"points": [0.5] * 12}, "'KMT': labels are whole numbers"),
+        ({"points": [1] * 12, "whole": True}, "an entire segment"),
+        ({"segments": [1] * 3, "nodes": [1] * 6, "whole": True}, "an entire segment"),
+    ],
+)
+def test_labels_that_do_not_fit_are_refused(labels, message):
+    with pytest.raises(ValueError, match=message):
+        _graph().with_labels("KMT", _KMT, **labels)
+
+
+@pytest.mark.parametrize("binary", [True, False])
+def test_the_labels_a_graph_came_with_keep_their_names_and_colours(tmp_path, binary):
+    """Read it, add a group, write it: what was labelled before is still named."""
+    path = str(tmp_path / "in.am")
+    graph = _graph().with_labels("KMT", _KMT, segments=[1, 0, 2], nodes=[0] * 5 + [1])
+    amira.write_spatial_graph(path, graph, binary=binary)
+    read = amira.read_spatial_graph(path)
+    assert read.label_groups == {"KMT": _KMT}
+    seen = amira.LabelGroup({"Seen": (1, (0.0, 1.0, 0.0))})
+    back, _ = _written(tmp_path, read.with_labels("Review", seen, points=[1] * 12), binary)
+    assert back.label_groups == {"KMT": _KMT, "Review": seen}
+    # A group whose field is taken out goes with it.
+    del read.edge_int_fields["KMT"], read.vertex_int_fields["KMT"]
+    back, header = _written(tmp_path, read, binary)
+    assert not back.label_groups and "KMT" not in header
+
+
+def test_label_groups_as_amira_writes_them_are_read(tmp_path):
+    """With labels inside labels, names with a hyphen, and colours in Amira's own code as well."""
+    path = tmp_path / "g.am"
+    amira.write_spatial_graph(str(path), _graph().with_labels("KMT", _KMT, segments=[1, 0, 2]))
+    ours = """        Pole1 {
+            Color 1 0 0,
+            Id 1
+        }
+"""
+    theirs = """        Centrosome-0 {
+            Color 0.800000011920929 0.5 0,
+            &Color "AAAAAwAAACYAP/AAAAAA==",
+            Id 1,
+            Inner {
+                Color 0 1 0,
+                Id 4
+            }
+        }
+        "No value" {
+            Color 0 1 0
+        }
+        Twice {
+            Id 1
+        }
+        "Two words" {
+            Color 1 0 .,
+            Id 9
+        }
+        Bright {
+            Color 255 0 0,
+            Id 10
+        }
+        Large {
+            Id 2147483648
+        }
+        Other {
+            Id 5,
+            Inner {
+                Id 6
+            }
+        }
+        {
+            Id 7
+        }
+"""
+    text = path.read_text(encoding="iso-8859-1")
+    assert text.count(ours) == 1
+    unused = "    Gone {\n        Label0 {\n            Id 1\n        }\n    }\n    KMT {\n"
+    text = text.replace(ours, theirs).replace("\n    KMT {\n", f"\n{unused}")
+    path.write_text(text, encoding="iso-8859-1")
+    groups = amira.read_spatial_graph(str(path)).label_groups
+    assert list(groups) == ["KMT"]  # a group without a field labels nothing
+    group = groups["KMT"]
+    assert group.color == _KMT.color
+    assert group.labels == {
+        "Inner": (4, (0.0, 1.0, 0.0)),
+        "Centrosome-0": (1, (0.800000011920929, 0.5, 0.0)),
+        "Two_words": (9, (1.0, 0.0, 0.0)),
+        "Bright": (10, (1.0, 0.0, 0.0)),
+        "Other_Inner": (6, (1.0, 0.0, 0.0)),
+        "Other": (5, (1.0, 0.0, 0.0)),
+        "_": (7, (1.0, 0.0, 0.0)),
+        "Pole2": (2, (0.0, 0.0, 0.900000035762787)),
+    }
+
+
+def _header_with(tmp_path, block):
+    """A graph with the label group KMT whose labels are the text ``block``."""
+    path = tmp_path / "h.am"
+    graph = _graph().with_labels("KMT", amira.LabelGroup({}), segments=[0] * 3)
+    amira.write_spatial_graph(str(path), graph)
+    text = path.read_text(encoding="iso-8859-1")
+    assert text.count("    KMT {\n        Id 0,") == 1
+    text = text.replace("    KMT {\n        Id 0,", f"{block}\n        Id 0,")
+    path.write_text(text, encoding="iso-8859-1")
+    return amira.read_spatial_graph(str(path)).label_groups
+
+
+def test_labels_of_the_same_name_in_different_branches_all_stay(tmp_path):
+    leaf = "Fibers {{\n Label0 {{\n Id {} \n }}\n }}"
+    poles = "\n".join(f"Pole{i} {{\n {leaf.format(i)}\n }}" for i in (1, 2, 3))
+    groups = _header_with(tmp_path, f"    KMT {{\n{poles}")
+    assert sorted(v for v, _ in groups["KMT"].labels.values()) == [1, 2, 3]
+    clash = "A_X {\n Id 1\n }\n X {\n Id 2\n }\n A {\n X {\n Id 4\n }\n Id 3\n }"
+    groups = _header_with(tmp_path, f"    KMT {{\n{clash}")
+    assert {name: v for name, (v, _) in groups["KMT"].labels.items()} == {
+        "A_X": 1,
+        "X": 2,
+        "A_X_4": 4,
+        "A": 3,
+    }
+
+
+def test_text_with_braces_hides_no_label_group(tmp_path):
+    path = str(tmp_path / "g.am")
+    graph = _graph().with_labels("KMT", _KMT, segments=[1, 0, 2])
+    amira.write_spatial_graph(path, graph, history=["{", '"a": 1', "}", 'half a "quote'])
+    assert amira.read_spatial_graph(path).label_groups == {"KMT": _KMT}
+    state = '    History {\n        State "create {\n  set \\"a\\" {\n  done"\n    }\n    KMT {'
+    assert list(_header_with(tmp_path, state)) == ["KMT"]
+
+
+def test_a_label_group_without_labels_stays_one(tmp_path):
+    green = amira.LabelGroup({}, color=(0.0, 1.0, 0.0))
+    graph = _graph().with_labels("Empty", green, nodes=[0] * 6)
+    back, header = _written(tmp_path, graph, True)
+    assert back.label_groups == {"Empty": green} and "Label0" not in header
+
+
+def test_the_graph_with_labels_shares_no_field_list_with_the_first():
+    first = _graph()
+    second = first.with_labels("KMT", _KMT, nodes=[1] * 6)
+    second.edge_int_fields["N"] = np.zeros(3, int)
+    assert not first.edge_int_fields and not first.label_groups
+
+
+def test_a_header_that_cannot_be_written_leaves_the_file_whole(tmp_path):
+    path = tmp_path / "g.am"
+    amira.write_spatial_graph(str(path), _graph())
+    before = path.read_bytes()
+    with pytest.raises(UnicodeEncodeError):
+        amira.write_spatial_graph(str(path), _graph(), history=["Mikrotubuł"])
+    assert path.read_bytes() == before
+
+
+def test_names_and_values_of_a_label_group_are_checked():
+    graph = _graph().with_labels("KMT", _KMT, segments=[1, 0, 0])
+    with pytest.raises(ValueError, match="already has a field 'KMT'"):
+        graph.with_labels("KMT", _KMT, points=[1] * 12)
+    graph.point_float_fields["thickness"] = np.ones(12)
+    with pytest.raises(ValueError, match="already has a field 'thickness'"):
+        graph.with_labels("thickness", _KMT, points=[1] * 12)
+    for name in ("K-fibers", "NumEdgePoints", "Units"):
+        with pytest.raises(ValueError, match=f"'{name}'"):
+            graph.with_labels(name, _KMT, segments=[1, 0, 0])
+
+
+_RED = (1.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        {"A b": (1, _RED)},
+        {"Mikrotubuł": (1, _RED)},
+        {"A": (1, _RED), "B": (1, _RED)},
+        *({"A": (value, _RED)} for value in (0, -1, 1.5, True, 2**31)),
+        *({"A": (1, c)} for c in ((1, 0), (1, 0, 0, 1), (255, 0, 0), (1, 0, float("nan")))),
+    ],
+)
+def test_a_label_group_that_amira_could_not_hold_is_refused(labels):
+    with pytest.raises(ValueError, match="label"):
+        amira.LabelGroup(labels)
+
+
+def test_the_colour_of_no_label_is_checked_too():
+    with pytest.raises(ValueError, match="colour"):
+        amira.LabelGroup({}, color=(0, 0, 2))
+    assert amira.LabelGroup({"A": (np.int64(3), (1, 0, 0))}).labels["A"][0] == 3

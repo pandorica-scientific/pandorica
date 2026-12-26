@@ -12,6 +12,7 @@ import io
 import json
 import shutil
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,7 +24,7 @@ from pandorica.io.amira import read_spatial_graph
 from pandorica.io.mrc import LazyMrcVolume
 from pandorica.io.volume import recording
 from pandorica.share import capture as cp
-from pandorica.share._demo import demo_id_pairs, demo_poses, make_demo_stack
+from pandorica.share._demo import demo_joins, demo_poses, make_demo_stack
 from pandorica.share.bundle import Bundle, BundleWriter
 from pandorica.share.capture import (
     ExportGeometry,
@@ -40,12 +41,13 @@ from pandorica.share.capture import (
     source_footprint,
 )
 from pandorica.share.errors import MissingBundleData
-from pandorica.share.terms import Consent
+from pandorica.share.terms import Consent, terms_text
 from pandorica.stitch import stitch as st
 from pandorica.stitch.dataset import graph_output_format, load_dataset
 from pandorica.stitch.refine.settings import RefineSettings
 from pandorica.stitch.transform.solver import IDENTITY, invert_pose, make_pose
-from tests.share_helpers import small_stack
+from tests.cut_maker import make_result
+from tests.share_helpers import demo_cuts, small_stack
 from tests.test_export_inverse import _Field
 
 CONSENT = Consent(terms_version=1, answer="yes", agreed_at="2026-12-14T10:00:00")
@@ -116,7 +118,7 @@ def _rows(*chains):
     return np.array(rows, dtype=float), np.array(secs)
 
 
-def test_seam_end_boxes_are_the_inspectors_crop_around_free_ends_near_a_seam():
+def test_seam_end_boxes_lie_around_the_free_ends_near_a_seam():
     rows, secs = _rows(
         # crosses the seam: its points beside the seam are not ends, its ends lie 1200 Å away
         (0, 1000.0, 1000.0, [(0, 0), (400, 0), (800, 0), (1175, 0), (1225, 1), (2400, 1)]),
@@ -125,9 +127,9 @@ def test_seam_end_boxes_are_the_inspectors_crop_around_free_ends_near_a_seam():
         (3, 500.0, 500.0, [(1190, 0)]),  # one point: the writer drops it, it is no end
     )
     seams = find_seams(rows, secs)
-    assert seams == [(1200.0, 0, 1)]  # midway between 1175 and 1225, as the inspector finds
+    assert seams == [(1200.0, 0, 1)]  # midway between 1175 and 1225
     exact = seam_end_boxes(rows, [1200.0], PX, widen_A=0.0)
-    # the inspector's crop: centre rounded, ±1000 Å across, ±1500 Å in depth, hi + 1
+    # centre rounded, ±1000 Å across, ±1500 Å in depth, hi + 1
     assert [(tuple(lo), tuple(hi)) for lo, hi in exact] == [
         ((-24, 0, 80), (97, 81, 161)),
         ((-8, 40, 160), (113, 121, 241)),
@@ -200,6 +202,38 @@ def test_a_footprint_follows_the_frame_pose_and_widens_by_the_warp():
     assert source_footprint(warped, (16, 20, 25), (20, 34, 41)) == []
 
 
+def test_an_end_with_a_possible_join_has_a_box_of_its_own_kind(tmp_path):
+    """The bundle tells the ends that may have a partner from those that have none, so that a
+    size limit drops the others first."""
+    rows, secs = _rows(
+        (0, 700.0, 700.0, [(0, 0), (175, 0)]),  # its upper end has a possible join
+        (1, 1500.0, 700.0, [(0, 0), (175, 0)]),
+        (2, 700.0, 700.0, [(200, 1), (375, 1)]),  # and this one's lower end is its partner
+    )
+    possible = np.array([False, True, False, False, True, False])
+    geometry = _geometry([IDENTITY] * 2)
+    hooks, _ = _session(tmp_path)
+    hooks.plan(rows, secs, geometry, [], possible_ends=possible)
+    seam = lambda xyz: seam_end_boxes(  # noqa: E731 - the crop around one end
+        np.array([[9, *xyz], [9, 0, 0, 1e6]], float), [187.5], PX
+    )
+    want = {3: [], 2: []}
+    for r, maybe in zip(rows, possible, strict=True):
+        ((lo, hi),) = seam(r[1:])
+        want[3 if maybe else 2] += source_footprint(geometry, lo, hi)
+    for kind, boxes in want.items():
+        got = [(b.section, b.lo, b.hi) for b in hooks.planned.boxes if b.kind == kind]
+        assert sorted(got) == sorted(boxes) and got, kind
+    hooks.writer.finish("finished")
+    with Bundle(tmp_path / "case.zip") as b:
+        assert b.manifest["full_boxes"] == {
+            "every_end": 0,
+            "seam_ends": len(want[2]),
+            "possible_ends": len(want[3]),
+            "density": 0,
+        }
+
+
 # --------------------------------------------------------------------------- #
 # The size limit
 # --------------------------------------------------------------------------- #
@@ -215,7 +249,8 @@ def _plan():
     cut0, cut1 = "the cut between s0 and s1", "the cut between s1 and s2"
     boxes += [_box(2, 0, 0, (1, 0, 0), cut0), _box(2, 0, 1, (1, 0, 0), cut0)]
     boxes += [_box(2, 1, 1, (2, 0, 0), cut1)]
-    boxes += [_box(3, 0, 0, (3, 0, 0), ""), _box(3, 0, 1, (3, 0, 0), "")]
+    boxes += [_box(3, 0, 0, (1, 1, 0), cut0), _box(3, 1, 1, (2, 1, 0), cut1)]
+    boxes += [_box(4, 0, 0, (3, 0, 0), ""), _box(4, 0, 1, (3, 0, 0), "")]
     return SharePlan(
         names=["s0", "s1"],
         shapes=[shape, shape],
@@ -226,10 +261,29 @@ def _plan():
     )
 
 
+def test_the_boxes_never_hold_more_of_the_volume_than_the_terms_say(monkeypatch, real_boxes_share):
+    assert real_boxes_share == 0.5 and "up to about half of your volume" in terms_text()
+    monkeypatch.setattr(cp, "BOXES_SHARE", real_boxes_share)
+    plan = _plan()  # 11 chunks of the two volumes' 128
+    same, notes = cp.keep_to_share(plan)
+    assert notes == [] and same == plan
+
+    ends = [_box(1, 0, 0, (z, y, x), "s0") for z in (0, 1) for y in (0, 1) for x in (0, 1, 2)]
+    dense = replace(plan, shapes=[(64, 128, 192), (64, 128, 64)], boxes=ends + plan.boxes[3:])
+    kept, notes = cp.keep_to_share(dense)  # 18 chunks of 32; the most crowded section's go
+    volume = sum(int(np.prod(s)) for s in dense.shapes)
+    assert kept.full_bytes() <= volume / 2 < dense.full_bytes()
+    assert kept.quarter and [b for b in dense.boxes if b not in kept.boxes] == ends
+    assert notes == [
+        "every-end boxes of s0 left out: the full-resolution boxes would hold more than 50% of "
+        "the volume"
+    ]
+
+
 def test_the_budget_drops_end_boxes_then_seam_boxes_then_density_then_quarter_with_notes():
     plan = _plan()
     chunk = 16 * 64 * 64
-    assert plan.full_bytes() == 9 * chunk
+    assert plan.full_bytes() == 11 * chunk
     assert plan.quarter_bytes() == 2 * 256 * 256  # whole (1, 256, 256) chunks
     total = plan.nbytes()
 
@@ -241,25 +295,33 @@ def test_the_budget_drops_end_boxes_then_seam_boxes_then_density_then_quarter_wi
     assert [b.label for b in one.boxes if b.kind == 1] == ["s1"]
     assert len(notes) == 1 and notes[0].startswith("every-end boxes of s0 left out:")
 
-    # nothing fits: every piece goes, in the spec's order, and the bundle stays too large
+    # nothing fits: every piece goes, in the spec's order (the ends with a possible join after
+    # those without a join), and the bundle stays too large
     none, notes = apply_budget(plan, 100, 99)
     assert none.boxes == [] and not none.quarter and none.nbytes() == 0
-    assert [n.split(" left out")[0] for n in notes[:6]] == [
+    assert [n.split(" left out")[0] for n in notes[:8]] == [
         "every-end boxes of s0",
         "every-end boxes of s1",
-        "unconnected seam-end boxes at the cut between s1 and s2",
-        "unconnected seam-end boxes at the cut between s0 and s1",
+        "boxes of the ends without a join at the cut between s1 and s2",
+        "boxes of the ends without a join at the cut between s0 and s1",
+        "boxes of the ends with a possible join at the cut between s1 and s2",
+        "boxes of the ends with a possible join at the cut between s0 and s1",
         "density footprints",
         "quarter",
     ]
     assert "budget of 0 GB" in notes[0]
-    assert "10 GB a file" in notes[6]
+    assert "10 GB a file" in notes[8]
 
-    # fixed bytes count too: with them the seam boxes of the last cut also go
-    some, notes = apply_budget(plan, total - 6 * chunk, total)
-    assert {b.kind for b in some.boxes} == {2, 3} and some.quarter
+    # fixed bytes count too: with them the last cut's ends without a join also go
+    some, notes = apply_budget(plan, total - 8 * chunk, total)
+    assert {b.kind for b in some.boxes} == {2, 3, 4} and some.quarter
     assert [b.group for b in some.boxes if b.kind == 2] == [0, 0]
     assert len(notes) == 3
+
+    # room for less: every end without a join goes before one with a possible join does
+    some, notes = apply_budget(plan, total - 6 * chunk, total)
+    assert {b.kind for b in some.boxes} == {3, 4} and len(notes) == 4
+    assert [b.group for b in some.boxes if b.kind == 3] == [0, 1]
 
 
 def _budget_by_hand(plan, fixed_bytes, budget):
@@ -270,8 +332,9 @@ def _budget_by_hand(plan, fixed_bytes, budget):
         if b.kind == 1:
             crowd[b.group] = crowd.get(b.group, 0) + 1
     steps = [(1, g) for g in sorted(crowd, key=lambda g: (-crowd[g], g))]
-    steps += [(2, g) for g in sorted({b.group for b in plan.boxes if b.kind == 2}, reverse=True)]
-    steps += [(3, None)] if any(b.kind == 3 for b in plan.boxes) else []
+    for k in (2, 3):
+        steps += [(k, g) for g in sorted({b.group for b in plan.boxes if b.kind == k})[::-1]]
+    steps += [(4, None)] if any(b.kind == 4 for b in plan.boxes) else []
     steps += [("quarter", None)] if plan.quarter else []
     notes = []
     for kind, group in steps:
@@ -298,12 +361,12 @@ def _crowded_plan(rng) -> SharePlan:
     shapes = [(64, 256, 256)] * 3
     boxes = []
     for _ in range(int(rng.integers(5, 40))):
-        kind = int(rng.integers(1, 4))
+        kind = int(rng.integers(1, 5))
         section = int(rng.integers(0, 3))
-        group = section if kind == 1 else int(rng.integers(0, 2)) if kind == 2 else 0
+        group = section if kind == 1 else int(rng.integers(0, 2)) if kind in (2, 3) else 0
         lo = rng.integers(-8, [60, 250, 250])
         hi = lo + rng.integers(1, [40, 160, 160])
-        label = {1: f"s{section}", 2: f"cut {group}", 3: ""}[kind]
+        label = {1: f"s{section}", 2: f"cut {group}", 3: f"cut {group}", 4: ""}[kind]
         boxes.append(PlannedBox(kind, group, section, tuple(lo), tuple(hi), label))
     return SharePlan(
         names=["s0", "s1", "s2"],
@@ -587,6 +650,17 @@ def test_the_demo_stack_is_one_specimen_cut_into_sections(tmp_path, demo):
         assert np.median(v[zyx[:, 0], zyx[:, 1], zyx[:, 2]]) < np.median(v) - 30
         ids = set(range(24)) - ({gap_mt()} if k == 1 else set())
         assert set(np.unique(rows[:, 0]).astype(int)) == ids
+    # the true joins name the ends that meet at the cut
+    ends = []
+    for k in range(3):
+        c = read_segmented_points(str(demo / f"sec0{k + 1}_spatialGraph.am"))
+        pieces = {int(m): c[c[:, 0] == m, 1:3] for m in np.unique(c[:, 0])}
+        ends.append({m: poses[k].apply(xy[[0, -1]]) for m, xy in pieces.items()})
+    for k, joins in enumerate(demo_joins()):
+        assert len(joins) == 23
+        for lower, lower_end, upper, upper_end in joins:
+            step = ends[k][lower][lower_end] - ends[k + 1][upper][upper_end]
+            assert np.linalg.norm(step) < 5.0  # the slope over the 25 Å between the two points
     # the same seed, the same files
     again = make_demo_stack(tmp_path / "again", "mrc")
     assert sorted(p.name for p in again.iterdir()) == sorted(p.name for p in demo.iterdir())
@@ -596,9 +670,7 @@ def test_the_demo_stack_is_one_specimen_cut_into_sections(tmp_path, demo):
 def _export(folder, out, share=None, **kw):
     ds = load_dataset(str(folder))
     kwargs = {
-        "warps": [_Field(_w0), _Field(_w1)],
-        "interface_id_pairs": demo_id_pairs(),
-        "interface_accepted": [True, True],
+        "cuts": demo_cuts([_Field(_w0), _Field(_w1)]),
         "refine": RefineSettings(),
         "use_gpu": False,
         **kw,
@@ -631,7 +703,7 @@ def test_the_export_writes_the_same_bytes_with_and_without_share(tmp_path, demo,
     got = _export(demo, tmp_path / "out", share=hooks)
     _same_outputs(plain, got)
     assert hooks.enabled and warnings == []
-    assert hooks.planned.boxes and {b.kind for b in hooks.planned.boxes} == {1, 2, 3}
+    assert {b.kind for b in hooks.planned.boxes} == {1, 2, 4}  # every join of the demo is sure
     hooks.writer.finish("finished")
 
     with Bundle(tmp_path / "case.zip") as b:
@@ -810,7 +882,7 @@ def test_an_imod_stack_gets_an_amira_copy_with_section_idx(tmp_path):
     folder = tmp_path / "in"
     folder.mkdir()
     _mrc_stack(folder, "u1", n=2)
-    chain = {"interface_id_pairs": [[(0, 0, 1.0), (1, 1, 1.0)]], "interface_accepted": [True]}
+    chain = {"cuts": [make_result([(0, 1, 0, 0)], [((1, 1, 1, 0), 2, "x")])]}
     plain = st.export_stitched(
         load_dataset(str(folder)), [IDENTITY] * 2, str(tmp_path / "a"), use_gpu=False, **chain
     )
@@ -827,7 +899,10 @@ def test_an_imod_stack_gets_an_amira_copy_with_section_idx(tmp_path):
     hooks.writer.finish("finished")
     with Bundle(tmp_path / "case.zip") as b:
         copy = b.read_bytes("run/stitched_spatialGraph.am")
+    assert b"        Possible_level_2 {" in copy
     (tmp_path / "copy.am").write_bytes(copy)
     graph = read_spatial_graph(str(tmp_path / "copy.am"))
     assert set(graph.point_int_fields["SectionIdx"].tolist()) == {0, 1}
-    assert len(graph.point_coordinates) == 10  # both sections' rows, as the model holds them
+    # both sections' rows, as the model holds them, and the two ends of the possible join
+    assert len(graph.point_coordinates) == 12
+    assert graph.edge_int_fields["Joins"].tolist() == [0, 0, 0, 2]

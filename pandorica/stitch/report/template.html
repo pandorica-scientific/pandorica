@@ -144,6 +144,7 @@
   .st { font-weight: 600; margin-right: 6px; white-space: nowrap; }
   .st-good { color: var(--good); }
   .st-check { color: var(--check); }
+  .st-bad { color: var(--bad); }
 
   /* Sections below */
   section.block { padding: 32px 0 8px; }
@@ -155,16 +156,6 @@
   thead th { font-size: 13px; font-weight: 600; color: var(--muted); border-bottom-color: var(--ink-2); }
   tbody th { font-weight: 600; white-space: nowrap; }
   td.num, .num { text-align: right; }
-  td .num { display: inline-block; min-width: 3.2em; }
-  .unknown { color: var(--muted); font-style: italic; }
-  .meter {
-    display: inline-block; vertical-align: middle;
-    width: 96px; height: 10px; background: var(--track); border-radius: 2px;
-  }
-  .meter > span {
-    display: block; height: 100%; width: var(--v);
-    background: var(--accent); border-radius: 0 4px 4px 0;
-  }
 
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
   .two h3 { font: 600 15px/1.4 var(--sans); margin: 0 0 6px; }
@@ -223,12 +214,25 @@
 
   .seam { padding: 24px 0; border-bottom: 1px solid var(--rule); }
   .seam h3 { font: 600 19px/1.3 var(--serif); margin: 0 0 4px; }
+  .seam h3 .st { font: 600 14px/1.3 var(--sans); margin-left: 12px; }
+  .seam .guess { margin: 0 0 8px; padding: 8px 12px; border-left: 4px solid var(--bad); background: var(--bad-bg); }
   .key { margin: 0 0 12px; font-size: 13.5px; color: var(--ink-2); display: flex; flex-wrap: wrap; gap: 4px 16px; }
   .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -1px; margin-right: 6px; }
   .seam-body { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(220px, 1fr); gap: 28px; align-items: start; }
   .view { position: relative; background: #000; line-height: 0; }
   .view canvas, .view svg { width: 100%; height: auto; display: block; }
   .view svg { position: absolute; inset: 0; height: 100%; }
+  /* The marks on the pictures; their colours go with the picture's (see "schemes" below). */
+  .sw-a { background: var(--face-a); }
+  .sw-b { background: var(--face-b); }
+  .pair { fill: var(--joined); stroke: var(--joined); stroke-width: 2.2; }
+  .maybe { fill: var(--maybe); stroke: var(--maybe); stroke-width: 2.2; }
+  .maybe line { stroke-dasharray: 5 4; }
+  .maybe path { stroke: #000; stroke-width: 1; }
+  .free { fill: none; stroke-width: 2; }
+  .free-a { stroke: var(--face-a); }
+  .free-b { stroke: var(--face-b); }
+  .mk { width: 38px; height: 16px; border-radius: 3px; background: #23282d; }
   .facts dl { margin: 0 0 16px; display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 14px; }
   .facts dt { color: var(--muted); }
   .facts dd { margin: 0; font-weight: 600; }
@@ -360,10 +364,10 @@
       {% if row.kind == "sec" %}
       <div class="sec"><span class="sec-name">{{ row.name }}</span><span class="bars">{% for s in row.segs %}<span class="seg seg-{{ s.key }}" style="--w:{{ s.w }}%" title="{{ s.title }}">{% if s.label %}<span class="seg-n">{{ s.n }}</span>{% endif %}</span>{% endfor %}</span><span class="sec-n">{{ row.total }}</span></div>
       {% else %}
-      <div class="cut"><span class="cut-line"></span><span class="cut-text">{% if row.good %}<span class="st st-good"><span aria-hidden="true">✓</span> joined</span>{% else %}<span class="st st-check"><span aria-hidden="true">!</span> check</span>{% endif %} {{ row.text }}</span></div>
+      <div class="cut"><span class="cut-line"></span><span class="cut-text"><span class="st st-{{ row.state.tone }}"><span aria-hidden="true">{{ row.state.mark }}</span> {{ row.state.text }}</span> {{ row.text }}</span></div>
       {% endif %}
       {% endfor %}
-      <figcaption>In stack order, the bottom section first. Each bar is a section's traced microtubules; between two bars, the cut and how many microtubules were joined across it.{% if stack.ends %} {{ stack.ends[0] }} and {{ stack.ends[1] }} are the ends of the stack: microtubules leaving through their outer faces cannot be joined there.{% endif %}{% if stack.outside %} {{ stack.outside }}{% endif %}</figcaption>
+      <figcaption>In stack order, the bottom section first. Each bar is a section's traced microtubules; between two bars, the cut and its joins.{% if stack.ends %} {{ stack.ends[0] }} and {{ stack.ends[1] }} are the ends of the stack: microtubules leaving through their outer faces cannot be joined there.{% endif %}{% if stack.outside %} {{ stack.outside }}{% endif %}</figcaption>
       <details class="why"><summary>Show the numbers</summary>
         <table class="mini">
           <thead><tr><th scope="col">Section</th><th scope="col" class="num">In all</th><th scope="col" class="num">To a neighbour</th><th scope="col" class="num">Across a skipped one</th><th scope="col" class="num">Not joined</th><th scope="col" class="num">Removed</th></tr></thead>
@@ -382,22 +386,23 @@
   {% if cuts %}
   <section class="block" aria-labelledby="cuts">
     <h2 id="cuts">Cuts</h2>
-    <p class="lead">How each pair of neighbouring sections was put together.{% if not image_only %} "Ends matched" is the share of microtubule ends at the cut that found a partner on the other side.{% endif %}</p>
+    <p class="lead">How each pair of neighbouring sections was put together.{% if not image_only %} A sure join is drawn as one microtubule, and the sure joins alone shape the warp. A possible join may be right: it is kept apart, with a level and a reason, and does not shape the stitch.{% endif %}</p>
     <div class="wrap">
       <table>
         <thead>
-          <tr><th scope="col">Cut</th><th scope="col" class="num">Microtubules joined</th><th scope="col">Ends matched</th><th scope="col" class="num">Rotation</th><th scope="col">Warp</th><th scope="col">Image fill</th><th scope="col">Crossing guard</th></tr>
+          <tr><th scope="col">Cut</th>{% if not image_only %}<th scope="col" class="num">Sure joins</th><th scope="col" class="num">Possible joins</th><th scope="col">State</th>{% endif %}<th scope="col" class="num">Rotation</th><th scope="col">Image fill</th></tr>
         </thead>
         <tbody>
           {% for c in cuts %}
           <tr>
             <th scope="row">{{ c.label }}</th>
-            <td class="num">{{ "–" if c.joined is none else c.joined }}</td>
-            <td>{% if c.match is none %}–{% else %}<span class="meter" style="--v:{{ c.match }}%"><span></span></span> <span class="num">{{ c.match }}%</span>{% endif %}</td>
-            <td class="num">{{ c.rotation or "–" }}</td>
-            <td>{{ c.warp }}</td>
+            {% if not image_only %}
+            <td class="num">{{ c.sure }}</td>
+            <td class="num">{{ c.possible }}</td>
+            <td><span class="st st-{{ c.state.tone }}"><span aria-hidden="true">{{ c.state.mark }}</span> {{ c.state.text }}</span></td>
+            {% endif %}
+            <td class="num">{{ c.rotation }}</td>
             <td>{{ c.fill }}</td>
-            <td>{{ c.guard }}</td>
           </tr>
           {% endfor %}
         </tbody>
@@ -409,11 +414,17 @@
   {% if seams %}
   <section class="block" aria-labelledby="seams">
     <h2 id="seams">Seams</h2>
-    {% if pictures %}
-    <p class="lead">Each cut after the warp: the top of the lower section and the bottom of the upper section, each the mean of its {{ face_slices }} outermost slices, laid over each other. Where the two faces agree the picture turns <span data-agree>yellow</span>; a fringe of one colour shows where they do not. Lines join the microtubule ends that were joined across the cut, each end carried straight on to the cut; circles are ends near the cut that found no partner; arrows show how far the warp moved each place.</p>
-    {% else %}
-    <p class="lead">Each cut seen from above, without pictures (no stitched volume was written). Lines join the microtubule ends that were joined across the cut, each end carried straight on to the cut; circles are ends near the cut that found no partner.</p>
-    {% endif %}
+    <p class="lead">
+      {% if pictures %}
+      Each cut after the warp: the top of the lower section and the bottom of the upper section, each the mean of its {{ face_slices }} outermost slices, laid over each other. Where the two faces agree the picture turns <span data-agree>yellow</span>; a fringe of one colour shows where they do not. Arrows show how far the warp moved each place.
+      {% else %}
+      Each cut seen from above, without pictures (no stitched volume was written).
+      {% endif %}
+      {% if not image_only %}
+      Lines with dots are the sure joins, each end carried straight on to the cut. Dashed lines with diamonds are the possible joins; point at one for its number, the same as in the record, and its level (3 is the best).
+      {% endif %}
+      Circles are ends near the cut without any partner.
+    </p>
     <div class="controls" role="group" aria-label="Seam picture options">
       {% if pictures %}
       <label>Colours
@@ -433,8 +444,11 @@
       {% endif %}
       <fieldset>
         <legend>Marks</legend>
-        <label><input type="checkbox" id="show-pairs" checked> Joined ends</label>
-        <label><input type="checkbox" id="show-free" checked> Free ends</label>
+        {% if not image_only %}
+        <label><input type="checkbox" id="show-pairs" checked> <svg class="mk" viewBox="0 0 38 16" aria-hidden="true"><g class="pair"><line x1="8" y1="8" x2="30" y2="8"/><circle cx="8" cy="8" r="3.2"/><circle cx="30" cy="8" r="3.2"/></g></svg> Sure joins</label>
+        <label><input type="checkbox" id="show-maybe" checked> <svg class="mk" viewBox="0 0 38 16" aria-hidden="true"><g class="maybe"><line x1="8" y1="8" x2="30" y2="8"/><path d="M2,8l6,-6l6,6l-6,6z"/><path d="M24,8l6,-6l6,6l-6,6z"/></g></svg> Possible joins</label>
+        {% endif %}
+        <label><input type="checkbox" id="show-free" checked> <svg class="mk" viewBox="0 0 38 16" aria-hidden="true"><circle class="free free-a" cx="11" cy="8" r="6"/><circle class="free free-b" cx="27" cy="8" r="6"/></svg> Free ends</label>
         {% if pictures %}<label><input type="checkbox" id="show-warp"> Warp arrows</label>{% endif %}
       </fieldset>
     </div>
@@ -579,11 +593,11 @@
   if (!source) return;
   const data = JSON.parse(source.textContent);
   const schemes = {
-    rg: { a: [1, 0, 0], b: [0, 1, 0], agree: "yellow", mark: "#22d3ff" },
-    mg: { a: [1, 0, 1], b: [0, 1, 0], agree: "white", mark: "#ffd21f" },
-    ob: { a: [1, 0.55, 0], b: [0, 0.45, 1], agree: "white", mark: "#ffffff" },
+    rg: { a: [1, 0, 0], b: [0, 1, 0], agree: "yellow", joined: "#22d3ff", maybe: "#ff8df5" },
+    mg: { a: [1, 0, 1], b: [0, 1, 0], agree: "white", joined: "#ffd21f", maybe: "#22d3ff" },
+    ob: { a: [1, 0.55, 0], b: [0, 0.45, 1], agree: "white", joined: "#ffffff", maybe: "#fff04d" },
   };
-  const state = { scheme: "rg", face: "both", pairs: true, free: true, warp: false, flick: null };
+  const state = { scheme: "rg", face: "both", pairs: true, maybe: true, free: true, warp: false, flick: null };
   const NS = "http://www.w3.org/2000/svg";
   const el = (tag, attrs = {}, parent) => {
     const n = document.createElementNS(NS, tag);
@@ -607,7 +621,7 @@
         <div class="view"><canvas width="${data.w}" height="${data.h}"></canvas></div>
         <div class="facts">
           <dl>
-            <dt>Joined across the cut</dt><dd>${s.pairs.length} microtubules</dd>
+            ${s.state ? `<dt>Joined across the cut</dt><dd>${s.pairs.length} microtubules</dd><dt>Possible joins</dt><dd>${s.possible.length}</dd>` : ""}
             ${s.dist_median_A == null ? "" : `<dt>Joined ends apart at the cut</dt><dd>median ${Math.round(s.dist_median_A)} Å, 90% within ${Math.round(s.dist_p90_A)} Å</dd>`}
             <dt>Free ends near the cut</dt><dd>${s.ends_a.length} below, ${s.ends_b.length} above</dd>
             ${s.warp_median_A == null ? "" : `<dt>Warp moved</dt><dd>median ${Math.round(s.warp_median_A)} Å, at most ${Math.round(s.warp_max_A)} Å</dd>`}
@@ -616,12 +630,24 @@
         </div>
       </div>`;
     art.querySelector("h3").textContent = s.label;
+    if (s.state) {
+      const st = document.createElement("span");
+      st.className = `st st-${s.state.tone}`;
+      st.textContent = `${s.state.mark} ${s.state.text}`;
+      art.querySelector("h3").append(st);
+      if (s.state.tone === "bad") {
+        const p = document.createElement("p");
+        p.className = "guess";
+        p.textContent = "The section could not be placed: how the two faces lie on each other here is a guess.";
+        art.querySelector("h3").after(p);
+      }
+    }
     art.querySelector(".who-a").textContent = `top of ${s.lower} (lower)`;
     art.querySelector(".who-b").textContent = `bottom of ${s.upper} (upper)`;
     list.appendChild(art);
     const view = art.querySelector(".view");
     const svg = el("svg", { viewBox: `0 0 ${data.w} ${data.h}`, "aria-hidden": "true" }, view);
-    const layers = { warp: el("g", {}, svg), pairs: el("g", {}, svg), free: el("g", {}, svg) };
+    const layers = { warp: el("g", {}, svg), free: el("g", {}, svg), maybe: el("g", {}, svg), pairs: el("g", {}, svg) };
     for (const [x, y, dx, dy] of s.arrows) {
       let g = s.arrow_gain;
       const len = Math.hypot(dx, dy) * g;
@@ -634,13 +660,19 @@
     }
     for (const [x1, y1, x2, y2, dist] of s.pairs) {
       const t = el("g", { class: "pair" }, layers.pairs);
-      el("line", { x1, y1, x2, y2, "stroke-width": 2.2 }, t);
+      el("line", { x1, y1, x2, y2 }, t);
       el("circle", { cx: x1, cy: y1, r: 3.2 }, t);
       el("circle", { cx: x2, cy: y2, r: 3.2 }, t);
       el("title", {}, t).textContent = `joined ends ${Math.round(dist)} Å apart`;
     }
+    for (const [x1, y1, x2, y2, dist, number, level] of s.possible) {
+      const t = el("g", { class: "maybe" }, layers.maybe);
+      el("line", { x1, y1, x2, y2 }, t);
+      for (const [x, y] of [[x1, y1], [x2, y2]]) el("path", { d: `M${x - 6},${y}l6,-6l6,6l-6,6z` }, t);
+      el("title", {}, t).textContent = `possible join ${number}, level ${level}: ends ${Math.round(dist)} Å apart`;
+    }
     const free = (pts, side) => pts.forEach(([cx, cy]) => {
-      const c = el("circle", { cx, cy, r: 6, fill: "none", "stroke-width": 2, class: `free free-${side}` }, layers.free);
+      const c = el("circle", { cx, cy, r: 6, class: `free free-${side}` }, layers.free);
       el("title", {}, c).textContent = side === "a" ? `free end of ${s.lower}` : `free end of ${s.upper}`;
     });
     free(s.ends_a, "a");
@@ -662,8 +694,8 @@
       const r = el("path", { class: "bar", d: n ? `M${x},${hh - pad.b}V${y + 3}q0,-3 3,-3H${x + bw - 5}q3,0 3,3V${hh - pad.b}Z` : "" }, hs);
       el("title", {}, r).textContent = i === s.hist.length - 1 ? `over 1000 Å: ${n} joined ends` : `${i * 100}–${(i + 1) * 100} Å: ${n} joined ends`;
     });
-    [[0, "0"], [500, "500 Å"], [1050, "> 1000"]].forEach(([v, t]) => {
-      el("text", { x: pad.l + (v / 1100) * (hw - pad.l - pad.r), y: hh - 5, "text-anchor": v === 0 ? "start" : "middle" }, hs).textContent = t;
+    [[0, "0", "start"], [500, "500 Å", "middle"], [1100, "> 1000", "end"]].forEach(([v, t, anchor]) => {
+      el("text", { x: pad.l + (v / 1100) * (hw - pad.l - pad.r), y: hh - 5, "text-anchor": anchor }, hs).textContent = t;
     });
     }
     const pixels = (img) => {
@@ -699,21 +731,16 @@
   function style() {
     const sc = schemes[state.scheme];
     document.querySelectorAll("[data-agree]").forEach((n) => (n.textContent = sc.agree));
-    document.querySelectorAll(".sw-a").forEach((n) => (n.style.background = rgb(sc.a)));
-    document.querySelectorAll(".sw-b").forEach((n) => (n.style.background = rgb(sc.b)));
+    const colours = { "--face-a": rgb(sc.a), "--face-b": rgb(sc.b), "--joined": sc.joined, "--maybe": sc.maybe };
+    for (const [name, value] of Object.entries(colours)) document.documentElement.style.setProperty(name, value);
     for (const p of panels) {
-      p.layers.pairs.querySelectorAll("line, circle").forEach((n) => { n.setAttribute("stroke", sc.mark); n.setAttribute("fill", sc.mark); });
-      p.layers.free.querySelectorAll(".free-a").forEach((n) => n.setAttribute("stroke", rgb(sc.a)));
-      p.layers.free.querySelectorAll(".free-b").forEach((n) => n.setAttribute("stroke", rgb(sc.b)));
-      p.layers.pairs.style.display = state.pairs ? "" : "none";
-      p.layers.free.style.display = state.free ? "" : "none";
-      p.layers.warp.style.display = state.warp ? "" : "none";
+      for (const [name, layer] of Object.entries(p.layers)) layer.style.display = state[name] ? "" : "none";
     }
   }
   const redraw = () => { style(); panels.forEach(draw); };
   document.getElementById("scheme")?.addEventListener("change", (e) => { state.scheme = e.target.value; redraw(); });
   document.querySelectorAll('input[name="face"]').forEach((r) => r.addEventListener("change", (e) => { state.face = e.target.value; redraw(); }));
-  for (const k of ["pairs", "free", "warp"]) {
+  for (const k of ["pairs", "maybe", "free", "warp"]) {
     document.getElementById(`show-${k}`)?.addEventListener("change", (e) => { state[k] = e.target.checked; style(); });
   }
   const flick = document.getElementById("flick");

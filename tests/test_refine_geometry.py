@@ -4,13 +4,12 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-"""Tests for the track clean-up settings and the shared geometry (lengths, ends, overlap, X)."""
+"""Tests for the track clean-up settings and the geometry (lengths, ends, overlap)."""
 
 import dataclasses
 
 import numpy as np
 import pytest
-from scipy.spatial import cKDTree
 
 from pandorica.stitch.refine import geometry as g
 from pandorica.stitch.refine.settings import RefineSettings
@@ -23,12 +22,6 @@ def _line(start, stop, step=20.0):
     start, stop = np.asarray(start, float), np.asarray(stop, float)
     n = round(float(np.linalg.norm(stop - start)) / step) + 1
     return start + np.linspace(0.0, 1.0, n)[:, None] * (stop - start)
-
-
-def _closest_index(red, other):
-    """Red's index of its closest approach to ``other``."""
-    d, _ = cKDTree(other).query(red)
-    return int(np.argmin(d))
 
 
 # --------------------------------------------------------------------------- #
@@ -53,19 +46,6 @@ def test_settings_hold_every_value_of_the_design():
         "gap_clear_A": 300,
         "dir_skip_A": 150,
         "dir_len_A": 1000,
-        "cross_angle_deg": 12,
-        "cross_chord_A": 3000,
-        "cross_side_A": 900,
-        "cross_side_from_A": 1000,
-        "cross_side_to_A": 3000,
-        "cross_swap_at_A": 600,
-        "cross_step_A": 20,
-        "guard_near_A": 150,
-        "guard_max_xy_A": 2500,
-        "guard_max_angle_deg": 60,
-        "guard_passes": 3,
-        "trace_len_A": 3000,
-        "trace_step_A": 100,
         "smooth_sigma_A": 200,
         "smooth_end_A": 200,
         "smooth_min_points": 5,
@@ -229,56 +209,3 @@ def test_lies_on_needs_most_of_the_shorter_near():
     long = _line([0, 0, 0], [5000, 0, 0])
     short = np.vstack([_line([4200, 50, 0], [5000, 50, 0]), _line([5020, 50, 0], [6200, 50, 0])])
     assert not g.lies_on(short, long, S)
-
-
-# --------------------------------------------------------------------------- #
-# Crossing rule
-# --------------------------------------------------------------------------- #
-def test_x_crossing_two_near_parallel_tracks_that_swap_sides():
-    # 5° apart, passing 40 Å apart in z: the sides swap through the pass.
-    red = _line([-5000, 0, 0], [5000, 0, 0])
-    t = np.tan(np.deg2rad(5.0))
-    other = _line([-5000, -5000 * t, 40], [5000, 5000 * t, 40])
-    assert g.x_crossing(red, other, _closest_index(red, other), S)
-
-
-def test_x_crossing_an_s_bend_that_swaps_sides():
-    # The other track moves from 300 Å on one side to 300 Å on the other through a 40 Å pass.
-    red = _line([-5000, 0, 0], [5000, 0, 0])
-    x = np.arange(-5000.0, 5000.0 + 1, 20.0)
-    other = np.column_stack([x, 300.0 * np.tanh(x / 400.0), np.full_like(x, 40.0)])
-    other = g.resample(other, 20.0)
-    assert g.x_crossing(red, other, _closest_index(red, other), S)
-
-
-def test_x_crossing_false_for_a_30_degree_crossing():
-    red = _line([-5000, 0, 0], [5000, 0, 0])
-    t = np.tan(np.deg2rad(30.0))
-    other = g.resample(_line([-4000, -4000 * t, 40], [4000, 4000 * t, 40]), 20.0)
-    assert not g.x_crossing(red, other, _closest_index(red, other), S)
-
-
-def test_x_crossing_false_for_parallel_tracks_that_do_not_swap():
-    red = _line([-5000, 0, 0], [5000, 0, 0])
-    beside = _line([-5000, 40, 0], [5000, 40, 0])
-    assert not g.x_crossing(red, beside, _closest_index(red, beside), S)
-    # Comes in to 40 Å and goes back out on the same side.
-    x = np.arange(-5000.0, 5000.0 + 1, 20.0)
-    touch = g.resample(np.column_stack([x, 40.0 + 200.0 * (x / 3000.0) ** 2, 0.0 * x]), 20.0)
-    assert not g.x_crossing(red, touch, _closest_index(red, touch), S)
-
-
-def test_x_crossing_false_for_a_short_piece_that_is_not_side_by_side():
-    # Crosses at 5° but is only 1000 Å long: red's points 1000–3000 Å away are far from it.
-    red = _line([-5000, 0, 0], [5000, 0, 0])
-    t = np.tan(np.deg2rad(5.0))
-    other = _line([-500, -500 * t, 40], [500, 500 * t, 40])
-    assert not g.x_crossing(red, other, _closest_index(red, other), S)
-
-
-def test_x_crossing_false_when_red_ends_near_the_pass():
-    # Red stops 300 Å after the closest point: there is nothing after it to compare.
-    red = _line([-5000, 0, 0], [300, 0, 0])
-    t = np.tan(np.deg2rad(5.0))
-    other = _line([-5000, -5000 * t, 40], [5000, 5000 * t, 40])
-    assert not g.x_crossing(red, other, _closest_index(red, other), S)

@@ -8,6 +8,9 @@ A short walkthrough you can hand to a colleague, student, or reviewer who is
 not a specialist. No math required. The dense reference (algorithms, file
 paths, citations) lives in [`README.md`](README.md) next door.
 
+In a hurry? Read [the summary](#summary-in-one-paragraph), then
+[Reading the result](#reading-the-result).
+
 ---
 
 ## The problem in one picture
@@ -34,28 +37,28 @@ then need to **glue them back** into a single 3D volume:
 ```
 
 The stitcher's job: figure out how each section was placed and deformed,
-reverse it, and paste them all into one consistent volume.
+reverse it, and paste them all into one consistent volume. Many samples contain
+**microtubules** (MTs for short): long, thin tubes that run from one section into the
+next. The second job is to say which microtubule on one side of a cut goes on as which
+one on the other side.
 
 ---
 
-## Two kinds of distortion → two stages
+## Three things happened to every section
 
-The key to the whole tool is realising that a cut section is messed up in
-**two very different ways**, and each one needs a different fix.
+Each one needs its own fix, so it helps to keep them apart.
 
 **1. A global squish — from the knife.** As the diamond knife shaves off each
 slice, it squashes the slice in the direction it is cutting — like a rolling
 pin pushing dough: a little shorter along the roll, a little wider across.
-Every part of the slice gets the *same* squash, so it is a **single
-whole-slice stretch** (and it can stretch differently along x than along y —
-that is what "anisotropic" means).
+Every part of the slice gets the *same* squash. So one **stretch** for the whole
+slice undoes it. The stretch can differ along x and y.
 
 **2. A local, uneven shrink — from baking.** Before we image it, we "bake" the
-slice under the electron beam so it stops moving — the beam shrinks the
-plastic to stabilise it. But it does **not** shrink evenly: dense regions pull
-in more, sparse regions less, so the slice ends up puckered — some spots
-tugged in, others bulging out. Like a sheet of shrink-wrap heated unevenly. No
-single stretch can describe that; it is **different in every spot**.
+slice under the electron beam so it stops moving. The beam shrinks the plastic,
+but **not** evenly: dense regions pull in more, sparse regions less. The slice ends
+up puckered, like a sheet of shrink-wrap heated unevenly. This is **different in
+every spot**, so it needs a gentle local bend.
 
 ```
      GLOBAL squish (knife)              LOCAL uneven shrink (baking)
@@ -67,26 +70,58 @@ single stretch can describe that; it is **different in every spot**.
      │      ↓↓      │   for the whole   │     ↗   ←    │   nudge at
      │  ↗        ↖  │   slice           │  ↙    →   ↖  │   each point
      └──────────────┘                   └──────────────┘
-        → COARSE stage                     → FINE stage
+        → PLACE the section                → BEND it
 ```
 
-So we undo them in two stages:
+**3. A missing layer — at every cut.** The knife and the beam take some material away, and
+nobody can trace a microtubule right up to the very edge of a section. So a thin layer
+between two sections is in no file. The next part shows why this small thing matters so much.
 
-- **COARSE** — one big whole-slice move (rotate + shift + stretch) that gets
-  the slices roughly on top of each other and undoes the knife squish.
-- **FINE** — a gentle, spot-by-spot bend that undoes the uneven baking pucker.
+---
 
-And the two stages use **two different sources of evidence**, each suited to
-its job:
+## The missing height at the seam
 
-- The **image** shows the whole slice at once, so it is the natural way to
-  judge the big coarse move — including the knife squish, which is the same
-  everywhere and easy to read from the overall picture.
-- The **microtubules** (MTs for short: tiny tube-shaped fibres scattered densely
-  through the cell) are the natural way to pin down the uneven local bend — they act like
-  thousands of tiny survey markers, each saying "*this exact spot* moved
-  here." Where there are no microtubules (often the corners), we fall back to
-  matching the image content itself.
+Take a microtubule that runs at a slant. In the sample it is one straight line. In the
+files a layer is missing in the middle. When the two sections are put face to face, the two
+ends of that one microtubule no longer meet:
+
+```
+        THE SAMPLE                         THE TWO SECTIONS, FACE TO FACE
+
+              ╱                                      ╱
+             ╱   upper section                      ╱   upper section
+            ●                                      ●
+   ········╱········                       ────────────────────
+          ╱   missing height                   ●
+   ······╱··········                          ╱    lower section
+        ●                                    ╱
+       ╱     lower section                     ↑   ↑
+      ╱                                      a step to the side
+```
+
+The step is easy to work out: it is the **missing height times the slant** of the
+microtubule. An upright microtubule makes no step. One that leans left steps to the left, one that
+leans right steps to the right:
+
+```
+        leans left           upright           leans right
+            ╲                   │                   ╱
+             ●                  ●                  ●
+   ───────────────────────  face to face  ───────────────────────
+               ●                ●                ●
+                ╲               │               ╱
+        step to the left     no step      step to the right
+```
+
+This is what makes it treacherous. The step looks like a sideways shift of the section, or like
+a local bend, but it is neither. If the tool took it for a shift, it would slide the whole
+section away from its true place. If it took it for a bend, it would pull right partners apart and
+wrong ones together.
+
+So the tool takes the step out **before** it compares anything. It carries every end along
+its own microtubule to the middle of the missing layer, and asks there which ends meet. How high
+the missing layer is, it works out for each cut. On our stacks it is about 15 nm on the typical cut
+and up to 45 nm; on some cuts nothing is missing at all.
 
 ---
 
@@ -105,14 +140,16 @@ name it contains: `sec01.mrc` and `sec01.mod`, or `sec01.am` and `sec01_spatialG
 What comes out is in the same kind of file you put in, with the same kind of values: Amira in,
 Amira out; MRC or TIFF in, MRC out; an IMOD model in, an IMOD model out, which opens on the
 stitched MRC in IMOD's viewer. The stitched volume is as large as the sections need once they
-are in place, so sections of different sizes all fit in whole.
+are in place, so sections of different sizes all fit in whole. The files are listed under
+[Reading the result](#reading-the-result).
 
 What the tool checks, and puts right where it can, before it starts:
 
-- **The size of a pixel**, in ångström. Amira and most MRC files record it; a TIFF stack does not,
-  so you tell the tool with `--pixel-size`. If a file and you disagree by more than 1%, it stops
-  and asks. If you know a file's value is wrong, `--force-pixel-size` replaces it in every file
-  (the traced lines of an Amira graph are already in ångström and are left as they are).
+- **The size of a pixel**, in ångström (Å; 10 Å are 1 nm). Amira and most MRC files record it; a
+  TIFF stack does not, so you tell the tool with `--pixel-size`. If a file and you disagree by more
+  than 1%, it stops and asks. If you know a file's value is wrong, `--force-pixel-size` replaces it
+  in every file (the traced lines of an Amira graph are already in ångström and are left as they
+  are).
 - **That each graph was traced on its own volume.** A model traced on a cut-out, binned or
   rotated copy would land in the wrong place. The tool compares what the model records about its
   image with the volume next to it, and stops with the IMOD command that converts the model if
@@ -140,129 +177,54 @@ The log names each section's formats and pixel size, and where that pixel size c
 
 ```mermaid
 flowchart TB
-    A[Stack of sections<br/>image volumes: Amira, MRC or TIFF<br/>+ optional microtubule (MT) graphs: Amira or IMOD] --> R[Clean the traced microtubules<br/>copies, tiny pieces, overlaps,<br/>jerks, breaks inside a section]
-    R --> B[1. COARSE — read the whole-slice move<br/>from the IMAGE:<br/>rotation + shift + stretch]
-    B --> C[Apply that same move<br/>to the microtubules too]
-    C --> D[2. FINE, at every cut —<br/>find the real microtubule tips,<br/>search the bend, then decide which tips join<br/>and undo joins that cross;<br/>image features fill the gaps]
-    D --> E[3. Check every joint<br/>quality-control certificate, QC]
-    E -->|all pass| F[Stitched volume<br/>+ microtubules joined across the cuts,<br/>cleaned once more at the seams,<br/>in the input's file format]
-    E -->|any fail| G[Flag for review<br/>never silently wrong]
+    A[Stack of sections<br/>image volumes: Amira, MRC or TIFF<br/>+ microtubule graphs: Amira or IMOD] --> M{A graph for<br/>every section?}
+    M -->|yes| R[Clean the traced microtubules<br/>copies, tiny pieces, overlaps,<br/>jerks, breaks inside a section]
+    R --> P[1 · PLACE each section on the one below:<br/>rotation, shift and stretch<br/>from the microtubule ends and the images]
+    P -->|enough evidence| J[2 · JOIN<br/>which microtubules go on across the cut?<br/>SURE joins and POSSIBLE joins]
+    P -->|too little evidence| N[NOT PLACED<br/>no joins, no bend, and a clear warning]
+    J --> B[3 · BEND<br/>undo the uneven shrink,<br/>from the sure joins alone]
+    B --> F[4 · FILL<br/>where there are no microtubules,<br/>image features guide the bend]
+    M -->|no| I[Rotation, shift and stretch<br/>from the images alone]
+    I --> F
+    F --> E[Stitched volume<br/>+ microtubules joined across the cuts,<br/>cleaned once more at the seams,<br/>+ a report that says what to check]
+    N --> E
 ```
 
-Here is what each stage actually does, why it matters, and what could go
-wrong if you skip it.
+Two ideas run through all of it:
+
+- **What is certain does the work; what is doubtful only gets a label.** Only joins the tool is sure
+  about are drawn, and no other join moves or bends a section. Every other likely join is written
+  down for you to judge, and changes nothing.
+- **"I don't know" is an answer.** Where neither the microtubules nor the images show where a
+  section lies, the tool says so. It does not make up a place that looks right.
+
+The next parts follow one cut, the one between a lower section and the section above it.
 
 ---
 
-## Stage 1 — Coarse: line up the whole slice from the image
+## Step 1 — Place: where does the section lie?
 
-For each cut we compare the **bottom face of the upper section** with the
-**top face of the lower section** — two pictures that, if the prep had been
-perfect, would be identical. We read three things off them:
+The tool compares the **top face of the lower section** with the **bottom face of the upper
+section**. It has two witnesses:
 
-**Rotation.** We spin one image over every angle from 0° to 360° and, at each
-angle, count how many small image patches find a confident partner on the
-other face. The right angle has the most agreeing patches.
-
-```
-       angle = 0°     angle = 45°     angle = 90°    ...   angle = 130°
-       ──────────     ──────────      ──────────           ──────────
-        few patches    some patches    few patches          MOST patches
-        agree          agree           agree                agree  ✓
-```
-
-Why brute-force every angle? A common shortcut reads the rotation from the
-overall *shape* of the slice. But many slices are round-ish or symmetric, and
-then the shape shortcut gives the wrong answer or none at all. Sweeping every
-angle is slower but is far harder to fool. It can still fail on a near-round
-slice with nothing distinctive inside it; the microtubule check described
-later (a low match fraction) catches that case and re-estimates the rotation.
-
-This also settles the **upside-down question** for free. A symmetric slice
-turned 180° looks almost the same — the classic ambiguity — but a *wrong*
-flip leaves only a handful of patches agreeing, so it simply loses the count.
-
-```
-   These two are near-mirror images...    ...but the wrong flip leaves
-                                            far fewer patches matching,
-   ●   ●   ●          ●   ●   ●             so it loses on the count.
-     ●   ●      vs.     ●   ●               When the two are a true
-   ●   ●   ●          ●   ●   ●             tie, we ABSTAIN (below).
-```
-
-When two angles genuinely tie (a nearly round slice with no strong cue), we
-compare the images one more way over a fixed central disk, cross-check against
-the traced **outline** of the slice — and if it is still a coin-flip, we
-**ABSTAIN**: the interface is flagged for review rather than guessed at.
-(Silently picking the wrong flip ruins the whole volume downstream.)
-
-**Shift.** The same patch-matching that scored the rotation also tells us how
-far the slice slid sideways. If too few patches agree (a featureless or
-badly-decorrelated face), we drop the shift to zero and flag the interface
-rather than inject a noisy guess.
-
-**Stretch (the knife squish).** Once the rotation is locked, we measure how
-much the slice was stretched — and crucially, **independently along x and y**
-(it can be squished more one way than the other). A plain "zoom" number cannot
-capture that, so we keep the full stretch. This is the part that undoes the
-knife compression.
-
-**Then — and this is the whole point — we apply this one coarse move to the
-microtubules too.** Both the image and the fibres now sit in the same
-roughly-aligned frame, so the fine stage can start from there.
-
-**When the image gets it wrong — the microtubules can rescue it.** On a hard
-interface (a near-round slice with no clear outline) the image can occasionally
-read the rotation badly wrong. The fibres are the safety net: when the matched
-fraction collapses — the tell-tale of a wrong coarse move — or when too few image
-patches agreed for the image to trust its own reading, the tool re-estimates
-the rotation *and* the x/y stretch straight from the dense microtubule stubs. A
-right rotation can still sit far off to one side, so the tool also tries the shift
-on which most stubs agree (a vote over all stub-to-stub offsets). A new move is
-adopted only when it clearly joins more tips than the image's, judged with the same
-warp the rest of the run uses; a stretch is tried only where it predicts joins it
-was not fitted on better than rotation and shift alone. So a single bad image reading
-does not sink the interface; the fibres correct it.
-
-**A stretch that is not there.** Sometimes the image reads the rotation and the shift
-right and then adds a stretch that does not exist. A wrong stretch also turns and moves
-the slice, and the tips stop pairing. So before any rescue the tool asks the tips: do you
-pair clearly better with the image's own rotation and shift, as they were before the
-stretch? If they do, the stretch goes.
-
-**Then one more fit.** A slice that was just corrected sits close, but not always exactly.
-Its own joins say where it should be, so it is placed again on them, and the joins are
-decided again, as long as more tips join each time (five times at most). A slice in the
-wrong place gains nothing from this: its few joins do not agree with each other.
-
----
-
-## Stage 2 — Fine: bend locally to undo the uneven shrink
-
-The coarse move gets the slices close, but the uneven baking pucker remains.
-To close it we need a *local* fix, and microtubules are the survey markers
-that drive it.
-
-**Find the real tip.** Every microtubule that crossed the cut leaves a **stub
-on each side**. The stub on the top of section N is the same fibre as a stub
-on the bottom of section N+1:
+- the **ends of the microtubules** near the two faces: where they are and which way they point;
+- the **images** of the two faces.
 
 ```
    section N+1   ──────────────────
-                       ▲  ▲  ▲     ← MT stubs on the bottom face
+                       ▲  ▲  ▲     ← microtubule ends at the bottom face
                        │  │  │
-                  ─ ─ ─│─ ─│─ ─│─ ─    ← (the slice cut)
+                  ─ ─ ─│─ ─│─ ─│─ ─    ← (the cut)
                        │  │  │
-                       ▼  ▼  ▼     ← matching stubs on the top face
+                       ▼  ▼  ▼     ← microtubule ends at the top face
    section N     ──────────────────
 ```
 
-Each microtubule is traced as a line of points, and its tip at a face is the
-**end of that line nearer the face**, found by walking along the line. (Simply
-taking the point nearest the face fails for a wavy or flat microtubule: a bump
-in the middle can sit closer to the face than either end.) The direction the
-fibre travels is read from the stretch of line just behind the tip, skipping
-the last 15 nm, because a hand-traced tip often bends at the very end:
+**Finding the real end.** Each microtubule is traced as a line of points. Its end (its **tip**) at a
+face is the end of that line nearer the face, found by walking along the line. Taking the point
+nearest the face would fail for a wavy microtubule: a bump in the middle can sit closer to the face
+than either end. The direction is read from the stretch of line just behind the tip. The last 15 nm
+are skipped, because a hand-traced line often bends at the very end:
 
 ```
        ════════════ cut face ════════════
@@ -272,157 +234,142 @@ the last 15 nm, because a hand-traced tip often bends at the very end:
             ╱   ╲___● real tip   │
 ```
 
-A tip counts as a boundary end when it lies **within 100 nm of the face**. A
-tip deeper than that belongs to a microtubule that ended inside the section.
+A tip counts when it lies **within 100 nm of the face**. A deeper one belongs to a microtubule that
+ended inside the section.
 
-**Two jobs, two matchers.** The stubs serve two different purposes, and each
-needs a different kind of pairing:
+**Suggestions.** The tool turns the upper section through the full circle. At each angle it counts
+how many pairs of ends that point the same way would meet, for the best shift. The three best turns
+are kept. It does the same with the two images and keeps the best. No angle is left out, so a
+section that was mounted turned by 90° or 180° is found the same way.
 
-1. **Aligning** the sections (finding the bend) wants as many reliable pairs as
-   possible: more pins, a better-supported bend.
-2. **Joining** microtubules wants only the right pairs. Many tips near a cut are
-   *real ends*, microtubules that stop there, and must stay unjoined.
+**Improving a suggestion.** Every pair of ends that lie near each other pulls the section a little:
+near pairs strongly, far pairs weakly. The reach is then made smaller, step by step, until only the
+closest pairs still pull. This is done once with rotation and shift, and once with a stretch along x
+and y as well. The images may then move the section to where they agree best.
 
-So each cut is handled in two steps:
+**The missing height is part of the search.** Each suggestion is tried with four heights missing at
+the seam: 0, 15, 30 and 45 nm. This matters where all microtubules lean the same way. There the ends
+alone cannot tell a missing layer from a shift of the whole section. The images can.
 
-```mermaid
-flowchart LR
-    T[Tips near the cut<br/>within 100 nm] --> S1[Step 1 · search the bend<br/>pair as many tips as the gates allow,<br/>bend, pair again]
-    S1 --> S2[Step 2 · decide the joins<br/>same fibre, or an unrelated tip nearby?<br/>tips may stay unpaired]
-    S2 --> CG[Crossing guard<br/>undo joins that cross]
-    CG --> W[Final bend<br/>from the joined pairs]
-    W --> Q[QC certificate]
+**The verdict.** Both witnesses give a score:
+
+- *the ends*: how strongly the sure pairs of ends speak for "one microtubule" at this place. Pairs
+  with a rival as good do not count: in a dense bundle every end finds some partner anywhere;
+- *the images*: how much better the two faces agree here than at 30 wrong places of the same two
+  faces.
+
+Each score has a limit. To find it, we showed the tool faces that cannot match, for example because
+one of the two was mirrored: the limit is twice the highest score any of them reached. The section
+is **placed** when one witness reaches its limit alone, or when both together do (say, 60% of the
+one and 40% of the other). Else it is **not placed**.
+
+```
+   ends say yes  +  images say yes   →   placed
+   ends say yes  +  no images        →   placed, when there are enough ends
+   few ends      +  images say yes   →   placed
+   both say "perhaps"                →   placed, when it adds up
+   few ends      +  images unclear   →   NOT PLACED: "I don't know"
 ```
 
-**Step 1 — search the bend.** We pair the stubs with **Hungarian matching** —
-the math version of seating dinner guests so every guest gets exactly one chair
-and the total closeness is best. Distances are measured in **ρ units** (the
-typical spacing between fibres), and each stub's pointing direction counts too.
-Obvious mismatched pairs are thrown out. The bend is then fitted on these pairs
-(see below), the stubs are moved by it, and they are paired again: true
-partners that the uneven shrink had pushed apart come within reach, while a
-false neighbour is not pulled along coherently. This repeats until the pairing
-stops improving. There is only ever **one bend**: each time it is fitted afresh
-from where the stubs lay before any bending, so it changes whenever the pairs
-change and is never laid on top of an earlier bend.
+**What "not placed" means.** The section keeps the best rotation and shift that was found, but that
+is a guess. No microtubule is joined across the cut, nothing is bent there, and the terminal, the
+log, the report page and the record all say so. Every section above it sits on that guess too. What
+you can do is written under [What to do with a cut that is
+marked](#what-to-do-with-a-cut-that-is-marked).
 
-**Step 2 — decide the joins.** In the frame step 1 found, every candidate pair
-(a tip on each side, close enough and pointing roughly the same way) gets one
-question: *is this more likely the same microtubule, or an unrelated tip that
-happens to be nearby?* The answer weighs:
+---
+
+## Step 2 — Join: which microtubules go on?
+
+Many ends near a cut are *real ends*: the microtubule stops there. So the tool must not pair as many
+ends as it can. For every pair of ends that lie close enough (within 250 nm) and point roughly the
+same way (within 60°), it asks one question:
+
+> Is this more likely **one microtubule**, or **two that have nothing to do with each other**?
+
+First the step at the seam is taken out, as described above. Then the answer weighs:
 
 ```mermaid
 flowchart TB
-    P[Candidate pair:<br/>a tip on each side,<br/>within 250 nm and 60°] --> O[Offset between the tips<br/>sideways: strict<br/>along the fibre: more slack]
-    P --> S[Where a slanted fibre<br/>should come out<br/>on the other side]
-    P --> N[That offset compared with<br/>the neighbours' shared shift]
-    P --> A[Angle between<br/>the two directions]
-    P --> Z[How deep each tip<br/>sits below the cut]
-    P --> B[How crowded<br/>the area is]
-    O & S & N & A & Z & B --> L{Same microtubule<br/>more likely than<br/>an unrelated tip?}
-    L -->|yes| J[Join · one partner each]
-    L -->|no| U[Leave both unpaired]
+    P[Two ends, one on each side,<br/>carried to the middle of the missing layer] --> O[How far apart are they?<br/>To the side counts more than<br/>along the microtubule]
+    P --> N[Did the neighbours move<br/>the same way?]
+    P --> A[How much does the<br/>direction change?]
+    P --> Z[How deep below the face<br/>does each end lie?]
+    P --> B[How crowded<br/>is the place?]
+    O & N & A & Z & B --> L{One microtubule<br/>or two?}
+    L -->|clearly one, and<br/>no rival partner| S[SURE join]
+    L -->|probably one| Q[POSSIBLE join<br/>level 3, 2 or 1, with the reason]
+    L -->|two| U[No join]
 ```
 
-- **Offset, with more slack along the fibre.** A tip traced a little too long or
-  too short shifts *along* its microtubule; a wrong partner usually sits
-  *beside* it. So an offset along the fibre is forgiven about twice as much as
-  the same offset sideways. How much exactly is measured on each cut.
-- **Slant and depth.** A microtubule that crosses the cut at a slant, with its
-  tips a little below the two cut faces, comes out further along its own
-  direction on the other side. Where enough clear pairs on a cut show this, the
-  place where the partner is expected moves along by the measured share. Where
-  they do not, nothing moves.
-- **Neighbours.** If a whole region is still shifted by the same amount, that
-  shift is not held against any single pair in it. How far a neighbourhood
-  reaches is chosen on each cut.
-- **Angle** between the two travel directions, **depth** of each tip below the
-  cut (a tip 80 nm deep rarely continues), and **crowding** (in a dense bundle a
-  nearby tip is weaker evidence than in an empty area).
+None of these is a fixed threshold made for one dataset. How far apart right partners lie, how much
+they turn, and how often an end at a given depth goes on at all is **learned on every cut** from its
+own ends. Each end gets at most one partner.
 
-None of these is a fixed threshold tuned to one dataset: how strongly each
-counts is **learned on every cut** from the pairs themselves. Each tip gets at
-most one partner, and only when "same microtubule" wins. The bend is then fitted
-afresh on the joined pairs and the question asked again, until the answer stops
-changing (it rarely takes more than a handful of rounds; 25 is the limit). The
-final bend and the QC use the joined pairs.
+**Sure and possible.** For every join the tool compares it with the best other explanation. That is
+another partner for one of the two ends, or no join at all. How far the join is ahead decides its
+group:
 
-**Undo joins that cross (the crossing guard).** Two microtubules that run side
-by side, a few hundred ångström (Å; 10 Å are 1 nm) apart, can be joined the
-wrong way round: each tip gets the other's partner. The two joined lines then
-swap sides at the cut and make an X:
+| Group | When | Drawn in the graph? | Shapes the stitch? |
+|---|---|---|---|
+| **Sure** | at least 20 to 1 ahead of every other explanation, by the tool's own reckoning | yes, as one microtubule | yes: the bend, and the last correction of the section's place |
+| **Possible, level 3** | ahead, but not by enough | as a labelled link | no |
+| **Possible, level 2** | less far ahead | as a labelled link | no |
+| **Possible, level 1** | barely ahead | as a labelled link | no |
 
-```
-        RIGHT                          WRONG
+A level is a **rank, not a percentage**: level 3 is better than level 2, but level 3 does not mean
+"90% right". Each possible join comes with its reason:
 
-     a'      b'                     a'      b'
-     │       │    section N+1       │       │
-     │       │                       ╲     ╱
-     │       │                        ╲   ╱
-  ───┼───────┼─── cut ───        ──────╳────── cut ───
-     │       │                        ╱   ╲
-     │       │                       ╱     ╲
-     │       │    section N         │       │
-     a       b                      a       b
-```
+- *another partner is nearly as good*: two microtubules lie so close together that the tool cannot
+  tell which one goes on;
+- *hardly better than unrelated ends*: for this cut, the ends lie far apart or point too
+  differently;
+- *an end lies deep below its face* (more than 30 nm), added to either of these.
 
-Right after the last decision, and before the final bend is fitted, the guard
-follows every joined line 3000 Å along its path on both sides of the cut, and
-looks at each other line that comes within 150 Å of the join. Two lines make an
-X when they run almost parallel (within 12°), stay side by side (on average at
-most 900 Å apart, 1000 to 3000 Å before and after the cut) and swap sides at
-the cut. The guard then swaps the two partners back; if the other line is a tip
-with no partner, it gives the join to that tip instead. It keeps the change
-only if the new joins pass the same distance and angle limits as any other join
-and make no X themselves; otherwise it leaves both tips unjoined. Lines that
-merely pass close are fine: flat microtubules stacked on each other often do.
-The guard is always on, with or without images. It is part of deciding the
-joins, not of the clean-up described below. It sees only microtubules that have
-a tip near the cut.
+**Five rounds.** The question is asked five times. After each round, the missing height and the bend
+(next step) are worked out again, from the **sure** joins of that round only. The next round then
+asks in this better frame. A doubtful join never moves anything, so a wrong one cannot drag its
+neighbours along.
 
-**Bend to fit — safely.** The matched stub pairs say "this point should move
-to there." We honour them with a **thin-plate spline** (TPS) warp: imagine
-pressing a thin metal sheet onto a grid of pins — it bends just enough to
-touch every pin while staying as flat as possible everywhere else. The pins
-are our stub pairs.
+---
 
-This is powerful but **dangerous**: a bad set of pins can fold the sheet over
-itself or spin it into a whirlpool — both physically impossible (cells do not
-pass through themselves). So we **guard** every bend:
+## Step 3 — Bend: undo the uneven shrink
+
+The sure joins act like survey markers. Each says "*this exact spot* moved here". A smooth field is
+laid through them, like a thin sheet that gives way a little at every marker. Four things keep it
+gentle:
+
+- **Only sure joins** hold it.
+- **It takes only bending.** The step from the missing height was taken out before, so it is never
+  bent into the volume.
+- **It does not follow every marker exactly.** The tool leaves each join out in turn and looks how
+  well the others predict it. The stiffness that predicts best is used.
+- **It calms down away from the markers.** Between and beyond the joins the field levels off, so it
+  does not run away towards the corners.
+
+Fewer than **8** sure joins are too few for a bend. Such a cut keeps its joins and its place, has no
+bend, and is marked *few sure joins*.
+
+**The plain part goes to the section, not to the bend.** Whatever the field has of a plain rotation,
+shift or stretch is given to the section's place. The reason lies in how a bend is applied: it is
+shared between the two sections, half each, and fades out through their thickness. A plain shift
+shared like that would make both sections lean over, like a pushed deck of cards.
 
 ```
-   ✗ FOLD (forbidden)         ✗ WHIRLPOOL (forbidden)        ✓ SAFE BEND
+   a shift, given to the section          the same shift, shared as a bend
 
-     ░░░░░░░░░                  ░░░    ░░░                     ░░░░░░░░░
-     ░░░░░░░░░                  ░░░ ↻↻ ░░░                     ░░░▒▒▒░░░
-     ▼▼ FOLDS BACK ▲▲           ░░░    ░░░                     ░░░░░░░░░
+      ┌────────┐                              ╱────────╱
+      │        │   moved, still upright      ╱        ╱    leaning
+      └────────┘                            ╱────────╱
 ```
 
-In plain terms: no area may collapse or turn inside-out, and no region may
-swirl. If a bend breaks either rule we smooth it more and re-fit; if nothing
-makes it safe, the bend is **rejected** and that spot just keeps the coarse
-alignment — a bad warp is never applied.
+---
 
-The rules are checked on a grid over the whole joint *and* between every two
-neighbouring pins. The second check matters: two pins close together that pull
-in different directions can fold the sheet in the small gap between them, too
-small for the grid to see.
+## Step 4 — Fill: where there are no microtubules
 
-**The final bend of a cut gets more care.** A tip lies a little below its cut
-face, and most microtubules cross the cut at a slant, so the two tips of a right
-pair are a little apart sideways. Each joined tip is therefore first moved to its
-face along its own slant, and the bend is fitted there, where the two sections
-touched. How stiff the bend is, is chosen by leaving some joins out and seeing how
-well the others predict them. If the bend still breaks a rule, the few joins at the
-trouble spot are followed less closely, step by step, before the whole bend is
-given up. Last, the two image faces are compared with and without the bend: a bend
-that makes them agree clearly worse than the coarse move alone is left out.
-
-**Fill the gaps with image features.** Microtubules do not cover the whole
-slice — the corners are often empty, and that is exactly where features like
-mitochondria or dark vesicles were seen to *jump* between sections. So in the
-MT-free regions we match the **image content** directly and fold those matches
-into the *same* bend, so the corners are pinned too:
+Microtubules do not cover the whole slice. The corners are often empty, and there features like
+mitochondria or dark vesicles can *jump* between sections. So in the regions without microtubules
+the tool matches the **images** directly and adds what they say to the bend:
 
 ```
         WHERE THE MICROTUBULES ARE          WHAT FILLS THE REST
@@ -434,87 +381,44 @@ into the *same* bend, so the corners are pinned too:
        │   . ███████████ . │               │ ▣  ███████████  ▣ │      match
        │ .  .   corner   . │               │ ▣  ▣   (corners) ▣│
        └───────────────────┘               └───────────────────┘
-       (MTs only pin the middle)           (image pins the corners)
+       (MTs only hold the middle)          (the image holds the corners)
 ```
 
-The two sets of matches — fibre stubs and image features — feed one guarded
-bend per interface, so the whole slice lines up, middle and corners alike.
+This **image fill** is a bend of its own. It is zero at the sure joins, so it does not disturb them.
+Image matches can be wrong in ways a sure join is not, so this bend passes several checks:
 
-The image patches are measured in ångström, not in pixels: on a stack with finer pixels the
-tool takes a coarser view of the face and larger patches, so each patch covers the same piece
-of the cell. If the whole field of view is smaller than one patch and the distance it may move,
-there is nothing safe to match, and that cut gets no fill (the log says so).
+- **It may not fold or swirl.** A bad set of matches can fold the image over itself or spin it into
+  a whirlpool. Both are physically impossible: cells do not pass through themselves. The rules are
+  checked on a grid over the whole face *and* between every two neighbouring matches. If a bend
+  breaks a rule, it is made stiffer and fitted again; if nothing makes it safe, there is no fill at
+  this cut.
 
-A few image matches are simply wrong: a patch of even texture, such as the inside of a nucleus,
-can seem to match a spot far away. So before a fill is fitted, every match is compared with the
-matches around it, once the overall shift, turn and stretch of the face are taken out. A match
-that points somewhere quite different from its neighbours is left out. A few such
-matches were enough to pull a whole fill hundreds of nanometres off and push the nuclear
-envelope out of line.
+```
+   ✗ FOLD (forbidden)         ✗ WHIRLPOOL (forbidden)        ✓ SAFE BEND
 
-The fill must also earn its place. It is fitted on half of the matches and must make the other
-half of the face agree better, and by more than fills fitted to the same matches with their
-directions scrambled, which carry no information. A fill that does not pass is not used.
+     ░░░░░░░░░                  ░░░    ░░░                     ░░░░░░░░░
+     ░░░░░░░░░                  ░░░ ↻↻ ░░░                     ░░░▒▒▒░░░
+     ▼▼ FOLDS BACK ▲▲           ░░░    ░░░                     ░░░░░░░░░
+```
 
-A fill that helps the face as a whole can still spoil one part of it, for example around a
-single false match whose neighbours disagree among themselves, so that the neighbour test above
-cannot single it out. So once a fill is kept, the places where it makes the faces agree worse
-are looked at again with the half-fits: where they lose there too, by more than the noise, the
-fill is held at zero (the microtubule warp alone) and fitted once more. On a shared case this
-lifted a seam's agreement from 0.077 to 0.103.
+- **A match must agree with its neighbours.** A patch of even texture, such as the inside of a
+  nucleus, can seem to match a spot far away. So every match is compared with the matches around it,
+  once the overall shift, turn and stretch of the face are taken out. One that points somewhere
+  quite different is left out.
+- **It must earn its place.** The fill is fitted on half of the matches and must make the other half
+  of the face agree better. It must also do better than fills fitted to the same matches with their
+  directions scrambled, which carry no information. A fill that does not pass is not used.
+- **It is held at zero where it does harm.** A fill that helps the face as a whole can still spoil
+  one part of it. Those places are found with the same half-fits, held at zero, and the fill is
+  fitted once more.
+- **It may not pull joins apart.** Both ends of every sure join are pinned. A fill that had to be
+  made stiffer can still move a pin a little. Where it pulls a pair further apart than right joins
+  are found apart in 19 cases out of 20, that pair is held exactly and the fill is fitted again.
 
-Both tips of every joined pair are pinned, so the fill should not pull a join apart. But a fill
-that must be smoothed to stay safe smooths the pins too, and on the shared cases it pulled a few
-joined pairs apart by up to 1,248 Å. So a pair the fill pulls apart further than right joins
-are found apart in 19 cases out of 20 (measured on each cut's own joins) is held exactly, and
-the fill is fitted again, until no pair is left that far apart. That holds a few pairs a cut;
-holding every pin exactly made the faces agree worse at 7 seams.
-
----
-
-## Stage 3 — Check every joint (the quality-control certificate, QC)
-
-Every section-to-section joint gets a small report card:
-
-- How many microtubule tips were joined (out of how many near the cut)?
-- Was the bend safe, or did we have to reject it?
-- Did the coarse rotation look confident, or was it a near-tie we had to
-  flag?
-
-A joint is **accepted only if every check passes**. Otherwise it is flagged
-with the reason, and the report page and the log tell you exactly which joints are
-confident and which need a human look (see *What the run tells you* below). This is the most important design
-choice of the whole tool: **it would rather flag uncertainty than silently
-produce a wrong stack.**
-
-**One subtlety worth knowing: connecting is judged separately from bending.**
-Whether two sections are *joined* (their microtubule networks linked) depends on
-whether the decided joins are clean — not on whether the local bend passed.
-So if the stubs pair up well but the bend comes out too twisty to apply safely,
-the sections are still joined and that spot simply keeps the coarse alignment
-(no bend there). A rejected bend never blocks a good connection — and a clean
-connection never forces a bad bend onto the volume.
-
-**When only few tips join.** On most cuts more than 30% of the tips find a partner. Where
-few microtubules really continue, a slice in the right place can stay below that. Between
-10% and 30% the two sections are still joined when there are at least 12 joins and at least
-a third of them are sure, with odds of nine to one or better. Only the sure ones are kept,
-and the cut is marked "few ends joined": look at it. Below 10% the sections are not joined.
-In every test with a slice in the wrong place, none came through this rule.
-
-One last filter looks at joins between two near-vertical tips, whose direction in
-the plane says little. Such a join is not used to link the microtubules when its
-sideways step is larger than the cut's own joins make plausible. The limit is about
-11 times the spread of the offsets that the join decision fitted on that cut (a step
-that large has a 1-in-1,000 chance), and never less than 2 times the typical spacing
-between tips, the fixed limit used before. So it can only allow longer steps than
-the fixed limit did; on the four test stacks it changed no join.
-
-A natural cross-check falls out of the design for free: if the coarse
-rotation were wrong, the microtubule stubs would not pair up in the fine
-stage — so a **low match fraction is itself a warning** that the coarse move
-needs a human look. (This warning reads step 1's very first pairing, before
-any bending could hide a wrong rotation.)
+The image patches are measured in ångström, not in pixels, so each covers the same piece of the cell
+on every stack. If the whole field of view is smaller than one patch and the distance it may move,
+there is nothing safe to match, and that cut gets no fill (the log says so). A section that was not
+placed gets no fill either.
 
 ---
 
@@ -530,7 +434,8 @@ lines in two places, in the same run. It is on by default;
 
 **Before the joins, in each section:**
 
-- a piece traced twice (the same points) keeps one copy;
+- a piece traced twice (the same points) keeps one copy. This helps the joins too: of two copies
+  each is as good a partner as the other, so their joins could only be *possible*;
 - a piece shorter than 100 Å is dropped;
 - a piece lying along a longer piece of the same section is dropped (the
   shorter one is the tracing error);
@@ -547,15 +452,16 @@ lines in two places, in the same run. It is on by default;
              gap ≤ 800 Å                            straight step
 ```
 
-**After the joins, on the stitched lines:**
+**After the joins, on the stitched lines** (an end that has a possible join is left alone here:
+it is never joined to anything else):
 
 - breaks still open, now also near a face, are joined by the same rule;
 - a line that ends at the top of section k and one that starts at the bottom
   of section k+2, with nothing of either in section k+1, are joined across the
   missing section when they line up (at most 5000 Å apart, within 40°, at most
-  600 Å to the side), when both cuts around section k+1 were trusted, and when
-  nothing traced in section k+1 comes within 300 Å of the gap (then the
-  section is not missing; the joins at its cuts were);
+  600 Å to the side), when both cuts around section k+1 have at least 8 sure
+  joins, and when nothing traced in section k+1 comes within 300 Å of the gap
+  (then the section is not missing; the joins at its cuts were);
 - a line shorter than 250 Å is dropped when another line comes within 150 Å
   of it (it is then most often a tracing error beside a real microtubule); a
   short line on its own stays, as the stub of a microtubule;
@@ -605,58 +511,211 @@ the stretch around a jerk is pulled back towards the smooth line, by at most
 70% and never more than 125 Å. The last 200 Å at each end of a line, where the
 joins start, never move, and no point is added or removed.
 
-**Every change can be checked.** In Amira the stitched graph marks every
-smoothed point (`Smoothed`), the two points of every new join (`RefineJoin`: 1
-inside a section, 2 across a missing section, 3 across a missing section where
-no microtubule showed in the image), every point drawn through a missing
-section (`RefineJoin` 4, `PieceId` −1) and the original traced piece of every
-point (`PieceId`). The dropped lines go to a graph of their own,
-`stitched_spatialGraph_removed.am`, each with the reason it was dropped
-(`RemovedReason`). `stitch_record.json` lists every change by the original
-piece and end, and the log counts them. (With IMOD models the dropped lines are
-listed in the record and the log only.)
+**Every change can be checked.** The graph marks every changed point, the dropped lines go to
+a graph of their own, and `stitch_record.json` lists every change by the original piece and end
+([Reading the result](#reading-the-result) has the names).
+
+---
+
+## Reading the result
+
+### In the terminal
+
+After the sections are placed, the terminal shows one line for each cut. An example with made-up
+names and numbers:
+
+```
+  ✓ sec01 → sec02   joined · 212 sure, 31 possible
+  ! sec02 → sec03   joined · 5 sure, 9 possible · few sure joins: look at this seam
+  ✗ sec03 → sec04   not placed · its position is a guess: look at this seam
+```
+
+| Mark | Meaning |
+|---|---|
+| ✓ | **joined**: placed, with enough sure joins for a bend |
+| ! | **few sure joins**: placed, but fewer than 8 sure joins (or none: "not joined"), so without a bend. Look at this seam |
+| ✗ | **not placed**: neither the ends nor the images show where the section lies. Look at this seam |
+
+There is no "percent joined". Many ends near a cut are real ends, so a low share says nothing bad. A
+terminal that cannot print these marks shows `ok`, `!` and `x`. At the end of the run the *Result*
+panel says how many cuts were joined and lists what to check.
+
+### The files
+
+| File | What it is |
+|---|---|
+| `stitched_volume.am` or `.mrc` | the stitched 3D image |
+| `stitched_spatialGraph.am` or `stitched_model.mod` | the stitched microtubules, joined across the cuts by the sure joins; in the Amira graph also one short labelled segment for each possible join |
+| `stitched_spatialGraph_removed.am` | the lines the clean-up took out, each with the reason (Amira graphs only) |
+| `stitch_report.html` | the report page: open it in a browser |
+| `stitch_record.json` | every join and every change, for scripts |
+| `stitch_log.txt` | the full log |
+
+The file of removed lines is written only when there is something to put in it.
+
+### Seeing the joins in Amira
+
+The stitched graph carries a label group and fields you can colour by:
+
+- `Joins`, the label group: a possible join is labelled `Possible_level_3` (the best),
+  `Possible_level_2` or `Possible_level_1`; a microtubule has no label;
+- `PossibleJoin`: the **number** of a possible join, the same as in the report and the record; 0 for
+  a microtubule. The joins are numbered 1, 2, 3 … through the whole stack;
+- `SectionIdx`: the section each point came from (0 for the first);
+- `AtJoint`: 1 at the two points of every joint, where a microtubule passes from one section to the
+  next;
+- `JointAngleDeg` and `JointOverallDeg`: how much the microtubule turns at a joint, close to it and
+  over the whole pieces. 0° means straight on. The angle is taken in 3D between the direction before
+  the cut and the direction after it. The sideways step at the seam is left out, because it comes
+  from the missing height and is not a bend. `MaxJointAngleDeg` and `MaxJointOverallDeg` give the
+  largest one of each microtubule;
+- `ChainLength` and `NJoints`: how many sections a microtubule runs through, and how many joints it
+  has;
+- `PieceId`, `Smoothed`, `RefineJoin`, `BreakJoins`, `GapJoins`, `WeakGapJoins`: what the clean-up
+  did. `RefineJoin` is 1 at a join inside a section, 2 across a missing section, 3 across a missing
+  section where no microtubule showed in the image, and 4 at the points drawn through a missing
+  section (`PieceId` −1).
+
+To judge the possible joins:
+
+1. Load `stitched_spatialGraph.am` with the stitched volume and colour its segments by the label
+   group `Joins`. The microtubules are grey; the possible joins are yellow (level 3, the best),
+   orange (2) and red (1).
+2. Each short segment bridges the two ends the tool thinks may belong together. It is a segment of
+   its own that meets the two microtubules at their end nodes. They themselves are not changed: each
+   keeps its own length and number.
+3. Look at the image around it. If you disagree, delete the segment. If you agree, keep it; to make
+   one microtubule of the three segments, remove the two nodes between them.
+4. To leave out a whole level, select it by its label and hide or delete it. Without any of the
+   possible joins the graph holds the sure joins only.
+
+If you count microtubules or measure their lengths in another program, leave out the segments whose
+`PossibleJoin` is not 0.
+
+With IMOD models the possible joins are listed in `stitch_record.json` only. There each one has its
+number, its level, its reason, and the two pieces and ends it would join, by their
+number in your own graphs.
+
+### What to do with a cut that is marked
+
+**✗ Not placed.** Do not trust how the part above this cut lies on the part below it. Each of the
+two parts is fine in itself, but the upper one, as a whole, sits on a guess. What to try:
+
+1. Check the stack: is a section missing here, out of order, or upside down? A flipped or mirrored
+   section can never match.
+2. Look at the two faces in the *Seams* part of the report. Do you recognise the same cell in both?
+3. If you ran with graphs only, run again with the volumes: the images are the second witness.
+4. Trace more microtubules near the two faces, if there are any, and run again.
+5. If nothing helps, stitch the sections below and above the cut as two stacks, and treat them as
+   two samples.
+
+**! Few sure joins.** The section is placed, and the joins that are drawn are sure ones. But nothing
+was bent here, so away from the middle the seam may not fit well. Look at the seam in the report. If
+the two faces lie well on each other, all is fine: perhaps few microtubules cross here. If many do
+cross, check the tracing near the faces. Lines that stop far below the face, or that were traced
+twice, leave few sure joins. Then look at the possible joins.
+
+**Possible joins.** They are normal on any cut with a dense bundle; you may leave them as they are.
+Go through them, level 3 first, when a full count or the length of single microtubules matters to
+you. If you count microtubules, say which joins you counted. With the sure joins alone some
+microtubules are cut in two; with all possible joins some are joined wrongly. The truth lies
+between.
+
+And if the result looks wrong to you although nothing is marked, please share the case (`--share`,
+below).
+
+---
+
+## What the tool cannot do
+
+- **A handful of microtubules without images is not enough.** Even perfect pairs do not reach the
+  limit when there are only a few of them. Such a cut is not placed. With volumes, the images
+  can make up for it.
+- **Microtubules traced twice have only possible joins.** The two copies are equal rivals. The
+  clean-up removes copies before the joins (it is on by default), but copies that lie further apart
+  can stay.
+- **The missing layer is not put back.** The tool knows about how high it is, but it still stacks
+  the sections face to face. So the stitched volume is a little too thin, and slanted microtubules
+  make a small step at each cut.
+- **Traced lines are cut at the edge of the volume.** What was traced beyond it is lost, though it
+  could help the joins.
+- **A possible join's level is a rank, not a chance.**
+- **Two sure joins that cross are not looked for.** Two microtubules that run side by side could be
+  joined the wrong way round. This is rare: such pairs are usually each other's rivals, and so only
+  possible.
+- **The bend from the sure joins has no guard against folding.** Its joins are certain and it is
+  kept gentle, so none is expected. If it is too steep somewhere for the volume to follow the
+  microtubules, the log warns.
 
 ---
 
 ## How well it works
 
-On a hand-curated stitch of five serial sections, made with the earlier Amira
-Serial Section Aligner and checked by an expert (1,226 joins, after a review of
-43 disputed cases), version 1.18.1 finds **98%** of the curated joins (1,199),
-and about nine in ten of the joins it makes are curated ones. One curated
-stack is still a small test: the numbers say the method works on this kind of
+Two stacks have been checked join by join by a person.
+
+- A stitch of five sections made with the earlier Amira Serial Section Aligner and checked by an
+  expert (1,226 joins, after a review of 43 disputed cases). The tool's sure joins hold
+  1,157 of them, and none joins a wrong partner. With the possible joins it finds 1,202, and 2 have a
+  wrong partner.
+- A *C. elegans* stack of five sections with few microtubules (179 joins). The sure joins hold
+  141 of them, and none is wrong. With the possible joins it finds 165, and 3 are wrong.
+
+We also tried every real cut of eight stacks. The tool places 99 of 101, and
+without images 91. Of 146 pairs of faces that do not belong together it places none.
+
+Two checked stacks are still a small test. The numbers say that the method works on this kind of
 data, not that every stack will look the same.
 
 ---
 
 ## What if some sections have no microtubules?
 
-Almost nothing changes — because the coarse stage was image-driven all along.
-(And with microtubule graphs but no volumes, the tool solves the poses from the
-microtubules alone and then decides the joins the same way.)
-On a stack with no microtubule graphs, we run the same coarse step (rotation,
-shift, stretch, all from the image) and then skip straight to the
-**image-feature** fill for the local bend. The microtubules, when present, are
-a bonus that makes the *fine* step sharper; they are not required to get
-a result.
+Then the images do it all. If even one section has no graph, the whole stack is stitched **from the
+images alone**. (The other way round works too: with graphs but no volumes, the tool places the
+sections by the microtubule ends alone.)
 
-The one honest caveat: on a very round, featureless slice the image has little
-to lock onto, so the rotation can be uncertain — and there the tool flags the
-interface rather than guess. Microtubules, when you have them, are the best
-cure for exactly that case.
+**Rotation.** We turn one image over every angle from 0° to 360° and, at each angle, count how many
+small image patches find a confident partner on the other face. The right angle has the most
+agreeing patches.
+
+```
+       angle = 0°     angle = 45°     angle = 90°    ...   angle = 130°
+       ──────────     ──────────      ──────────           ──────────
+        few patches    some patches    few patches          MOST patches
+        agree          agree           agree                agree  ✓
+```
+
+Why try every angle? A common shortcut reads the rotation from the overall *shape* of the slice. But
+many slices are round-ish or symmetric, and then the shortcut gives the wrong answer or none at all.
+
+This also settles the **upside-down question**. A symmetric slice turned by 180° looks almost the
+same, but the wrong turn leaves only a handful of patches agreeing, so it loses the count. When two
+angles really tie, the tool compares the images one more way over a central disk, and checks the
+answer against the traced **outline** of the slice. The cut is then marked for you to look at.
+
+**Shift.** The same patches tell how far the slice slid sideways. If too few agree, the shift is set
+to zero and the cut is marked, rather than using a noisy guess.
+
+**Stretch.** Once the rotation is fixed, the stretch is measured, separately along x and y. An
+impossible stretch is refused.
+
+**Bend.** The image fill (step 4) then does the local bend over the whole face.
+
+Without microtubules nothing confirms the images, so the run starts with a warning. On a very round,
+featureless slice the rotation can be wrong. Traced microtubules are the best cure for exactly that
+case.
 
 ---
 
 ## Tuning the export — two knobs that change wall time
 
-The stitching math is the same regardless of settings, but the final step
-(warping every input voxel into the output canvas) can be sped up by an
-order of magnitude on a real-size dataset. Two knobs, each safe to leave
-at its default:
+The stitching itself is the same regardless of these settings. But the final step
+(warping every input voxel into the output canvas) can be sped up a lot on a real-size
+dataset. Two knobs, each safe to leave at its default:
 
-### 1. Coarse warp grid — `warp_coarse_px`
+### 1. Coarse warp grid — `--warp-coarse-px`
 
-The local bend is **smooth by construction** — neighbouring pixels get almost
+The local bend is **smooth** — neighbouring pixels get almost
 the same nudge. So instead of asking "where does *each output pixel* come
 from?" once per pixel (slow), we ask it on a coarse grid and fill in the gaps
 by linear interpolation:
@@ -672,42 +731,41 @@ by linear interpolation:
 ```
 
 Default is 8 px — the error you get back is sub-pixel, invisible at typical EM
-contrast. Set `warp_coarse_px=0` for the full per-pixel evaluation.
+contrast. Set `--warp-coarse-px 0` for the full per-pixel evaluation.
 
 The same grid also answers the question the right way round. The bend moves a
 microtubule point `x` to `x + D(x)`, but to fill an output pixel `y` the volume
 needs the point that *lands* on `y`. The export solves that exactly at
 every grid point and every slice (a few rounds of "step back by the bend at the
-point you would come from"), instead of the shortcut `y − D(y)`, which
-puts the image up to ~10 px away from its microtubule where the bend changes fast
-(FemalePN); the exact answer keeps them within half a pixel.
+point you would come from"). The shortcut `y − D(y)` would put the image several
+pixels away from its microtubule where the bend changes fast.
 
-### 2. Auto GPU chunk size — `gpu_chunk`
+### 2. GPU chunk size — `--gpu-chunk`
 
-On the GPU the warp runs a few Z-slices at a time so the device never holds
-the whole multi-GB volume at once. Default `None` asks the card how much
+On the graphics processor (GPU) the warp runs a few Z-slices at a time, so the device never holds
+the whole multi-GB volume at once. By default the tool asks the card how much
 memory is free and picks a chunk that uses about half of it — so a 24 GB card
 gets a bigger chunk than an 8 GB card, automatically. (Apple's MPS cannot
-report free memory, so it uses a small, safe chunk.) Pass an integer to
+report free memory, so it uses a small, safe chunk.) Pass a whole number to
 override.
 
 ### Writing — no knob
 
-On a large stack most of the export's time is the disk: the stitched Monopoles
+On a large stack most of the export's time is the disk: our largest stitched
 volume is 16.6 GB. Each warped chunk goes straight into the output file, written
 by a second thread while the next chunk is warped, so the volume is written once
-and the disk and the warp work at the same time. The file is called `stitched_volume.am.partial` until it is complete, so
-a run that stops half way never leaves a file that looks finished.
+and the disk and the warp work at the same time. The file is called
+`stitched_volume.am.partial` until it is complete, so a run that stops half way never
+leaves a file that looks finished.
 
 ---
 
-## Running the cuts side by side — `workers`
+## Running the cuts side by side — `--workers`
 
-Each cut between two sections is worked out on its own: its microtubule ends, the
-coarse move between its two sections and the settings are all it needs. So the
-stitcher hands the cuts out to several worker processes at once — the microtubule
-bend, the join decision, the second look at weak cuts and the image fill — and
-collects the answers in cut order. By default it uses the number of processor cores
+Each cut between two sections is worked out on its own: its microtubule ends and the pictures of
+its two faces are all it needs. So the stitcher hands the cuts out to several worker processes at
+once — placing, joining and bending first, the image fill afterwards — and collects the answers in
+cut order. By default it uses the number of processor cores
 minus two (`--workers` sets it; `--workers 1` does everything in one process). The
 answer does not depend on the number of workers (on a Mac to the last bit; on Linux and
 Windows the last digits of a few numbers can differ).
@@ -724,21 +782,25 @@ stops with an error that tells you so.
 Every run leaves two files next to its outputs.
 
 **`stitch_report.html`** is a page to open in a browser. It starts with the answer to "can I use
-this?": how many cuts were joined, and a short list of what to check, such as a cut that was not
-joined, a rotation the images were unsure of, or a join across a missing section that the image
-could not confirm. Beside it a bar for each section shows its microtubules: joined to the next
-section, joined across a skipped section, not joined, or removed by the clean-up. Below come the
-cuts, then the **seams**: the top of one section and the bottom of the next, as they look in the
-stitched volume, with the joined ends, the free ends and the bend drawn on them, so a misaligned
-cut is seen at a glance. Then the graph, the files written, the time of each step, and the
-resources the run used: memory, processor, graphics card and disk, with a chart over the run.
-The page is rebuilt as each step starts and ends, so you can open it while a long run is still
-going and see which step it is in.
+this?": how many cuts were joined, and a short list of what to check, such as a section that could
+not be placed, a cut with few sure joins, or a join across a missing section that the image could
+not confirm. Beside it a bar for each section shows its microtubules: joined to a neighbouring
+section, joined across a skipped section, not joined, or removed by the clean-up; between the bars
+stand the cuts with their sure and possible joins. Below come the cuts as a table, then the
+**seams**: the top of one section and the bottom of the next, as they look in the stitched volume,
+laid over each other. Where the two faces agree the picture turns yellow (you can choose other
+colours). Lines with dots are the sure joins; dashed lines with diamonds are the possible ones, and
+pointing at one shows its number and level. Circles are ends without any partner. Arrows show the
+bend. So a misaligned cut is seen at a glance. Then come the graph, the files written, the time of
+each step, and the resources the run used: memory, processor, graphics card and disk, with a chart
+over the run. The page is rebuilt as each step starts and ends, so you can open it while a long run
+is still going and see which step it is in.
 
 **`stitch_log.txt`** is the full record, written line by line as the run goes, each line with the
 time since the start. It begins with every setting, so a run can be repeated exactly, and the
-machine and software it ran on. Warnings start with `!`; they also show in the terminal's yellow
-box and on the page.
+machine and software it ran on. For each cut it says how the section was placed and with what score,
+the missing height that was found, and how many joins of each level there are. Warnings start with
+`!`; they also show in the terminal's yellow box and on the page.
 
 If a run fails or is stopped (Ctrl-C, or a cluster's time limit), both files are still written
 and say in which step it stopped and why. Keeping the report costs about a second per run and
@@ -749,11 +811,11 @@ changes nothing in the outputs.
 ## Sharing a case — `--share`, and rerunning it here
 
 Every improvement to the stitcher so far came from running it again on a stack and comparing the
-result with a truth. A user's log shows *where* a run went wrong, not *why*, and it cannot be
-rerun; and nobody can send 7–13 GB of volumes for each case. But a stitch reads little of its
-volumes: the image steps read the faces of each cut at half or quarter resolution, the joins depend
-on the graphs, and judging a join needs only the image near each end. `pandorica stitch --share`
-keeps that, in one ZIP file, the **case bundle**, which reruns here without the volumes.
+result with a truth. A user's log shows *where* a run went wrong, not *why*, and it cannot be rerun;
+and nobody can send 7–13 GB of volumes for each case. But a stitch reads little of its volumes: the
+image steps read the faces of each cut at reduced resolution, the joins depend on the graphs and
+those faces, and judging a join needs only the image near each end. `pandorica stitch --share` keeps
+that, in one ZIP file, the **case bundle**, which reruns here without the volumes.
 
 **Asking first.** Before anything else the terminal shows the data-sharing terms and asks for
 `y`/`yes` or `n`/`no`; no means a normal run. With no terminal to answer in (a cluster job, a
@@ -768,7 +830,7 @@ installs a *recorder* behind `open_volume_file`, the one function every step use
 section volume. From then on each section volume it returns is wrapped: it reads exactly what
 the plain reader reads and tells the recorder which planes it read. Outside the export the
 recorder stores each plane once, as read, at the resolution it was read (`read_d2`, `read_d4`):
-that is all the image pose and the image fill need to run again exactly.
+that is all the image steps need to run again exactly.
 
 **Cutting pieces from the export's own reads.** To write the stitched volume the export reads every
 slice of every section once, in order. Just before it writes, it gives the bundle the stitched
@@ -776,9 +838,10 @@ graph and where it placed each section (the export geometry), and a *planner* ch
 full-resolution boxes in the sections:
 
 1. around every microtubule end: from the end to the nearer face plus 10 slices, ±500 Å across;
-2. around every unconnected end within 1,000 Å of a seam: the seam inspector's crop (±1,000 Å
+2. around every end within 1,000 Å of a seam that has no join: a box around it (±1,000 Å
    across, ±1,500 Å in depth), mapped back into each section it covers;
-3. around the blocks the density step will read (the clean-up's image check of joins across a
+3. the same around the ends of the possible joins;
+4. around the blocks the density step will read (the clean-up's image check of joins across a
    missing section), mapped back the same way.
 
 While the export reads, two *taps* see each slice go by: one averages blocks of 4 × 4 × 4 voxels
@@ -788,16 +851,16 @@ The density step's blocks of the stitched volume are kept as it reads them. The 
 reads of its own. Each of these hooks is guarded like the seam pictures: an error in one
 turns sharing off with one warning and deletes the partial file, and the run goes on.
 
-**A size limit.** The upload form takes at most 10 GB a file, so a bundle has a budget of 8 GB.
-The planner knows every piece's size before the export starts. Over budget, it drops pieces in this
+**Two size limits.** The full-resolution boxes together hold at most half of your volumes, as the
+terms say. And the upload form takes at most 10 GB a file, so a bundle has a budget of 8 GB. The
+planner knows every piece's size before the export starts. Over a limit, it drops pieces in this
 order until the bundle fits: the boxes around every end, section by section from the most crowded;
-then the boxes around the seam ends, cut by cut from the last; then the boxes around the density
-blocks; then the quarter copy. Each drop is a note in the bundle and a warning in the log. The same
-drops apply when the output drive has less free space than the volume still to be written, the
-bundle and 1 GB to spare. The planes the image steps read, the density blocks, the geometry, the
-inputs and the run's own files are never dropped: without them the bundle cannot be rerun. On the
-largest test stack (Monopoles) the bundle came to 7.7 GB at the budget: the boxes around every end
-were left out for all sections, and the seam-end boxes of one cut.
+then the boxes around the ends without a join, cut by cut from the last; then, the same way, those
+around the ends of possible joins; then the boxes around the density blocks; then, for the budget
+only, the quarter copy. Each drop is a note in the bundle and a warning in the log. The same drops
+apply when the output drive has less free space than the volume still to be written, the bundle and
+1 GB to spare. The planes the image steps read, the density blocks, the geometry, the inputs and the
+run's own files are never dropped: without them the bundle cannot be rerun.
 
 **The end of the run.** After the outputs and the report page are written, the log gets a
 `--- Case bundle ---` block (the file, its size, the size of each kind of piece, the notes, the
@@ -808,34 +871,35 @@ upload form in the browser on a desktop, or prints its address. pandorica sends 
 fails, or is stopped with Ctrl-C, still finishes its bundle from what it kept, marked `failed` or
 `stopped`; a run stopped by the system (SIGTERM, usually a time limit) deletes it, as there is no
 time to write it. The stitched volume, the graphs and the record are the same bytes with or without
-`--share` (EXP-021); keeping the bundle made the run 14 % longer on FemalePN (36 s) and 27 %
-longer on Monopoles (178 s).
+`--share`. Keeping the bundle makes the run longer, on our test stacks by
+about a third.
 
 **Rerunning a bundle.** `pandorica replay BUNDLE OUTPUT` writes the bundle's graphs and volume
 headers to a folder and runs the stitch there with the bundle's own settings. While it runs,
-`open_volume_file` answers each volume header with a stand-in volume that serves the planes from
-the bundle's stored reads and the boxes from its full-resolution pieces. Asked for anything the
-bundle does not hold, it stops with a message naming the section and the planes or the box: it
-never fills in zeros. The export does everything it does when it writes the volume except write it,
-and the density step reads its blocks from the bundle. Then the graphs and the record are compared
-with the bundle's copies byte for byte, and for each cut the joins added and removed and the
-largest change of the pose are listed in `replay_check.txt`. On the four test stacks every bundle
-replays to the same bytes. `pandorica bench` does this for a folder of bundles, scores each against
-a truth file when one lies beside it, and so shows which joins a change to the stitcher won or lost
-on real cases. `pandorica truth` makes such a truth file from the marks a reviewer sets on a bundle
-in the seam inspector (a separate tool).
+`open_volume_file` answers each volume header with a stand-in volume that serves the planes from the
+bundle's stored reads and the boxes from its full-resolution pieces. Asked for a plane or box the
+bundle does not hold, it stops with a message naming the section and what is missing: it never fills
+in zeros. Only the clean-up's image check goes on without a block it lacks: it leaves that join
+unmeasured, and says so. The export does everything it does when it writes the volume except write
+it, and the density step reads its blocks from the bundle. Then the graphs and the record are
+compared with the bundle's copies byte for byte. For each cut, `replay_check.txt` says which joins
+are still sure, now possible, gone or new, and how far the section moved.
+
+A bundle made by an older version still replays. Settings that no longer exist are ignored, with a
+note, and its one group of joins is looked up in both of today's groups. `pandorica bench` does this
+for a folder of bundles, scores each against a truth file when one lies beside it, and so shows
+which joins a change to the stitcher won or lost on real cases.
 
 **Boxes of the stitched volume, without it.** A bundle cannot hold the stitched volume, but it holds
 what makes it: the full-resolution pieces and the geometry. The stitched-box builder
 (`pandorica/share/stitched.py`) renders any box of the stitched volume from them with the export's
-own per-slice code: the same points, the same inverse warp, found slice by slice from the
-section's first slice, and the same rounding. A box for the seam inspector takes about 0.5–0.7 s
-on the curated stack. On Monopoles the first box in a section takes about 5 s, almost all of it
-finding the inverse warp of each slice up to the box; the builder keeps those warps (up to
-256 MiB a section), so the next boxes near the same cut take under 1 s. A
-replay uses the builder to rebuild a density block the bundle lacks, or every block when the replay
-places the sections otherwise than the run that made the bundle (after a change to the stitcher);
-the seam inspector uses it to show a bundle, black where the bundle holds nothing.
+own per-slice code: the same points, the same inverse warp, found slice by slice from the section's
+first slice, and the same rounding. A box around an end takes about 0.5–0.7 s on a mid-sized
+stack. On the largest test stack the first box in a section takes about 5 s, almost all of
+it finding the inverse warp of each slice up to the box; the builder keeps those warps (up to 256
+MiB a section), so the next boxes near the same cut take under 1 s. A replay uses the builder to
+rebuild a density block the bundle lacks, or every block when the replay places the sections
+otherwise than the run that made the bundle (after a change to the stitcher).
 
 **Limits.**
 
@@ -850,33 +914,26 @@ the seam inspector uses it to show a bundle, black where the bundle holds nothin
   boxes are left out with a note, and the quarter copy is kept only when the factor divides 4.
 - *What is never kept.* The faces are not kept whole at full resolution (1.3–3.4 GB more on our
   stacks), so a microtubule traced on neither side of a cut stays out of reach. A replay writes no
-  stitched volume. On a dense stack the budget drops boxes, as above.
+  stitched volume. On a dense stack the limits drop boxes, as above.
 
 ---
 
 ## Summary in one paragraph
 
-A cut section is distorted two ways: a **global squish** from the knife (the
-same everywhere) and an **uneven local pucker** from beam baking (different in
-every spot). So the stitcher works in two stages. The **coarse** stage reads
-one whole-slice move — rotation, shift, and an independent x/y **stretch** —
-straight from the **image** (brute-force angle search, hard for symmetry to
-fool; ABSTAIN when even that is unsure), and applies that same move to the
-microtubules. The **fine** stage then bends locally to undo the pucker:
-**microtubule cut-ends** pin the bend wherever fibres exist (paired with
-direction-aware Hungarian matching), **image features** pin the empty corners,
-and the whole bend is guarded so it can never fold or swirl. Which tips are
-**joined** into one microtubule is decided separately, in the aligned frame: a
-model learned on each cut asks of every candidate pair whether "same fibre" is
-more likely than "unrelated tip nearby", so tips that really end at the cut stay
-unjoined, and a guard undoes joins that cross a parallel neighbour. Before and
-after the joins, the traced lines are cleaned of copies, fragments, overlaps,
-breaks and jerks, and every change is marked for review. Every joint gets
-a confidence report card, and joints the tool is not sure about are flagged —
-never silently stitched; a report page lists them, with the seams as the stitched volume shows
-them. When no microtubules are present, the same coarse
-step runs and the fine bend relies on image features alone. With `--share`, a run also saves a
-case bundle from which it can be rerun here, exactly, without the volumes.
+Three things happen to a section on its way into the microscope: the knife squeezes it all over, the
+electron beam shrinks it unevenly, and a thin layer is lost at every cut. So the stitcher first
+**places** each section on the one below, with a rotation, a shift and a stretch, from two
+witnesses: the ends of the microtubules and the images of the two faces. If they do not say enough,
+the section is **not placed**, and you are told. Then it takes out the step that the missing layer
+makes along every slanted microtubule, and asks of every pair of ends whether they are one
+microtubule or two. **Sure** joins (at least 20 to 1 ahead of anything else) are drawn, and they
+alone bend the section to undo the uneven shrink. **Possible** joins get a number, a level from 3 to
+1 and a reason. They are labelled for you to judge, and change nothing. Where there are no
+microtubules, features in the images guide the bend; that part is checked so that it can never fold
+or swirl. Before and after the joins, the traced lines are cleaned of copies, fragments, overlaps,
+breaks and jerks, and every change is marked. A report page shows the seams and says what to check.
+Without graphs for every section, the images alone place and bend the sections. With `--share`, a
+run also saves a case bundle from which it can be rerun here, exactly, without the volumes.
 
 ---
 
@@ -886,50 +943,41 @@ case bundle from which it can be rerun here, exactly, without the volumes.
   3D tomogram.
 - **Tomogram** — the 3D image of one section, reconstructed from many 2D
   views in the microscope.
-- **Coarse stage** — the first, whole-slice alignment (rotation + shift +
-  stretch), read from the image and applied to image and microtubules alike.
-- **Fine stage** — the second, local bend that undoes the uneven baking
-  pucker, driven by microtubules and image features.
-- **Knife compression** — the global, one-direction squish the diamond knife
-  puts on every slice as it cuts. Undone by the coarse stretch.
+- **Cut** (also *interface* or *seam*) — where two neighbouring sections meet. A stack of n sections
+  has n − 1 cuts.
+- **Face** — the top or bottom surface of a section, at a cut.
+- **Knife compression** — the squish the diamond knife puts on every slice as it cuts, the same
+  everywhere. Undone by the stretch.
 - **Baking** — the electron beam shrinking the plastic to stabilise it;
-  uneven, so it puckers the slice. Undone by the fine bend.
-- **Anisotropic stretch** — a stretch that differs along x and y (not a single
-  uniform zoom). The coarse stage measures both, so the knife squish is
-  captured correctly.
-- **Microtubule (MT)** — a long, narrow tube-shaped fibre in the cell.
-  Crosses section cuts, leaving stubs on both sides.
-- **Stub / endpoint / tip** — where a microtubule meets the cut face of a
-  section: the end of its traced line nearer the face, within 100 nm of it.
-  The fine-alignment signal lives here.
-- **Search matcher** — step 1 of the fine stage: the pairing: as many pairs as the gates allow, to
-  find the bend.
-- **Join decision** — step 2 of the fine stage: a two-way model (same microtubule vs unrelated
-  tip nearby), learned on each cut, that decides which tips are joined; a tip
-  may stay unpaired.
-- **Crossing guard** — the check after the join decision that swaps back, or
-  refuses, a join whose line makes an X with a parallel neighbour at the cut.
+  uneven, so it puckers the slice. Undone by the bend.
+- **Microtubule (MT)** — a long, narrow tube-shaped fibre in the cell that can run through several
+  sections.
+- **End / tip** — the end of a traced line nearer a face, within 100 nm of it.
+- **Missing height** — how much is missing between two sections, in height: material lost in cutting
+  and baking. It makes the two ends of a slanted microtubule lie apart.
+- **Seam step** — the sideways step between those two ends: the missing height times the slant.
+- **Slant / lean** — how far a microtubule travels sideways for each ångström of height.
+- **Placement** — the rotation, shift and stretch that put a section on the one below.
+- **Placed / not placed** — whether the ends and the images together say enough to trust the
+  placement.
+- **Sure join** — two ends that are at least 20 to 1 one microtubule, against every other
+  explanation. Drawn in the graph, and used to bend the section.
+- **Possible join** — two ends that may be one microtubule. It has a number, a level (3 best, 1
+  weakest) and a reason, and changes nothing.
+- **Lead** — how far a join is ahead of the best other explanation. It decides the group and the
+  level.
+- **Bend / warp** — a smooth, local change of position, different in every spot.
+- **Image fill** — matching the images directly where there are no microtubules (for example in the
+  corners), so that these regions are bent into place too.
+- **Fold and swirl guard** — the check of the image fill: no area may collapse or turn inside out,
+  and none may spin.
 - **Track clean-up** — the clean-up of the traced lines before and after the
   joins (`--refine-tracks`, on by default): copies, tiny pieces, overlaps,
   breaks and jerks.
 - **Tracing break** — one microtubule traced as two pieces inside a section,
   with a small gap between them.
-- **Interface** — the cut between two neighbouring sections. There are
-  (n − 1) interfaces in a stack of n sections.
-- **ρ (rho)** — the typical spacing between microtubules in a section. Used as
-  a ruler so the same code works at any voxel size without retuning.
-- **Hungarian matching** — a classical algorithm that finds the best
-  one-to-one pairing between two sets, minimizing total cost.
-- **TPS warp** — Thin-Plate Spline. A smoothly bending transform that honours
-  a set of landmark pairs while staying as flat as possible.
-- **Image-fill** — matching the image content directly in microtubule-free
-  regions (e.g. corners) so they are pinned into the same fine bend.
-- **Diffeomorphism** — a warp that does not fold or tear. The two safety
-  checks (no inversion, no swirl) together guarantee it.
-- **ABSTAIN** — the tool's policy of flagging an interface as "I don't know"
-  rather than guessing, when no check is confident enough.
-- **QC certificate** — QC stands for quality control: the per-interface report card that summarises every
-  check; used to accept or flag each joint.
+- **Record** — the file `stitch_record.json`: every section's position, every join and every change,
+  for scripts.
 - **Case bundle** — the ZIP file a run saves with `--share`: the graphs, the image pieces the run
   read and boxes around the microtubule ends, from which the run can be repeated without the
   volumes (`pandorica replay`).

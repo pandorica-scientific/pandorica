@@ -22,7 +22,7 @@ from pandorica.stitch.matching.mt_endpoints import face_endpoints
 # --------------------------------------------------------------------------- #
 def _tip(ends, mt_id):
     """The fields of one microtubule's tip."""
-    i = ends.index_of([mt_id])[0]
+    (i,) = np.flatnonzero(ends.ids == mt_id)
     return {"pos": ends.pos[i], "dir": ends.dir[i], "zgap": ends.zgap[i]}
 
 

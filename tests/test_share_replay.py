@@ -22,6 +22,7 @@ from click.testing import CliRunner
 
 from pandorica import cli
 from pandorica.io import volume
+from pandorica.io.amira import read_spatial_graph, write_spatial_graph
 from pandorica.share.bundle import Bundle
 from pandorica.share.errors import MissingBundleData
 from pandorica.share.replay import BundleCrops, BundleVolume, _plain_name, compare, replay
@@ -29,7 +30,10 @@ from pandorica.stitch.report.journal import strip_time
 from pandorica.stitch.transform.solver import Pose
 from tests.share_helpers import (
     SECTIONS,
+    SETTINGS_1_19,
+    doubled_case,
     make_demo_stack,
+    record_of_1_19,
     run_case,
     small_bundle_copy,
     small_case_at_downscale_two,
@@ -38,7 +42,11 @@ from tests.share_helpers import (
 
 WIDE = {"COLUMNS": "200"}  # the command's panels on one line each
 # What a replay must give byte for byte (an Amira stack's outputs), when the run wrote them.
-COMPARED = ("stitched_spatialGraph.am", "stitched_spatialGraph_removed.am", "stitch_record.json")
+COMPARED = (
+    "stitched_spatialGraph.am",
+    "stitched_spatialGraph_removed.am",
+    "stitch_record.json",
+)
 OTHER_MACHINE = {
     "platform": "Linux-6.1.0-x86_64-with-glibc2.36",
     "system": "Linux",
@@ -86,6 +94,24 @@ def _drop_plane(bundle, dst, section: str = "sec02", d: int = 2) -> tuple[Path, 
     return _rewrite(bundle, dst, drop=set(chunks)), k
 
 
+def _older(src, dst, change=None) -> Path:
+    """The bundle ``src`` at ``dst`` as 1.19.0 would have made it: its record with one group of
+    joins (:func:`tests.share_helpers.record_of_1_19`, then ``change(record)``), the settings
+    that version had."""
+    with Bundle(src) as b:
+        record = record_of_1_19(json.loads(b.read_bytes("run/stitch_record.json")))
+    if change is not None:
+        change(record)
+
+    def manifest(m):
+        m["pandorica_version"] = "1.19.0"
+        m["settings"].update(SETTINGS_1_19)
+
+    text = json.dumps(record, indent=1).encode()
+    replaced = {"run/stitch_record.json": text}
+    return _rewrite(src, dst, replace=replaced, manifest=manifest)
+
+
 @pytest.fixture(autouse=True)
 def _nothing_left_installed():
     """Whatever a replay did, the bundle overlay (and any recorder) is removed after it."""
@@ -103,8 +129,8 @@ def replayed(shared_case, tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def small(tmp_path_factory) -> Path:
-    """The session's 256 px demo stack, read only: its joins are the true ones, but its image
-    steps fail (``tests/share_helpers.py``); the 640 px stack is needed only for those."""
+    """The session's 256 px demo stack, read only: its joins are the true ones
+    (``tests/share_helpers.py``)."""
     return small_stack(tmp_path_factory)
 
 
@@ -224,11 +250,11 @@ def test_a_plane_the_bundle_lacks_stops_the_replay_naming_it(tmp_path, small_bun
     assert "MissingBundleData" in (tmp_path / "out" / "stitch_log.txt").read_text()
 
 
-def _first_block(bundle) -> tuple[dict, tuple, tuple, str]:
-    """The bundle's first density block: its manifest row, its box ``[lo, hi)`` and the box as
-    an error names it (``z 0-15, y 64-127, x 0-63``)."""
+def _block(bundle, at: int = 0) -> tuple[dict, tuple, tuple, str]:
+    """One of the bundle's density blocks, in the order read: its manifest row, its box
+    ``[lo, hi)`` and the box as an error names it (``z 0-15, y 64-127, x 0-63``)."""
     with Bundle(bundle) as b:
-        block = b.manifest["density_blocks"][0]
+        block = b.manifest["density_blocks"][at]
     lo = tuple(block["lo"])
     hi = tuple(a + n for a, n in zip(lo, block["shape"], strict=True))
     text = ", ".join(f"{axis} {a}-{b - 1}" for axis, a, b in zip("zyx", lo, hi, strict=True))
@@ -242,8 +268,13 @@ def _full_chunks(bundle) -> set[str]:
         return {n for n in b._zf.namelist() if re.fullmatch(r"volumes/[^/]+/full/[\d.]+", n)}
 
 
-def test_a_density_block_the_bundle_lacks_stops_the_replay_naming_it(tmp_path, small_bundle):
-    block, lo, hi, text = _first_block(small_bundle)
+@pytest.mark.parametrize("which", ["a template's", "the join's"])
+def test_a_density_block_the_bundle_lacks_is_not_measured_and_named(tmp_path, small_bundle, which):
+    """The density step reads the templates' blocks first and the gap join's last. Without a
+    template's it is skipped, without the join's that join is not measured; the replay goes to
+    its end either way, and the check names the block."""
+    at = 0 if which == "a template's" else -1
+    block, lo, hi, text = _block(small_bundle, at)
 
     def without(m):
         m["density_blocks"] = [b for b in m["density_blocks"] if b["name"] != block["name"]]
@@ -256,14 +287,24 @@ def test_a_density_block_the_bundle_lacks_stops_the_replay_naming_it(tmp_path, s
     lacking = _rewrite(
         small_bundle, tmp_path / "lacking.zip", drop={block["name"], *full}, manifest=without
     )
-    lacks = re.escape(f"the bundle lacks the block {text} of the stitched volume")
-    with Bundle(lacking) as b, pytest.raises(MissingBundleData, match=lacks):
+    lacks = f"the bundle lacks the block {text} of the stitched volume"
+    with Bundle(lacking) as b, pytest.raises(MissingBundleData, match=re.escape(lacks)):
         BundleCrops(b).crop(lo, hi)
-    # every block a bundle holds was read by its run: the replay reads this one too, and says
-    # why it cannot rebuild it
-    with pytest.raises(MissingBundleData, match=lacks) as info:
-        replay(lacking, tmp_path / "out", log=_quiet)
-    assert "the bundle's full-resolution boxes" in str(info.value)
+    result = replay(lacking, tmp_path / "out", log=_quiet)
+    end = json.loads(Path(result["record"]).read_text())["refine"]["end"]
+    (join,) = end["gap_joins"]  # made as before, only not measured
+    if which == "a template's":
+        assert end["density"] == {"skipped": "the case bundle lacks blocks the templates need"}
+        assert end["gap_density"] == []
+    else:
+        assert end["density"]["templates"]["steep"] == 100
+        assert end["gap_density"] == [{"join": join, "measured": False}]
+    comparison = result["comparison"]
+    assert not comparison.same
+    (note,) = comparison.notes
+    assert note.startswith("the clean-up's image step asked for places the bundle does not hold")
+    assert lacks in note and "the bundle's full-resolution boxes" in note
+    assert f"  {note}" in comparison.lines
 
 
 def _shift_second_section(monkeypatch, dx_A: float) -> None:
@@ -300,21 +341,23 @@ def test_a_replay_placing_a_section_elsewhere_serves_no_stored_block(
     monkeypatch.setattr(replay_module, "_load_block", load)
     _shift_second_section(monkeypatch, 5.0)  # a fifth of a pixel: the canvas keeps its size
     # every block is then rebuilt from the full-resolution chunks (tests/test_share_stitched.py);
-    # a bundle without them stops, saying why
+    # with a bundle without them the step is skipped, and the check says why
     bare = _rewrite(small_bundle, tmp_path / "bare.zip", drop=_full_chunks(small_bundle))
     cannot = (
         r"the bundle's density blocks do not apply to this stitched volume \(differs: [^)]*"
         r"frames[^)]*\), and it cannot rebuild the block"
     )
-    with pytest.raises(MissingBundleData, match=cannot):
-        replay(bare, tmp_path / "out", log=_quiet)
+    result = replay(bare, tmp_path / "out", log=_quiet)
     assert served == []
+    end = json.loads(Path(result["record"]).read_text())["refine"]["end"]
+    assert end["gap_joins"] and list(end["density"]) == ["skipped"]
+    assert re.search(cannot, result["comparison"].notes[0]), result["comparison"].notes
 
 
 def test_with_another_geometry_every_box_goes_to_the_builder(small_bundle):
     from pandorica.share.capture import ExportGeometry
 
-    _, lo, hi, _ = _first_block(small_bundle)
+    _, lo, hi, _ = _block(small_bundle)
 
     class Builder:
         def __init__(self, dtype):
@@ -345,7 +388,7 @@ def test_with_another_geometry_every_box_goes_to_the_builder(small_bundle):
         assert builder.boxes == [(lo, hi)] and tuple(at) == lo and not got.any()
 
         # the hook itself: told the stored blocks do not apply, it serves none
-        _, _, _, text = _first_block(small_bundle)
+        _, _, _, text = _block(small_bundle)
         with pytest.raises(MissingBundleData, match=rf"{re.escape(text)}.*do not apply"):
             BundleCrops(b, stored=False).crop(lo, hi)
 
@@ -363,7 +406,6 @@ def test_a_tiff_stack_replays(tmp_path):
 def test_an_imod_stack_replays(tmp_path, small):
     """MRC volumes with IMOD models: the bundle copies the stitched model, and the replay
     writes it again byte for byte."""
-    from pandorica.io.amira import read_spatial_graph
     from pandorica.io.imod import write_imod_model
     from pandorica.io.mrc import LazyMrcVolume
 
@@ -467,6 +509,9 @@ def test_the_check_reports_joins_added_and_removed_per_cut(tmp_path, shared_case
     first, second = record["interfaces"]
     dropped = first["joins"].pop(0)  # the replay has this join more at the first cut
     second["joins"].append([9999, 0, 9999, 1])  # and this one fewer at the second
+    second["possible"].append(  # and a possible join of the bundle's gone there
+        {"number": 1, "join": [9998, 0, 9998, 1], "level": 1, "reason": "made up"}
+    )
     record["poses"][2]["Tx"] += 10.0  # the third section 10 Å away in the bundle
     # the cut's pose (the third section on the second) then moves every point by this much
     moved = float(np.linalg.norm(Pose.from_dict(record["poses"][1]).inverse().matrix @ [10, 0]))
@@ -480,18 +525,22 @@ def test_the_check_reports_joins_added_and_removed_per_cut(tmp_path, shared_case
     assert not comparison.same
     a, b = first["label"], second["label"]
     assert comparison.verdict == (
-        f"differs: stitch_record.json; joins changed at {a} (1 added, 0 removed), "
-        f"{b} (0 added, 1 removed)"
+        "differs: stitch_record.json; joins changed at 2 of 2 cuts (1 new, 1 gone, 1 possible gone)"
     )
     line_a = next(line for line in comparison.lines if line.startswith(f"  {a}:"))
     line_b = next(line for line in comparison.lines if line.startswith(f"  {b}:"))
     n = len(first["joins"])
-    assert f"{n} joins in the bundle, {n + 1} now; 1 added, 0 removed" in line_a
-    assert "the pose moved at most 0.00 Å and 0.0000°" in line_a
-    assert "0 added, 1 removed" in line_b
+    assert line_a == (
+        f"  {a}: {n} sure joins in the bundle: {n} still sure, 0 now possible, 0 gone; "
+        "0 possible joins: 0 now sure, 0 still possible, 0 gone; new: 1 sure, 0 possible; "
+        "the pose moved at most 0.00 Å and 0.0000°"
+    )
+    assert f"{n + 2} sure joins in the bundle: {n + 1} still sure, 0 now possible, 1 gone" in line_b
+    assert "1 possible joins: 0 now sure, 0 still possible, 1 gone; new: 0 sure" in line_b
     assert f"the pose moved at most {moved:.2f} Å and 0.0000°" in line_b
-    assert f"    added   {dropped}" in comparison.lines
-    assert "    removed [9999, 0, 9999, 1]" in comparison.lines
+    assert f"    new           {dropped}" in comparison.lines
+    assert "    gone          [9999, 0, 9999, 1]" in comparison.lines
+    assert "    possible gone [9998, 0, 9998, 1]" in comparison.lines
     cuts = {c["label"]: c for c in comparison.to_dict()["cuts"]}
     assert cuts[a]["added"] == [dropped] and cuts[b]["removed"] == [[9999, 0, 9999, 1]]
     assert abs(cuts[b]["pose_A"] - moved) < 1e-6 and 9.9 < moved < 10.1
@@ -549,12 +598,13 @@ def test_a_newer_version_is_the_same_once_the_version_is_set_equal(tmp_path, sha
 
 
 def test_older_settings_replay_with_a_note_each(tmp_path, small_bundle):
-    """A setting this version does not take is dropped, and before 1.17.0 ``use_gpu`` took
-    None, which meant what True means now: one replay of a bundle with both."""
+    """The settings this version does not take are dropped with one note on all of them, and
+    before 1.17.0 ``use_gpu`` took None, which meant what True means now: one replay of a bundle
+    with both."""
 
     def old(m):
         m["settings"]["use_gpu"] = None
-        m["settings"]["old_option"] = 3
+        m["settings"].update(SETTINGS_1_19)
 
     bundle = _rewrite(small_bundle, tmp_path / "old.zip", manifest=old)
     result = replay(bundle, tmp_path / "out", log=_quiet)
@@ -562,30 +612,93 @@ def test_older_settings_replay_with_a_note_each(tmp_path, small_bundle):
     assert comparison.same, comparison.lines
     notes = [
         "setting use_gpu = None read as True (its meaning)",
-        "setting old_option = 3 dropped: this pandorica's run_stitch does not take it",
+        "settings this pandorica no longer has, ignored: warp_tangent_weight = 0.4, "
+        "cut_vertical_jog_rho = None, cpd_coarse = True",
     ]
     assert comparison.notes == notes
     check = (tmp_path / "out" / "replay_check.txt").read_text().splitlines()
     assert all(f"  {note}" in check for note in notes)
 
 
+def test_a_possible_join_that_differs_fails_the_check(tmp_path, tmp_path_factory):
+    case = doubled_case(tmp_path_factory)
+    out, name = tmp_path / "out", "stitched_spatialGraph.am"
+    result = replay(case.bundle, out, log=_quiet)
+    assert result["comparison"].same, result["comparison"].lines
+    _same_outputs(case.out, out)
+
+    graph = read_spatial_graph(str(out / name))
+    assert graph.edge_int_fields["PossibleJoin"][-4:].tolist() == [1, 2, 3, 4]
+    before = (out / name).read_bytes()
+    write_spatial_graph(str(out / name), graph, binary=True)
+    assert (out / name).read_bytes() == before  # as the export writes it
+    level = graph.edge_int_fields["Joins"]
+    graph.edge_int_fields["Joins"] = np.r_[level[:-1], level[-1] - 1]
+    write_spatial_graph(str(out / name), graph, binary=True)
+    assert compare(case.bundle, out).verdict == f"differs: {name}"
+
+
+def test_a_bundle_of_an_older_version_replays_and_says_where_its_joins_went(
+    tmp_path, tmp_path_factory
+):
+    """Up to 1.19.0 a record had one group of joins. A join of it that is only possible now is
+    not gone, and a possible join it never had is no change to its joins."""
+    bundle = doubled_case(tmp_path_factory).bundle
+    lost = []
+
+    def one_group(record):
+        first, second = record["interfaces"]
+        first["joins"] += [[2, 1, 2, 0], [9999, 0, 9999, 1]]  # only possible now; not made now
+        lost.append(second["joins"].pop(0))  # a join the older version missed
+
+    old = _older(bundle, tmp_path / "old.zip", one_group)
+    result = replay(old, tmp_path / "out", log=_quiet)
+    comparison = result["comparison"]
+    assert not comparison.same
+    assert comparison.verdict == (
+        "differs: stitch_record.json; joins changed at 2 of 2 cuts (1 new, 1 now possible, 1 gone)"
+    )
+    assert comparison.files == {
+        "stitched_spatialGraph.am": "same bytes",
+        "stitch_record.json": "differs",
+    }
+    first, second = comparison.cuts
+    assert (first["before"], first["kept"], first["now"]) == (23, 21, 21)
+    assert first["to_possible"] == [[2, 1, 2, 0]] and first["removed"] == [[9999, 0, 9999, 1]]
+    assert first["possible_before"] is None and first["possible_now"] == 2
+    assert first["added"] == [] and first["possible_added"] == [[3, 1, 3, 0]]
+    assert second["added"] == lost and second["removed"] == second["to_possible"] == []
+    text = "\n".join(comparison.lines)
+    assert (
+        "sec01->sec02: 23 joins in the bundle: 21 still sure, 1 now possible, 1 gone; "
+        "new: 0 sure, 1 possible; the pose" in text
+    )
+    assert "    now possible  [2, 1, 2, 0]\n    gone          [9999, 0, 9999, 1]\n" in text
+    dropped, one = comparison.notes
+    assert dropped.startswith("settings this pandorica no longer has, ignored: warp_tangent_weight")
+    assert one.startswith("the bundle's record is from before 1.20.0 and has one group of joins")
+
+
 def test_a_stale_file_in_the_output_folder_does_not_change_the_verdict(tmp_path, small_bundle):
     out = tmp_path / "out"
     out.mkdir()
+    # an earlier run's; neither this bundle nor its replay has one
     removed = "stitched_spatialGraph_removed.am"
-    stale = out / removed  # an earlier run's; neither this bundle nor its replay has one
-    stale.write_bytes(b"an earlier run's removed tracks")
+    stale = (removed, "stitched_model.mod")
     with Bundle(small_bundle) as b:
-        assert f"run/{removed}" not in b.names()
+        assert not {f"run/{name}" for name in stale} & set(b.names())
+    for name in stale:
+        (out / name).write_bytes(b"an earlier run's")
     result = replay(small_bundle, out, log=_quiet)
     assert "removed" not in result
     comparison = result["comparison"]
     assert comparison.same, comparison.lines
-    assert removed not in comparison.files
-    assert stale.read_bytes() == b"an earlier run's removed tracks"  # left as it was
+    assert not set(stale) & set(comparison.files)
 
     # a file the replay did not write is never taken for its output, though it is there
+    (out / removed).write_bytes(b"an earlier run's")
     partial = compare(small_bundle, out, written={"graph": result["graph"]})
+    assert removed not in partial.files
     assert partial.files["stitch_record.json"] == "in the bundle, not written by the replay"
     assert not partial.same
 

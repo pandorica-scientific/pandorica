@@ -8,6 +8,7 @@
 
 import json
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -17,8 +18,10 @@ from pandorica.cli import main
 from pandorica.io.amira import read_serial_section_stack, read_spatial_graph
 from pandorica.stitch import score as sc
 from pandorica.stitch.dataset import Dataset, Section, load_dataset
+from pandorica.stitch.matching.joins import SeamLaw
 from pandorica.stitch.stitch import export_stitched
 from pandorica.stitch.transform.solver import make_pose
+from tests.cut_maker import make_result
 
 # Three sections, two interfaces, written the way Amira's Serial Section Aligner saves a
 # stack. Interface 0: two matches (one manual, one automatic); section 1's edge 1, end 0
@@ -221,6 +224,10 @@ def _two_sections(tmp_path):
     return Dataset(folder=str(tmp_path), sections=secs)
 
 
+# The two joins of _two_sections, as (lower piece, its end, upper piece, its end).
+BOTH = [(0, 1, 0, 0), (1, 0, 1, 1)]
+
+
 def test_export_writes_record_with_edge_ends(tmp_path):
     ds = _two_sections(tmp_path)
     poses = [make_pose(0.0, 0.0, 0.0), make_pose(3.0, 10.0, -5.0)]
@@ -229,8 +236,7 @@ def test_export_writes_record_with_edge_ends(tmp_path):
         poses,
         str(tmp_path / "out"),
         write_volume=False,
-        interface_id_pairs=[[(0, 0, 0.1), (1, 1, 0.2)]],
-        interface_accepted=[True],
+        cuts=[make_result(BOTH)],
     )
     record = sc.load_record(str(tmp_path / "out"))
     assert written["record"].endswith("stitch_record.json")
@@ -240,41 +246,10 @@ def test_export_writes_record_with_edge_ends(tmp_path):
     assert sorted(record["interfaces"][0]["joins"]) == [[0, 1, 0, 0], [1, 0, 1, 1]]
     assert sc.record_joins(record) == {(0, 0, 1, 0, 0), (0, 1, 0, 1, 1)}
     assert record["poses"][1]["Angle"] == pytest.approx(3.0)
-    assert "join_fit" not in record["interfaces"][0]
 
 
-@pytest.mark.parametrize(
-    "fit, want",
-    [
-        (
-            [{"along_ratio": np.float32(2.5), "depth_slope": 0.25}],
-            {"along_ratio": 2.5, "depth_slope": 0.25},
-        ),
-        ([{}], None),
-        ([None], None),
-    ],
-)
-def test_record_carries_the_join_fit_when_given(tmp_path, fit, want):
-    ds = _two_sections(tmp_path)
-    export_stitched(
-        ds,
-        [make_pose(), make_pose()],
-        str(tmp_path / "out"),
-        write_volume=False,
-        interface_id_pairs=[[(0, 0, 0.1), (1, 1, 0.2)]],
-        interface_accepted=[True],
-        interface_join_fit=fit,
-    )
-    record = sc.load_record(str(tmp_path / "out"))
-    assert record["interfaces"][0].get("join_fit") == want
-    # The scorer reads a record with the extra key.
-    truth = sc.Truth(joins={(0, 0, 1, 0, 0), (0, 1, 0, 1, 1)})
-    assert sc.score(record, truth)["correct"] == 2
-
-
-@pytest.mark.parametrize("chain", [True, False])
-def test_record_keeps_each_interface_its_own_fit_chained_or_not(tmp_path, chain):
-    # Three sections; the second interface is not chained; with and without chain arguments.
+def test_record_keeps_each_cut_its_own_facts_and_the_scorer_reads_them(tmp_path):
+    # Three sections; the second cut is placed and has a possible join, so it is not chained.
     cs = [
         np.vstack([_piece(0, 100.0, 100.0, z, z + 1000.0), _piece(1, 900.0, 300.0, z + 1000.0, z)])
         for z in (0.0, 1100.0, 2200.0)
@@ -283,30 +258,47 @@ def test_record_keeps_each_interface_its_own_fit_chained_or_not(tmp_path, chain)
         Section(name=f"sec{i}", index=i, image_path=None, coord_path=None, coords=c, pixel_size=1.0)
         for i, c in enumerate(cs)
     ]
-    fit = [{"along_ratio": 2.0, "depth_slope": 0.3}, {"along_ratio": 1.5, "depth_slope": 0.0}]
-    chain_args = {"interface_id_pairs": [[(0, 0, 0.1)], []], "interface_accepted": [True, False]}
+    laws = [SeamLaw(np.float32(250.0), 0.5), SeamLaw(-40.0, 1.25)]
+    cuts = [make_result(BOTH), make_result([], [(BOTH[0], 2, "x")])]
     export_stitched(
         Dataset(folder=str(tmp_path), sections=secs),
         [make_pose()] * 3,
         str(tmp_path / "out"),
         write_volume=False,
-        interface_join_fit=fit,
-        **(chain_args if chain else {}),
+        cuts=[replace(cut, law=law) for cut, law in zip(cuts, laws, strict=True)],
     )
-    got = sc.load_record(str(tmp_path / "out"))["interfaces"]
-    assert [it["chained"] for it in got] == [chain, False]
-    assert [it["join_fit"] for it in got] == fit
+    record = sc.load_record(str(tmp_path / "out"))
+    got = record["interfaces"]
+    assert [(it["placed"], it["chained"]) for it in got] == [(True, True), (True, False)]
+    assert [it["seam"] for it in got] == [{"g_A": 250.0, "b": 0.5}, {"g_A": -40.0, "b": 1.25}]
+    assert sc.record_possible_joins(record) == {(1, *BOTH[0])}
+    truth = sc.Truth(joins={(0, *BOTH[0]), (0, *BOTH[1]), (1, *BOTH[0])})
+    result = sc.score(record, truth)
+    assert (result["correct"], result["missed"]) == (2, 1)
+    assert result["possible"]["correct"] == 1 and result["with_possible"]["missed"] == 0
 
 
-def test_export_rejects_a_join_fit_of_the_wrong_length(tmp_path):
+def test_a_record_with_one_group_of_joins_is_read_as_before():
+    # A record from before 1.20.0 has no "possible".
+    record = {
+        "sections": ["a", "b"],
+        "poses": [make_pose()] * 2,
+        "interfaces": [{"label": "a->b", "chained": True, "joins": [[0, 1, 0, 0]]}],
+    }
+    result = sc.score(record, sc.Truth(joins={(0, 0, 1, 0, 0)}))
+    assert result["correct"] == 1 and result["f1"] == pytest.approx(1.0)
+    assert result["possible"] is None and result["with_possible"] is None
+
+
+def test_export_rejects_cuts_that_do_not_fit_the_sections(tmp_path):
     ds = _two_sections(tmp_path)
-    with pytest.raises(AssertionError, match="interface_join_fit"):
+    with pytest.raises(AssertionError, match="2 cuts for 2 sections"):
         export_stitched(
             ds,
             [make_pose(), make_pose()],
             str(tmp_path / "out"),
             write_volume=False,
-            interface_join_fit=[None, None],
+            cuts=[make_result()] * 2,
         )
 
 
@@ -317,8 +309,7 @@ def test_export_writes_a_binary_graph_with_its_labels(tmp_path):
         [make_pose(), make_pose(3.0, 10.0, -5.0)],
         str(tmp_path / "out"),
         write_volume=False,
-        interface_id_pairs=[[(0, 0, 0.1), (1, 1, 0.2)]],
-        interface_accepted=[True],
+        cuts=[make_result(BOTH)],
     )
     with open(written["graph"], "rb") as f:
         assert f.readline().startswith(b"# AmiraMesh BINARY-LITTLE-ENDIAN")
@@ -327,18 +318,25 @@ def test_export_writes_a_binary_graph_with_its_labels(tmp_path):
     assert {"ChainLength", "NJoints"} <= set(g.edge_int_fields)
 
 
-def test_unchained_interface_records_no_joins(tmp_path):
+def test_a_cut_that_is_not_placed_records_no_joins(tmp_path):
     ds = _two_sections(tmp_path)
     export_stitched(
         ds,
         [make_pose(), make_pose()],
         str(tmp_path / "out"),
         write_volume=False,
-        interface_id_pairs=[[(0, 0, 0.1)]],
-        interface_accepted=[False],
+        cuts=[make_result(placed=False)],
     )
     it = sc.load_record(str(tmp_path / "out"))["interfaces"][0]
-    assert it["chained"] is False and it["joins"] == []
+    assert it["placed"] is False and it["chained"] is False and it["joins"] == []
+
+
+def test_without_cuts_an_interface_has_no_joins(tmp_path):
+    out = str(tmp_path / "out")
+    export_stitched(_two_sections(tmp_path), [make_pose()] * 2, out, write_volume=False)
+    record = sc.load_record(out)
+    assert record["interfaces"] == [{"label": "sec0->sec1", "chained": False, "joins": []}]
+    assert sc.record_possible_joins(record) is None
 
 
 def test_pose_error_is_zero_for_the_recorded_pose_and_grows_with_offset(tmp_path):
@@ -392,8 +390,7 @@ def test_cli_scores_an_output_folder(tmp_path):
         [make_pose(), make_pose(0.0, 30.0, 40.0)],
         out,
         write_volume=False,
-        interface_id_pairs=[[(0, 0, 0.1), (1, 1, 0.2)]],
-        interface_accepted=[True],
+        cuts=[make_result(BOTH)],
     )
     truth = sc.Truth(joins={(0, 0, 1, 0, 0), (0, 1, 0, 0, 0)})
     tpath = str(tmp_path / "truth.json")
@@ -410,6 +407,24 @@ def test_cli_scores_an_output_folder(tmp_path):
     assert "F1 0.500" in res.output and "sec0->sec1" in res.output
 
 
+def test_cli_scores_the_possible_joins_beside_the_sure_ones(tmp_path):
+    out, tpath = str(tmp_path / "out"), str(tmp_path / "truth.json")
+    export_stitched(
+        _two_sections(tmp_path),
+        [make_pose()] * 2,
+        out,
+        write_volume=False,
+        cuts=[make_result(BOTH[:1], [(BOTH[1], 3, "x")])],
+    )
+    sc.save_truth(sc.Truth(joins={(0, *j) for j in BOTH}), tpath)
+    res = CliRunner().invoke(main, ["score", out, tpath])
+    assert res.exit_code == 0, res.output
+    said = " ".join(res.output.split())
+    assert "recall 0.500 precision 1.000" in said  # the sure ones alone
+    assert "possible joins 1 predicted · 1 correct" in said
+    assert "with them recall 1.000, precision 1.000" in said
+
+
 def test_score_with_dataset_reports_pose_rms(tmp_path):
     ds = _two_sections(tmp_path)
     out = str(tmp_path / "out")
@@ -418,8 +433,7 @@ def test_score_with_dataset_reports_pose_rms(tmp_path):
         [make_pose(), make_pose(0.0, 30.0, 100.0)],
         out,
         write_volume=False,
-        interface_id_pairs=[[(0, 0, 0.1)]],
-        interface_accepted=[True],
+        cuts=[make_result(BOTH[:1])],
     )
     truth = sc.Truth(
         joins={(0, 0, 1, 0, 0)},
@@ -431,7 +445,7 @@ def test_score_with_dataset_reports_pose_rms(tmp_path):
 
 
 def test_cli_lists_an_interface_without_joins(tmp_path, monkeypatch):
-    # An unchained interface has no joins; its pose error must still be shown.
+    # A cut that is not placed has no joins; its pose error must still be shown.
     ds = _two_sections(tmp_path)
     out = str(tmp_path / "out")
     export_stitched(
@@ -439,8 +453,7 @@ def test_cli_lists_an_interface_without_joins(tmp_path, monkeypatch):
         [make_pose(), make_pose(0.0, 30.0, 100.0)],
         out,
         write_volume=False,
-        interface_id_pairs=[[(0, 0, 0.1)]],
-        interface_accepted=[False],
+        cuts=[make_result(placed=False)],
     )
     tpath = str(tmp_path / "truth.json")
     sc.save_truth(
@@ -486,8 +499,7 @@ def _scored_output(tmp_path, load_options):
         [make_pose(), make_pose(0.0, 30.0, 100.0)],
         out,
         write_volume=False,
-        interface_id_pairs=[[(0, 0, 0.1)]],
-        interface_accepted=[True],
+        cuts=[make_result(BOTH[:1])],
     )
     path = os.path.join(out, "stitch_record.json")
     with open(path) as f:

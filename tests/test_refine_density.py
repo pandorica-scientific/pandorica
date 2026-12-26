@@ -14,8 +14,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from pandorica.share.errors import MissingBundleData
 from pandorica.stitch.refine import density as dn
 from pandorica.stitch.refine.settings import RefineSettings
+from tests.cut_maker import make_result
 from tests.density_helpers import VOXEL_A, ArrayVolume, line, tube_volume
 
 S = RefineSettings()
@@ -180,9 +182,9 @@ def _stack_rows(n_sec):
 
 
 def _run(n_sec, volume, density=True):
-    merged, rows, faces, chained = _stack_rows(n_sec)
+    merged, rows, faces, sure_cuts = _stack_rows(n_sec)
     probe = dn.Probe(volume, (0.0, 0.0, 0.0), VOXEL_A, S) if density else None
-    return _refine_merged(merged, rows, faces, chained, S, 1e9, density=probe)
+    return _refine_merged(merged, rows, faces, sure_cuts, S, 1e9, density=probe)
 
 
 @pytest.fixture(scope="module")
@@ -236,25 +238,25 @@ def test_a_gap_join_with_no_visible_density_stays_straight_and_is_flagged(weak):
 
 
 def test_without_a_volume_the_end_steps_are_as_before():
-    merged, rows, faces, chained = _stack_rows(3)
-    out, _, report, _ = _refine_merged(merged, rows, faces, chained, S, 1e9)
+    merged, rows, faces, sure_cuts = _stack_rows(3)
+    out, _, report, _ = _refine_merged(merged, rows, faces, sure_cuts, S, 1e9)
     assert report.gap_joins == [[0, 0, 1, 2, 0, 0]]
     assert len(out) == len(merged) and report.gap_density == []
     assert report.density == {"skipped": "no volume"}
     _, _, report2, _ = _refine_merged(
-        merged, rows, faces, chained, S, 1e9, density_skipped="no volume written"
+        merged, rows, faces, sure_cuts, S, 1e9, density_skipped="no volume written"
     )
     assert report2.density == {"skipped": "no volume written"}
 
 
 def test_traced_rows_are_the_same_with_and_without_the_density_step():
     # The density step runs after smoothing: only the inserted rows are new.
-    merged, rows, faces, chained = _stack_rows(3)
+    merged, rows, faces, sure_cuts = _stack_rows(3)
     merged = merged.copy()
     merged[::7, 1] += 40.0  # jerks for the smoothing to take out
     probe = dn.Probe(_stack_volume(3, a_in_gap_x=XA + 60.0), (0.0, 0.0, 0.0), VOXEL_A, S)
-    out0, info0, rep0, _ = _refine_merged(merged, rows, faces, chained, S, None)
-    out1, info1, rep1, _ = _refine_merged(merged, rows, faces, chained, S, None, density=probe)
+    out0, info0, rep0, _ = _refine_merged(merged, rows, faces, sure_cuts, S, None)
+    out1, info1, rep1, _ = _refine_merged(merged, rows, faces, sure_cuts, S, None, density=probe)
     assert rep0.smoothed_points > 0 and rep1.smoothed_points == rep0.smoothed_points
     traced = (info1.flags & en.FLAG_GAP_PATH) == 0
     assert np.array_equal(out1[traced], out0)
@@ -263,8 +265,8 @@ def test_traced_rows_are_the_same_with_and_without_the_density_step():
 
 def test_a_join_whose_sections_were_not_all_imaged_is_not_measured():
     probe = dn.Probe(_stack_volume(3, a_in_gap_x=XA), (0.0, 0.0, 0.0), VOXEL_A, S, sections={0, 2})
-    merged, rows, faces, chained = _stack_rows(3)
-    _, info, report, _ = _refine_merged(merged, rows, faces, chained, S, 1e9, density=probe)
+    merged, rows, faces, sure_cuts = _stack_rows(3)
+    _, info, report, _ = _refine_merged(merged, rows, faces, sure_cuts, S, 1e9, density=probe)
     assert report.gap_density == [{"join": [0, 0, 1, 2, 0, 0], "measured": False}]
     assert not np.any(info.flags & (en.FLAG_GAP_PATH | en.FLAG_GAP_WEAK))
 
@@ -276,6 +278,47 @@ def test_a_step_outside_the_volume_is_left_as_it_is():
     _, info, report, _ = _run(3, vol)
     assert report.gap_density == [{"join": [0, 0, 1, 2, 0, 0], "measured": False}]
     assert not np.any(info.flags & (en.FLAG_GAP_PATH | en.FLAG_GAP_WEAK))
+
+
+class _Failing(ArrayVolume):
+    """A volume whose ``at``-th read raises ``error``; ``reads`` counts them."""
+
+    def __init__(self, data, error=None, at=None):
+        super().__init__(data)
+        self.error, self.at, self.reads = error, at, 0
+
+    def crop(self, lo_zyx, hi_zyx):
+        self.reads += 1
+        if self.error is not None and self.reads == self.at:
+            raise self.error
+        return super().crop(lo_zyx, hi_zyx)
+
+
+def test_a_block_a_case_bundle_lacks_is_not_measured_and_a_read_error_raises():
+    # The templates' blocks are read first, the join's last. A replay's volume is the bundle's:
+    # it holds what the bundle's own run read, and that run may have made other joins.
+    data = _stack_volume(3, a_in_gap_x=XA + 60.0).data
+    whole = _Failing(data)
+    _run(3, whole)
+    last = whole.reads
+    assert last > 2 * S.density_min_windows
+
+    lacks = MissingBundleData("the bundle lacks the block")
+    _, info, report, _ = _run(3, _Failing(data, lacks, at=last))
+    assert report.gap_density == [{"join": [0, 0, 1, 2, 0, 0], "measured": False}]
+    assert report.density["templates"]["steep"] >= S.density_min_windows
+    assert not np.any(info.flags & (en.FLAG_GAP_PATH | en.FLAG_GAP_WEAK))
+
+    _, info, report, _ = _run(3, _Failing(data, lacks, at=3))
+    assert report.density == {"skipped": "the case bundle lacks blocks the templates need"}
+    assert report.gap_joins == [[0, 0, 1, 2, 0, 0]] and report.gap_density == []
+    assert not np.any(info.flags & (en.FLAG_GAP_PATH | en.FLAG_GAP_WEAK))
+
+    # a real volume that cannot be read stops the run, wherever it happens
+    for at in (3, last):
+        for error in (OSError("the drive went away"), IndexError("out of the file")):
+            with pytest.raises(type(error), match=str(error)):
+                _run(3, _Failing(data, error, at=at))
 
 
 def test_two_gap_joins_on_one_chain_are_both_drawn():
@@ -331,9 +374,24 @@ def test_rows_go_in_between_in_the_chain_s_own_order():
 # --------------------------------------------------------------------------- #
 # The export: the stitched volume it writes is the one measured
 # --------------------------------------------------------------------------- #
+# Eight microtubules traced in every section and joined at every cut, by piece id, B first: with
+# fewer sure joins no chain is joined across a missing section.
+THROUGH = {1: XB, **{pid: 1300.0 + 400.0 * pid for pid in range(2, 9)}}
+SURE = [(pid, 1, pid, 0) for pid in THROUGH]
+YX = (40, 190)  # the sections' rows and columns
+
+
+def _traced(top, with_a):
+    """A section's rows: the pieces of :data:`THROUGH` and, ``with_a``, A as piece 0."""
+    at = {0: XA, **THROUGH} if with_a else THROUGH
+    tracks = {pid: column(x, YC, 0.0, top) for pid, x in at.items()}
+    return np.vstack([np.column_stack([np.full(len(p), i), p]) for i, p in tracks.items()])
+
+
 def _volume_stack(tmp_path, monkeypatch):
-    """Three sections 1200 Å deep with in-memory volumes: B traced in each and joined at both
-    cuts; A traced in sections 0 and 2 and imaged, untraced, 60 Å aside in section 1."""
+    """Three sections 1200 Å deep with in-memory volumes: B and seven more traced in each and
+    joined at both cuts; A traced in sections 0 and 2 and imaged, untraced, 60 Å aside in
+    section 1."""
     from pandorica.stitch.dataset import Dataset, Section
 
     monkeypatch.setattr(Section, "drop_volume", lambda self: None)
@@ -342,25 +400,14 @@ def _volume_stack(tmp_path, monkeypatch):
     sections = []
     for k in range(3):
         xa = XA if k != 1 else XA + 60.0
-        vol = tube_volume(
-            shape=(nz, 40, 80),
-            tubes=[
-                ((xa, YC, -100.0), (xa, YC, T + 100.0)),
-                ((XB, YC, -100.0), (XB, YC, T + 100.0)),
-            ],
-            seed=k,
-        )
-        b = column(XB, YC, 0.0, top)
-        coords = [np.column_stack([np.ones(len(b)), b])]
-        if k != 1:
-            a = column(XA, YC, 0.0, top)
-            coords.insert(0, np.column_stack([np.zeros(len(a)), a]))
+        tubes = [((x, YC, -100.0), (x, YC, T + 100.0)) for x in (xa, *THROUGH.values())]
+        vol = tube_volume(shape=(nz, *YX), tubes=tubes, seed=k)
         s = Section(
             name=f"s{k}",
             index=k,
             image_path="mem",
             coord_path=None,
-            coords=np.vstack(coords),
+            coords=_traced(top, with_a=k != 1),
             pixel_size=VOXEL_A,
         )
         s._volume = vol
@@ -379,8 +426,7 @@ def _export_stack(tmp_path, monkeypatch, **kw):
         ds,
         [make_pose(0.0, 0.0, 0.0, 1.0)] * 3,
         str(out),
-        interface_id_pairs=[[(1, 1, 1.0)], [(1, 1, 1.0)]],
-        interface_accepted=[True, True],
+        cuts=[make_result(SURE)] * 2,
         refine=S,
         **kw,
     )
@@ -630,10 +676,10 @@ def test_the_joins_come_before_the_spare_windows():
 
 
 def test_the_end_steps_list_every_crop_their_density_step_reads(bent):
-    merged, rows, faces, chained = _stack_rows(3)
+    merged, rows, faces, sure_cuts = _stack_rows(3)
     data = _stack_volume(3, a_in_gap_x=XA + 60.0).data
     vol = _CountingVolume(data)
-    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9)
+    run = en.prepare_merged(merged, rows, faces, sure_cuts, S, 1e9)
     crops = run.density_crops(dn.Probe(vol, (0.0, 0.0, 0.0), VOXEL_A, S))
     out, info, report, removed = run.finish(dn.Probe(vol, (0.0, 0.0, 0.0), VOXEL_A, S))
     assert report.gap_density and report.gap_density[0]["moved"]
@@ -644,8 +690,8 @@ def test_the_end_steps_list_every_crop_their_density_step_reads(bent):
 
 
 def test_no_crops_without_a_join_across_a_missing_section():
-    merged, rows, faces, chained = _stack_rows(2)  # A in section 0 only: nothing to join
-    run = en.prepare_merged(merged, rows, faces, chained, S, 1e9)
+    merged, rows, faces, sure_cuts = _stack_rows(2)  # A in section 0 only: nothing to join
+    run = en.prepare_merged(merged, rows, faces, sure_cuts, S, 1e9)
     probe = dn.Probe(_stack_volume(2), (0.0, 0.0, 0.0), VOXEL_A, S)
     assert run.density_crops(probe) == []
 
@@ -731,32 +777,26 @@ def test_an_mrc_export_reads_nothing_back(tmp_path, monkeypatch):
 
 
 def _four_section_stack(tmp_path, monkeypatch):
-    """Four sections 1200 Å deep: B traced in each, A in all but section 1, which has no
-    volume (only its traced rows)."""
+    """Four sections 1200 Å deep: B and seven more traced in each, A in all but section 1,
+    which has no volume (only its traced rows)."""
     from pandorica.stitch.dataset import Dataset, Section
 
     monkeypatch.setattr(Section, "drop_volume", lambda self: None)
     nz = int(T / VOXEL_A)
     top = (nz - 1) * VOXEL_A
-    tubes = [((x, YC, -100.0), (x, YC, T + 100.0)) for x in (XA, XB)]
+    tubes = [((x, YC, -100.0), (x, YC, T + 100.0)) for x in (XA, *THROUGH.values())]
     sections = []
     for k in range(4):
-        coords = [
-            np.column_stack([np.ones(len(column(XB, YC, 0.0, top))), column(XB, YC, 0.0, top)])
-        ]
-        if k != 1:
-            a = column(XA, YC, 0.0, top)
-            coords.insert(0, np.column_stack([np.zeros(len(a)), a]))
         s = Section(
             name=f"s{k}",
             index=k,
             image_path=None if k == 1 else "mem",
             coord_path=None,
-            coords=np.vstack(coords),
+            coords=_traced(top, with_a=k != 1),
             pixel_size=VOXEL_A,
         )
         if k != 1:
-            s._volume = tube_volume(shape=(nz, 40, 80), tubes=tubes, seed=k)
+            s._volume = tube_volume(shape=(nz, *YX), tubes=tubes, seed=k)
         sections.append(s)
     return Dataset(folder=str(tmp_path), sections=sections), nz, top
 
@@ -783,13 +823,12 @@ def test_a_section_without_a_volume_is_placed_as_before(tmp_path, monkeypatch):
         ds,
         [make_pose(0.0, 0.0, 0.0, 1.0)] * 4,
         str(tmp_path / "out"),
-        interface_id_pairs=[[(1, 1, 1.0)]] * 3,
-        interface_accepted=[True] * 3,
-        warps=[_Field(w0), _Field(w1), None],
+        cuts=[make_result(SURE)] * 3,
+        image_warps=[_Field(w0), _Field(w1), None],
         refine=S,
         write_volume=True,
     )
-    assert f"stitched volume: {(3 * nz, 40, 80)}" in Path(written["log"]).read_text()
+    assert f"stitched volume: {(3 * nz, *YX)}" in Path(written["log"]).read_text()
     end = sc.load_record(str(tmp_path / "out"))["refine"]["end"]
     assert end["gap_density"] == [{"join": [0, 0, 1, 2, 0, 0], "measured": False}]
     g = read_spatial_graph(written["graph"])
@@ -801,9 +840,9 @@ def test_a_section_without_a_volume_is_placed_as_before(tmp_path, monkeypatch):
     for k, n in below.items():
         z = g.point_coordinates[traced & (sec == k), 2] - n * VOXEL_A
         assert len(z) and np.all(np.min(np.abs(z[:, None] - z_traced[None]), axis=1) < 1e-3), k
-    # Section 1 (only B, at XB, YC): +½ of cut 0's warp at its lowest row, −½ of cut 1's at
+    # Section 1 (B, at XB, YC): +½ of cut 0's warp at its lowest row, −½ of cut 1's at
     # its highest, linear in Z between them.
-    pts = g.point_coordinates[traced & (sec == 1)]
+    pts = g.point_coordinates[traced & (sec == 1) & (g.point_int_fields["PieceId"] == 1)]
     alpha = 1.0 - (pts[:, 2] - below[1] * VOXEL_A) / top
     xy = np.array([[XB, YC]])
     want = xy + alpha[:, None] * 0.5 * w0(xy) - (1.0 - alpha)[:, None] * 0.5 * w1(xy)

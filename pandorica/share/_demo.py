@@ -16,9 +16,6 @@ the section below, as in a real serial section stack. Each section has its own d
 noise and one Amira spatial graph tracing its tubes in its own frame. One microtubule (the
 last) is left untraced in the middle section, so the track clean-up can join it across that
 section and measure it in the image. The same seed gives the same files.
-
-In the package, not the tests, because the seam inspector's tests (``napari_general``) use it
-too.
 """
 
 from __future__ import annotations
@@ -87,11 +84,14 @@ def demo_poses(size: int = SIZE) -> list:
     return poses
 
 
-def demo_id_pairs(size: int = SIZE) -> list[list[tuple[int, int, float]]]:
-    """The true joins of each cut, as ``export_stitched`` takes them (``interface_id_pairs``):
-    every microtubule with itself, but the gap one, which the middle section lacks."""
+def demo_joins(size: int = SIZE) -> list[list]:
+    """The true joins of each cut (:class:`~pandorica.stitch.cuts.Join`): every microtubule with
+    itself, but the gap one, which the middle section lacks. The traces run from the bottom face
+    to the top one, so the lower piece's last point meets the upper piece's first."""
+    from pandorica.stitch.cuts import Join
+
     ids = [m for m in range(_n_mts(size)) if m != gap_mt(size)]
-    return [[(m, m, 1.0) for m in ids] for _ in range(N_SECTIONS - 1)]
+    return [[Join(m, 1, m, 0) for m in ids] for _ in range(N_SECTIONS - 1)]
 
 
 def _in_sections(xy_stack: np.ndarray, inverses, size: int) -> bool:
@@ -280,7 +280,7 @@ def make_demo_stack(folder, fmt: str = "mrc", *, size: int = SIZE) -> Path:
 
     :param fmt: ``"mrc"``, ``"amira"`` or ``"tiff"``: the volumes' format.
     :param size: rows and columns of each section (the microtubules and blobs keep their
-        density); :func:`demo_poses` and :func:`demo_id_pairs` take the same.
+        density); :func:`demo_poses` and :func:`demo_joins` take the same.
     """
     from pandorica.io.amira import write_spatial_graph
 

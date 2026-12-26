@@ -5,32 +5,17 @@
 # See LICENSE for details.
 
 """
-The pose algebra of serial-section stitching, and the chain of rigid poses of a stack
-without volumes.
+The pose algebra of serial-section stitching.
 
-Each section k has an absolute pose ``P_k`` (rotation + translation); section 0 is the
-gauge anchor ``P_0 = I``. For each interface k the matched endpoints ``A_k`` (on section k)
-and ``B_k`` (on section k+1) should coincide in the global frame, which minimises
-
-    Σ_k ‖ P_k(A_k) − P_{k+1}(B_k) ‖²
-
-over ``P_1 … P_{n-1}``. With no loop closure and no microtubule spanning two gaps the
-objective *decouples* per interface — section k contributes its bottom endpoints to one gap
-and its top endpoints to the other (different physical points, no shared landmark) — so
-:func:`greedy_chain`, one Procrustes fit per interface composed down the stack, already
-attains the global optimum.
+Each section has an absolute pose (rotation, shift and stretch in the plane) that places it in
+the frame of section 0; the pose of a section on the one below is composed onto the poses under
+it.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 import numpy as np
-
-from pandorica.stitch.matching.mt_transform import (
-    fit_rigid_transform_2d,
-)
-
-Interface = tuple[np.ndarray, np.ndarray]  # (A_k on section k, B_k on section k+1)
 
 
 def rotation_matrix(angle_deg: float) -> np.ndarray:
@@ -185,19 +170,3 @@ def compose_poses(outer: Pose, inner: Pose) -> Pose:
 def invert_pose(pose: Pose) -> Pose:
     """Analytic inverse of an affine pose: :meth:`Pose.inverse`."""
     return pose.inverse()
-
-
-def greedy_chain(interfaces: Sequence[Interface]) -> list[Pose]:
-    """
-    Chain per-interface rigid fits: each interface fits ``B_k -> A_k`` and composes onto
-    the running pose (the optimum of the decoupled objective; see the module docstring).
-    """
-    poses = [IDENTITY]
-    for A, B in interfaces:
-        if len(A) >= 2:
-            ang, tx, ty, sc = fit_rigid_transform_2d(A, B, allow_scale=False)
-            rel = make_pose(ang, tx, ty, sc)
-        else:
-            rel = IDENTITY
-        poses.append(compose_poses(poses[-1], rel))
-    return poses

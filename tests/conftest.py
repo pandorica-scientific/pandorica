@@ -20,6 +20,8 @@ from os.path import isdir, join, basename
 import numpy as np
 import pytest
 
+from pandorica.share import capture
+
 # The case bundle's demo stack and its two session runs (``pandorica stitch --share``).
 from tests.share_helpers import plain_case, share_demo, shared_case  # noqa: F401
 
@@ -37,6 +39,18 @@ def pytest_configure(config):
         "markers",
         "data: test requires the C.elegans_FemalePN dataset (skipped if absent)",
     )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def real_boxes_share():
+    """The share of the volume a bundle's full-resolution boxes may hold, as users have it.
+
+    The demo stacks are so small that their boxes, in whole chunks, cover them and more, so the
+    tests run without that limit; the test of the limit itself sets this value back."""
+    real = capture.BOXES_SHARE
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(capture, "BOXES_SHARE", 1000.0)
+        yield real
 
 
 # The slowest files are collected first. On several cores (CI: ``pytest -n auto --dist loadfile

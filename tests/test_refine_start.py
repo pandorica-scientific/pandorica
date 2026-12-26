@@ -19,6 +19,7 @@ from pandorica.stitch.refine.settings import RefineSettings
 from pandorica.stitch.refine.smooth import jerk_threshold
 from pandorica.stitch.stitch import export_stitched, write_stitch_record
 from pandorica.stitch.transform.solver import make_pose
+from tests.cut_maker import make_result
 
 S = RefineSettings()
 _IDENTITY = make_pose(0.0, 0.0, 0.0, 1.0)
@@ -289,8 +290,7 @@ def test_a_section_emptied_by_the_steps_does_not_fail(tmp_path):
         [_IDENTITY, _IDENTITY],
         str(tmp_path / "out"),
         write_volume=False,
-        interface_id_pairs=[[]],
-        interface_accepted=[True],
+        cuts=[make_result()],
     )
     record = sc.load_record(str(tmp_path / "out"))
     assert record["interfaces"][0]["joins"] == []
@@ -460,47 +460,16 @@ def test_the_record_names_the_original_edge_and_end_of_a_merged_piece(
     rep = st.refine_sections(ds, S, smooth=False)
     assert len(rep.break_joins) == 2
     assert all(_ids(s) == [0] for s in ds.sections)
-    path = write_stitch_record(
-        str(tmp_path / "stitch_record.json"),
-        ds,
-        [_IDENTITY, _IDENTITY],
-        interface_id_pairs=[[(0, 0, 1.0)]],
-        interface_accepted=[True],
-    )
-    record = sc.load_record(path)
+    # The merged pieces' ends at the cut, as the join names them: the highest of section 0,
+    # the lowest of section 1.
+    z0, z1 = (s.coords[:, 3] for s in ds.sections)
+    join = (0, int(z0[-1] > z0[0]), 0, int(z1[-1] < z1[0]))
+    out = str(tmp_path / "out")
+    export_stitched(ds, [_IDENTITY, _IDENTITY], out, write_volume=False, cuts=[make_result([join])])
+    record = sc.load_record(out)
     top_end = 0 if upper_back else 1
     bottom_end = 1 if lower_back else 0
     assert record["interfaces"][0]["joins"] == [[upper_id, top_end, lower_id, bottom_end]]
-
-
-def test_the_record_carries_what_the_warp_fitted_and_its_image_check(tmp_path):
-    ds = _dataset(
-        _section(0, _piece(0, (0, 0, 0), (0, 0, 1000))),
-        _section(1, _piece(0, (0, 0, 1000), (0, 0, 0))),
-        _section(2, _piece(0, (0, 0, 1000), (0, 0, 0))),
-    )
-    path = write_stitch_record(
-        str(tmp_path / "r.json"),
-        ds,
-        [_IDENTITY] * 3,
-        interface_id_pairs=[[(0, 0, 1.0)], []],
-        interface_accepted=[True, False],
-        interface_warp=[
-            {
-                "face_share": np.float64(0.93),
-                "smoothing": 20.0,
-                "image_check": {"pose": 0.081, "warp": 0.055, "noise": 0.004, "kept": False},
-            },
-            None,
-        ],
-    )
-    rec = sc.load_record(path)["interfaces"]
-    assert rec[0]["warp"] == {
-        "face_share": 0.93,
-        "smoothing": 20.0,
-        "image_check": {"pose": 0.081, "warp": 0.055, "noise": 0.004, "kept": False},
-    }
-    assert "warp" not in rec[1]
 
 
 def test_record_keeps_the_fill_s_keep_rule(tmp_path):
@@ -518,8 +487,6 @@ def test_record_keeps_the_fill_s_keep_rule(tmp_path):
         str(tmp_path / "r.json"),
         ds,
         [_IDENTITY] * 3,
-        interface_id_pairs=[[(0, 0, 1.0)], []],
-        interface_accepted=[True, False],
         interface_fill_check=[detail.as_dict(), None],
     )
     rec = sc.load_record(path)["interfaces"]

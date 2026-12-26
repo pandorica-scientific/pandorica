@@ -26,8 +26,8 @@ from pandorica.io import volume
 from pandorica.share.bench import bench
 from pandorica.share.bundle import Bundle
 from pandorica.stitch.score import Truth, record_joins, save_truth
-from tests.share_helpers import small_bundle_copy
-from tests.test_share_replay import _drop_plane
+from tests.share_helpers import demo_joins, doubled_case, small_bundle_copy
+from tests.test_share_replay import _drop_plane, _older
 
 WIDE = {"COLUMNS": "200"}
 
@@ -214,9 +214,11 @@ def test_the_table_fits_eighty_columns_with_no_ambiguous_header(benched, small_b
     text = buf.getvalue()
     lines = text.splitlines()
     assert all(len(line) <= 80 for line in lines), text
-    for header in ("cut", "joins", "added", "removed", "recall", "precision", "F1"):
+    for header in ("cut", "sure", "new", "now", "gone", "possible", "recall", "precision", "F1"):
         assert header in text
-    assert "now" not in text.replace("before → now", "")  # no column headed "now"
+    # "now" stands over "sure" and "possible" only, never alone over a column
+    (above,) = {re.sub(r"\s+", " ", x) for x in lines if re.search(r"\bnow\b.*\bnow\b", x)}
+    assert above == "┃ ┃ sure ┃ ┃ now ┃ now ┃ ┃ possible ┃"
     # alpha's 3 rows x 3 scores (beta has no truth file)
     assert len(re.findall(r"\b\d\.\d{3} → \d\.\d{3}\b", text)) == 9
     with Bundle(small_bundle) as b:  # the joins the bundle's run made at its first cut
@@ -239,3 +241,56 @@ def test_hidden_files_are_not_bundles(tmp_path, benched):
     (only_junk / "._x.zip").write_bytes(b"junk")
     res = CliRunner().invoke(cli.main, ["bench", str(only_junk)], env=WIDE)
     assert res.exit_code == 1 and "no case bundles" in res.output
+
+
+def test_sure_and_possible_joins_are_counted_and_scored_apart(tmp_path, tmp_path_factory):
+    """Two microtubules of the stack have only a possible join at each cut. The bundle as this
+    version made it, and as 1.19.0 would have, with those joins among its one group."""
+    import io
+
+    from rich.console import Console
+
+    folder = tmp_path / "bundles"
+    folder.mkdir()
+    bundle = doubled_case(tmp_path_factory).bundle
+    shutil.copy2(bundle, folder / "new.zip")
+
+    def one_group(record):
+        for it, joins in zip(record["interfaces"], demo_joins(), strict=True):
+            it["joins"] = [list(j) for j in joins]
+
+    _older(bundle, folder / "old.zip", one_group)
+    truth = Truth(joins={(k, *j) for k, joins in enumerate(demo_joins()) for j in joins})
+    for name in ("new", "old"):
+        save_truth(truth, str(folder / f"{name}.truth.json"))
+    result = bench(folder, log=_quiet)
+    new, old = result["bundles"]
+
+    for b, before in ((new, 21), (old, 23)):
+        assert b["status"] == "ok", b
+        for cut in b["cuts"]:
+            assert (cut["before"], cut["kept"], cut["now"]) == (before, 21, 21)
+            assert cut["added"] == cut["removed"] == [] and cut["possible_now"] == 2
+    assert [c["possible_before"] for c in new["cuts"]] == [2, 2]
+    assert [c["possible_before"] for c in old["cuts"]] == [None, None]
+    assert old["cuts"][1]["to_possible"] == [[1, 2, 1, 2, 0], [1, 3, 1, 3, 0]]
+
+    now = old["score"]["now"]
+    assert (now["correct"], now["predicted"], now["precision"]) == (42, 42, 1.0)
+    assert now["recall"] == pytest.approx(42 / 46)
+    assert (now["possible"]["correct"], now["possible"]["predicted"]) == (4, 4)
+    assert now["with_possible"]["recall"] == 1.0
+    was = old["score"]["before"]
+    assert was["recall"] == 1.0 and was["possible"] is None and was["with_possible"] is None
+    assert old["cuts"][0]["score"]["now"]["possible"]["correct"] == 2
+
+    # the table, and the one note on the settings the older version had
+    buf = io.StringIO()
+    cli._print_bench(Console(file=buf, width=80, highlight=False), result)
+    text = buf.getvalue()
+    rows = [re.sub(r"[│\s]+", " ", x).strip() for x in text.splitlines()]
+    assert rows.count("sec01->sec02 21 → 21 0 0 0 0 2 → 2") == 1  # new
+    assert rows.count("sec01->sec02 23 → 21 0 0 2 0 – → 2") == 1  # old
+    assert rows.count("all cuts 1.000 → 0.913 1.000 → 1.000 1.000 → 0.955 – → 4/4") == 1
+    assert text.count("settings this pandorica no longer has, ignored:") == 1
+    assert "old: settings this pandorica no longer has, ignored:" in text
