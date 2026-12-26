@@ -9,9 +9,9 @@ What the report's seam panel shows, kept while the export runs.
 
 For each cut between two sections: a picture of each face (the mean of the outermost slices on
 either side, shrunk), the warp the export applied there as arrows, the joined microtubules'
-ends at the cut (each end extended straight to the cut plane) and the free ends near it. Over
-the whole graph: how many microtubules of each section are joined to a neighbouring section,
-only across a skipped section, or not at all.
+ends at the cut (each end extended straight to the cut plane), the two ends of each possible
+join the same way, and the free ends near it. Over the whole graph: how many microtubules of
+each section are joined to a neighbouring section, only across a skipped section, or not at all.
 
 The export calls the hooks in its own order: :meth:`SeamKeeper.keep_joins` on the merged rows
 (before the end clean-up), :meth:`~SeamKeeper.begin`, :meth:`~SeamKeeper.write` and
@@ -26,9 +26,13 @@ import itertools
 import math
 from collections import defaultdict
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
+
+if TYPE_CHECKING:
+    from pandorica.stitch.possible import PossibleTips
 
 FACE_SLICES = 9
 MAX_SIDE = 1000  # the longer side of a face picture, pixels
@@ -148,6 +152,7 @@ class SeamKeeper:
         self._fields: dict[int, tuple[np.ndarray, float, float]] = {}
         self._cuts: list[float | None] = [None] * self.n_cuts
         self._pairs: dict[int, list[list[float]]] = defaultdict(list)
+        self._possible: dict[int, list[list[float]]] = defaultdict(list)
         self._ends: list[tuple[float, float, float, int]] = []  # x, y, z, section
         self._counts: list[dict] | None = None
         self._graph: dict | None = None
@@ -264,11 +269,16 @@ class SeamKeeper:
         section: np.ndarray,
         traced: np.ndarray,
         removed_sections: Sequence[np.ndarray],
+        row: np.ndarray | None = None,
+        possible: PossibleTips | None = None,
     ) -> None:
         """
         The final graph: rows ``[N, ≥4]`` (id, x, y, z) in path order, each row's section,
         which rows were traced (not drawn through the image), and the sections of each track
-        the clean-up removed.
+        the clean-up removed. With ``possible`` (the possible joins by the rows of their ends in
+        their sections) and ``row`` (each row's place in its section, -1 for one the clean-up
+        added), the two ends of each possible join are kept as such, not as free ends; a join
+        that lost an end to the clean-up is not.
         """
         ids = np.asarray(points[:, 0]).astype(np.int64)
         sec = np.asarray(section).astype(np.int64)
@@ -305,17 +315,49 @@ class SeamKeeper:
             "across": sum(1 for s in all_secs.values() if len(s) >= 2),
             "through_all": sum(1 for s in all_secs.values() if len(s) == n and n > 1),
         }
+        self._possible.clear()
+        held = set() if possible is None else self._keep_possible(ids, sec, xyz, row, possible)
+        self._graph["possible"] = len(held) // 2
         # The traced ends of each filament: its first and last traced row.
         self._ends = []
         for a0, a1 in _runs(ids, np.zeros_like(ids)):
             rows = np.flatnonzero(traced[a0:a1]) + a0
             if not len(rows):
                 continue
-            for r in {int(rows[0]), int(rows[-1])}:
+            for r in {int(rows[0]), int(rows[-1])} - held:
                 self._ends.append((xyz[r, 0], xyz[r, 1], xyz[r, 2], int(sec[r])))
 
+    def _keep_possible(self, ids, sec, xyz, row, tips: PossibleTips) -> set[int]:
+        """Keep the possible joins with both ends in the graph; the graph rows of those ends."""
+        inward = {}  # (section, its row) -> the graph rows from this end of a piece inward
+        for a0, a1 in _runs(ids, sec):
+            whole = range(a0, a1)
+            for way in (whole, whole[::-1]):
+                inward[(int(sec[a0]), int(row[way[0]]))] = way
+        held = set()
+        for number, level, k, (below, above) in zip(
+            tips.number.tolist(), tips.level.tolist(), tips.cut.tolist(), tips.row.tolist(),
+            strict=True,
+        ):  # fmt: skip
+            lower, upper = inward.get((k, below)), inward.get((k + 1, above))
+            if lower is None or upper is None:
+                continue
+            held |= {lower[0], upper[0]}
+            cut = self._cuts[k]
+            if cut is None:
+                continue
+            (x1, y1), (x2, y2) = (_ray_to_plane(xyz[list(r)], cut).tolist() for r in (lower, upper))
+            self._possible[k].append([x1, y1, x2, y2, math.hypot(x2 - x1, y2 - y1), number, level])
+        return held
+
+    def possible(self, k: int) -> list[list[float]]:
+        """Cut ``k``'s possible joins: ``[x_lower, y_lower, x_upper, y_upper, distance]`` (Å), as
+        :meth:`pairs` gives the joined ones, then the join's number and its level."""
+        return list(self._possible.get(k, []))
+
     def free_ends(self, k: int) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
-        """The chain ends within ``FREE_END_A`` of cut ``k``: in section ``k``, in ``k + 1``."""
+        """The chain ends within ``FREE_END_A`` of cut ``k`` that have no partner, not even a
+        possible one: in section ``k``, in ``k + 1``."""
         cut = self._cuts[k] if k < len(self._cuts) else None
         below, above = [], []
         if cut is None:
@@ -335,7 +377,8 @@ class SeamKeeper:
         return self._counts
 
     def graph_numbers(self) -> dict | None:
-        """Filaments, points, filaments in at least two sections, filaments in every one."""
+        """Filaments, points, filaments in at least two sections, filaments in every one, and
+        possible joins."""
         return self._graph
 
     # -- the page ---------------------------------------------------------------------------- #
@@ -421,16 +464,20 @@ class SeamKeeper:
         w, h, to_px = self._frame()
         if to_px is None or not self.n_cuts:
             return {"w": 0, "h": 0, "seams": []}
+
+        def drawn(found):
+            """Each pair's ends in drawing pixels; its distance (Å) and what follows stay."""
+            return [
+                [round(v, 1) for v in (*to_px(x1, y1), *to_px(x2, y2), d)] + rest
+                for x1, y1, x2, y2, d, *rest in found
+            ]
+
         seams = []
         for k in range(self.n_cuts):
             a, cov_a = self._picture(k, "lower")
             b, cov_b = self._picture(k, "upper")
             covered = cov_a & cov_b if cov_a is not None and cov_b is not None else None
-            pairs = []
-            for x1, y1, x2, y2, d in self.pairs(k):
-                p1, p2 = to_px(x1, y1), to_px(x2, y2)
-                pairs.append([round(p1[0], 1), round(p1[1], 1), round(p2[0], 1), round(p2[1], 1),
-                              round(d, 1)])  # fmt: skip
+            pairs = drawn(self.pairs(k))
             below, above = self.free_ends(k)
             dists = np.array([p[4] for p in pairs])
             hist = np.zeros(HIST_BINS + 1, int)
@@ -443,6 +490,7 @@ class SeamKeeper:
                 "a": a,
                 "b": b,
                 "pairs": pairs,
+                "possible": drawn(self.possible(k)),
                 "ends_a": [[round(v, 1) for v in to_px(x, y)] for x, y in below],
                 "ends_b": [[round(v, 1) for v in to_px(x, y)] for x, y in above],
                 "dist_median_A": float(np.median(dists)) if len(dists) else None,

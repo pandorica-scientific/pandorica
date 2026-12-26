@@ -10,6 +10,75 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.20.0 (2026-12-26)</b></summary>
+
+The step that joins microtubules is rewritten. Joins that are nearly certain come first: they alone
+bend the sections. Every other join is labelled as possible and changes nothing. Most of the old
+guards made up for one overlooked fact: at a cut some height is missing, so the two ends of a
+leaning microtubule lie apart along it. 1.19.0 took that for a shift and warped the section to close
+it. The missing height is now worked out for every cut (EXP-026).
+
+📊 Against 1.19.0, the four test stacks and the four shared cases, 101 cuts: 99 are placed. Curated
+stack (1,226 joins): 1,157 right joins are sure and none has a wrong partner (1.19.0 drew 1,199 and
+none); with the possible joins 1,202 right and 2 wrong. FemalePN (179 joins): 141 right and none
+wrong (168 and 1); with the possible joins 165 and 3. The faces of the sections agree better (0.158
+→ 0.166 on average; better at 58 cuts, worse at 18). Without images 91 cuts are placed (1.19.0
+connected 82), and nine in ten of them lie within 54 Å of the same run with images (683 Å in
+1.19.0). A run takes about half the time (all eight: 3,459 → 1,710 s).
+
+* **🧵 Stitcher:**
+  * *✨ New*: **two groups of joins**. *Sure* joins (odds of 20 to 1 or better against any other
+    partner and against two separate microtubules) are drawn as one microtubule. *Possible* joins
+    get a level (3 best, 1 weakest) and a reason. In the Amira graph each is a short segment of its
+    own between the two ends, in the label group `Joins` by its level, so they can be coloured,
+    hidden or deleted together; the microtubules stay as they are. A program that counts segments
+    must leave out those with a number in `PossibleJoin`; pandorica does so when it reads a
+    stitched graph as input.
+  * *✨ New*: **one placement for every stack with microtubules**, from two witnesses: the ends at
+    the two faces and, where every section has a volume, the pictures of the faces. It can say **not
+    placed**. Such a section keeps its best guess of rotation and shift, gets no joins, no warp and
+    no fill, and stands in red in the terminal and at the top of the report. Look at it yourself.
+    None of 146 pairs of faces that do not belong together was placed.
+  * *🔧 Changed*: **the warp of the microtubules only bends**: its plain rotation, shift and stretch
+    go into the section's pose. It comes from the sure joins, needs at least 8 of them and levels
+    off outside them. None of 99 real cuts has a fold.
+  * *🔧 Changed*: **the clean-up after the joins respects possible joins**: an end with one is not
+    joined to anything else, a short piece with one is not removed as junk, and joins across a
+    missing section are made only between two cuts with at least 8 sure joins.
+  * *🔧 Changed*: joint angles (`MaxJointAngleDeg` and the others) are measured in space between the
+    directions before and after the cut. Before, the step at the cut itself was counted as a kink.
+  * *🗑️ Removed*: the image pose, rotation search, rescue, refit and stretch check for stacks with
+    microtubules, the crossing guard, the microtubule warp's fold guard, softening and image check,
+    the share of matched ends and its 30% and 10% limits.
+  * *⚠️ Known issues*: fewer right joins are drawn than in 1.19.0, because those that are not nearly
+    certain are now labelled instead. Sure does not mean never wrong: of 88 joins of the shared
+    cases judged by eye, 68 right ones and both wrong ones are sure. Without images a cut needs
+    about 12 clear joins to be placed. A microtubule traced twice has two equal partners, so its
+    joins are only possible; the clean-up before the joins removes such copies (on by default).
+* **💻 Command line:**
+  * *🗑️ Removed*: `--warp-tangent-weight`, `--cut-vertical-jog-rho` and `--cpd-coarse`: they steered
+    steps that are gone. A command that still has one stops and says so.
+  * *🗑️ Removed*: `pandorica truth`. It only read marks made in a separate viewer that was never
+    published. `pandorica bench` still scores a bundle against a truth file beside it.
+  * *🔧 Changed*: the run shows for every cut how many joins are sure and possible instead of a
+    percentage: ✓ joined, ! few sure joins, ✗ not placed. `pandorica score` counts the two groups
+    apart.
+* **📦 General:**
+  * *🔧 Changed* (record): `stitch_record.json` gains `placed`, `possible` and `seam` for every cut
+    and loses `join_fit`, `guard`, `weak`, `warp` and `warp_softened`.
+  * *🔧 Changed* (Python): `stitch_sections` now lives in `pandorica.stitch.cuts` and returns the
+    poses and one `CutResult` for every cut; `export_stitched` takes them as `cuts`.
+    `pandorica.stitch.pipeline`, `pandorica.stitch.coarse` and `matching.matcher` are gone.
+  * *✨ New* (Python): **labels for any Amira graph**, with names and colours: on nodes, on
+    segments, on points or on entire segments (`SpatialGraph.with_labels`). The labels a graph was
+    read with are kept when it is written; before, their names and colours were lost.
+  * *🔧 Changed* (sharing): the full-resolution boxes of a case bundle never hold more than half of
+    your volume, as the terms say. Older bundles still replay; the replay says which joins are now
+    sure, possible, gone or new.
+
+</details>
+
+<details>
     <summary><b>1.19.0 (2026-12-24)</b></summary>
 
 Faults found while researching a possible 2.0.0, each fixed and measured on its own: the four

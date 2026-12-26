@@ -6,24 +6,24 @@
 
 """
 The image fill (:mod:`pandorica.stitch.image_warp`): its settings from the pixel size, its
-outcomes, the matches it drops, the joins it holds, and the image checks that keep a fill or a
-microtubule warp.
+outcomes, the matches it drops, the joins it holds, and the image check that keeps a fill.
 """
 
 import hashlib
 import warnings
 from functools import partial
-
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from pandorica.stitch import image_warp as iw
+from pandorica.stitch.cuts import Join
 from pandorica.stitch.dataset import Dataset, Section
 from pandorica.stitch.match import block_match, disagreeing_matches
 from pandorica.stitch.transform.solver import IDENTITY
 from pandorica.stitch.transform.warp import fit_guarded_warp
+from tests.cut_maker import make_result
 
 
 def _sec(i, px):
@@ -166,6 +166,20 @@ def test_image_fill_missing_face_is_no_fill(monkeypatch):
     ds = Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.2)])
     res = iw.image_residual_warps(ds, [IDENTITY] * 2)
     assert res.outcomes == [iw.FillOutcome.NO_FACES] and res.warps[0].accepted is False
+
+
+def test_fill_outcomes_read_as_in_the_record():
+    assert [str(o) for o in iw.FillOutcome] == [
+        "filled",
+        "too few matches",
+        "refused by the guard",
+        "not shown to help",
+        "no faces",
+        "too small for the window",
+        "section not placed",
+    ]
+    assert f"{iw.FillOutcome.REFUSED}" == "refused by the guard"
+    assert iw.FillOutcome.TOO_FEW == "too few matches"
 
 
 @pytest.mark.parametrize(
@@ -414,7 +428,7 @@ def test_match_rho_ignores_near_copies():
 
 
 # --------------------------------------------------------------------------- #
-# the fill is held at zero at both ends of each chained join
+# the fill is held at zero at both ends of each sure join
 # --------------------------------------------------------------------------- #
 def _ends_section(i, xy, face):
     """A section whose microtubules end at ``face`` ("top": high z) at ``xy`` (Å), with ids
@@ -437,15 +451,21 @@ def test_join_pins_are_both_ends_of_each_join():
     top = face_endpoints(_ends_section(0, top_xy, "top").coords, "top")
     bottom = face_endpoints(_ends_section(1, bot_xy, "bottom").coords, "bottom")
     rel = make_pose(2.0, 300.0, -200.0)
-    pins = iw._join_pins(top, bottom, rel, [(11, 10, 0.4), (12, 99, 0.1)])  # 99: not at the face
-    want = np.vstack([top_xy[1], apply_pose(rel, bot_xy[:1])])
+    pins = iw._join_pins(top, bottom, rel, [Join(11, 1, 10, 0), Join(10, 1, 11, 0)])
+    want = np.vstack([top_xy[[1, 0]], apply_pose(rel, bot_xy)])
     np.testing.assert_allclose(pins, want)
     assert iw._join_pins(top, bottom, rel, []).shape == (0, 2)
 
 
-@pytest.mark.parametrize("joins, n_pins", [(None, 5), ([[(10, 10)]], 2), ([[]], 0)])
-def test_image_fill_pins_the_joins(monkeypatch, joins, n_pins):
-    # None keeps the pins of before: every end of both faces.
+@pytest.mark.parametrize(
+    "cuts, n_pins",
+    [
+        (None, 5),  # every end of both faces
+        ([make_result([(10, 1, 10, 0)], [((11, 1, 11, 0), 3, "x")])], 2),  # sure joins only
+        ([make_result()], 0),
+    ],
+)
+def test_image_fill_pins_the_joins(monkeypatch, cuts, n_pins):
     monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(2))
     monkeypatch.setattr(iw, "block_match", lambda *a, **k: _grid_matches(30, size=512))
     fits = []
@@ -461,7 +481,7 @@ def test_image_fill_pins_the_joins(monkeypatch, joins, n_pins):
         folder=".",
         sections=[_ends_section(0, top_xy, "top"), _ends_section(1, bot_xy, "bottom")],
     )
-    iw.image_residual_warps(ds, [IDENTITY] * 2, joins=joins)
+    iw.image_residual_warps(ds, [IDENTITY] * 2, cuts)
     assert len(fits[0]) == 30 + n_pins
 
 
@@ -569,70 +589,64 @@ def test_a_refit_refused_after_one_accepted_keeps_the_accepted_one():
 
 
 def test_the_pin_radius_is_where_right_joins_are_in_19_of_20():
-    # The join decision's offset is a 2-D Student-t of scale offset_sd (4 degrees of freedom):
+    # The join decision's offset is a 2-D Student-t of the cut's spread (4 degrees of freedom):
     # a right join lies farther apart than the radius 1 time in 20.
-    radius = iw._pin_radius({"offset_sd": 100.0, "offset_growth": 0.2})
+    radius = iw._pin_radius(100.0)
     rng = np.random.default_rng(0)
     nu = 4.0
     t = rng.normal(size=(200_000, 2)) / np.sqrt(rng.chisquare(nu, size=(200_000, 1)) / nu)
     assert np.mean(np.linalg.norm(t, axis=1) * 100.0 > radius) == pytest.approx(0.05, abs=0.003)
-    assert iw._pin_radius(None) is None and iw._pin_radius({}) is None
+    assert iw._pin_radius(None) is None
 
 
 def test_a_kept_fill_that_leaves_a_pair_beyond_its_limit_is_named():
     # The guard refused the refit that would hold the pair: the command line warns.
-    detail = SimpleNamespace
-    details = [
-        None,
-        detail(pull_left=None),
-        detail(pull_left=100.0),
-        detail(pull_left=400.0),
-        detail(pull_left=400.0),
-    ]
+    pulls = [None, 100.0, 400.0, 400.0]
+    details = [None, *(SimpleNamespace(pull_left=p) for p in pulls)]
     fill = iw.FillResult(warps=[], settings=iw.fill_settings(None), outcomes=[], details=details)
-    join_fit = [{"offset_sd": 50.0}] * 4 + [{}]
-    ((k, pull, limit),) = fill.pulled_apart(join_fit)
-    assert (k, pull) == (3, 400.0) and limit == pytest.approx(iw._pin_radius({"offset_sd": 50.0}))
+    cuts = [make_result(spread=50.0)] * 4 + [make_result(spread=None)]
+    ((k, pull, limit),) = fill.pulled_apart(cuts)
+    assert (k, pull) == (3, 400.0) and limit == pytest.approx(iw._pin_radius(50.0))
     assert fill.pulled_apart(None) == []
 
 
-@pytest.mark.parametrize("sd", [None, float("nan"), float("inf"), 0.0, -5.0, "100"])
-def test_a_spread_that_is_not_a_positive_number_is_refused(sd):
+@pytest.mark.parametrize("spread", [float("nan"), float("inf"), 0.0, -5.0])
+def test_a_spread_that_is_not_a_positive_number_is_refused(spread):
     # Not a number would hold no pair, zero or less every pair: both silently.
-    with pytest.raises(ValueError, match="offset_sd must be a positive number"):
-        iw._pin_radius({"offset_sd": sd})
+    with pytest.raises(ValueError, match="spread must be a positive number"):
+        iw._pin_radius(spread)
 
 
-@pytest.mark.parametrize(
-    "joins, join_fit, radius",
-    [
-        ([[(10, 10)]], None, None),
-        ([[(10, 10)]], [{"offset_sd": 50.0}], "fitted"),
-        ([[(10, 10)]], [{}], None),
-        (None, [{"offset_sd": 50.0}], None),  # no joins: every end is a pin, none a pair
-    ],
-)
-def test_each_cut_gets_the_radius_of_its_own_join_fit(monkeypatch, joins, join_fit, radius):
-    monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(2))
+@pytest.mark.parametrize("spread", [50.0, None])
+def test_each_cut_is_filled_with_its_own_warp_and_radius(monkeypatch, spread):
+    monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(3))
     seen = []
 
     def fill_cut(*args):
-        seen.append(args[-1])
+        seen.append((args[4], args[-1]))
         return None, iw.FillOutcome.TOO_FEW, None
 
     monkeypatch.setattr(iw, "_fill_cut", fill_cut)
-    ds = Dataset(
-        folder=".",
-        sections=[
-            _ends_section(0, np.array([[1000.0, 2000.0]]), "top"),
-            _ends_section(1, np.array([[1100.0, 2100.0]]), "bottom"),
-        ],
-    )
-    iw.image_residual_warps(ds, [IDENTITY] * 2, joins=joins, join_fit=join_fit)
-    want = iw._pin_radius({"offset_sd": 50.0}) if radius == "fitted" else None
-    assert seen == [want]
-    with pytest.raises(ValueError, match="join_fit has 2 entries"):
-        iw.image_residual_warps(ds, [IDENTITY] * 2, joins=joins, join_fit=[{}, {}])
+    ds = Dataset(folder=".", sections=[_sec(i, 23.2) for i in range(3)])
+    cuts = [make_result(spread=80.0), make_result(spread=spread)]
+    iw.image_residual_warps(ds, [IDENTITY] * 3, cuts)
+    (warp0, radius0), (warp1, radius1) = seen
+    assert warp0 is cuts[0].warp and warp1 is cuts[1].warp
+    assert (radius0, radius1) == (iw._pin_radius(80.0), iw._pin_radius(spread))
+    seen.clear()
+    iw.image_residual_warps(ds, [IDENTITY] * 3)  # images alone: every end is a pin, none a pair
+    assert seen == [(None, None)] * 2
+
+
+def test_a_cut_whose_section_is_not_placed_is_not_filled(monkeypatch):
+    monkeypatch.setattr(iw, "_faces", lambda *a: _flat_faces(3))
+    monkeypatch.setattr(iw, "block_match", lambda *a, **k: _grid_matches(2))
+    ds = Dataset(folder=".", sections=[_sec(i, 23.2) for i in range(3)])
+    res = iw.image_residual_warps(ds, [IDENTITY] * 3, [make_result(placed=False), make_result()])
+    assert res.outcomes == [iw.FillOutcome.NOT_PLACED, iw.FillOutcome.TOO_FEW]
+    assert not res.warps[0].accepted and res.details[0] is None
+    assert res.summary() == "0/2 interfaces filled (1 too few matches, 1 section not placed)"
+    assert [line.partition(":")[0] for line in res.cut_lines(["a->b", "b->c"])] == ["b->c"]
 
 
 # --------------------------------------------------------------------------- #
@@ -744,10 +758,10 @@ def test_fill_detail_reads_as_a_log_line():
     ]
 
 
-def test_image_fill_joins_must_cover_every_cut():
+def test_image_fill_needs_one_result_for_every_cut():
     ds = Dataset(folder=".", sections=[_sec(0, 23.2), _sec(1, 23.2), _sec(2, 23.2)])
-    with pytest.raises(ValueError, match="2 cuts"):
-        iw.image_residual_warps(ds, [IDENTITY] * 3, joins=[[]])
+    with pytest.raises(ValueError, match="1 cuts for 3 sections"):
+        iw.image_residual_warps(ds, [IDENTITY] * 3, [make_result()])
 
 
 def test_check_field_matches_the_warp_between_its_points():
@@ -768,43 +782,8 @@ def test_check_field_matches_the_warp_between_its_points():
 
 
 # --------------------------------------------------------------------------- #
-# the microtubule warp is checked against the image (1.17.0)
+# pixels without data
 # --------------------------------------------------------------------------- #
-class _FieldWarp:
-    """A microtubule warp given as a field: ``sign`` × the shift of :func:`_shifted_faces` (in
-    Å), so ``sign=1`` aligns the faces and ``sign=-1`` moves them further apart."""
-
-    accepted = True
-    is_identity = False
-
-    def __init__(self, sign, pxf=92.8, size=512):
-        self.sign, self.pxf, self.size = sign, pxf, size
-
-    def displacement(self, xy):
-        x, y = xy[:, 0] / self.pxf, xy[:, 1] / self.pxf
-        u = np.c_[4.0 * np.sin(2 * np.pi * y / self.size), 3.0 * np.cos(2 * np.pi * x / self.size)]
-        return self.sign * u * self.pxf
-
-
-@pytest.mark.parametrize("sign, kept", [(1.0, True), (-1.0, False)])
-def test_the_image_check_keeps_a_warp_that_helps_and_refuses_one_that_hurts(sign, kept):
-    fixed, moving = _shifted_faces()
-    check = iw._check_mt_warp(fixed, moving, 92.8, IDENTITY, _FieldWarp(sign))
-    assert check.kept is kept
-    assert (check.warp > check.pose) is kept
-    assert 0 < check.noise < abs(check.warp - check.pose)
-    assert "with the rotation and shift alone" in check.describe()
-
-
-def test_the_image_check_needs_enough_pixels_and_tiles():
-    fixed, moving = _shifted_faces(size=512)
-    blank = np.zeros_like(fixed)  # all padding: nothing to score
-    assert iw._check_mt_warp(blank, moving, 92.8, IDENTITY, _FieldWarp(1.0)) is None
-    # 150 x 150 pixels are enough pixels but only 9 tiles of 64: no noise, no decision
-    small_f, small_m = fixed[:150, :150], moving[:150, :150]
-    assert iw._check_mt_warp(small_f, small_m, 92.8, IDENTITY, _FieldWarp(1.0)) is None
-
-
 def test_padding_on_the_moving_face_is_not_covered():
     fixed, moving = _shifted_faces()
     moving[:, 300:] = 0  # the moving face's own padding
@@ -837,60 +816,15 @@ def test_padding_does_not_leak_into_the_band_pass():
 
 def test_nan_is_not_data_and_gives_no_nan_score():
     fixed, moving = _shifted_faces()
+    cfg, none = _cfg(), np.empty((0, 2))
+    st = cfg.settings
+    src, dst, _ = _block_match_once(fixed, moving, grid=st.grid, half=st.half, search=st.search)
     fixed[:40] = np.nan  # a float volume padded with NaN
-    check = iw._check_mt_warp(fixed, moving, 92.8, IDENTITY, _FieldWarp(1.0))
-    assert check is not None and np.isfinite([check.pose, check.warp, check.noise]).all()
-    assert check.kept
-
-
-@pytest.mark.parametrize(
-    "pose, warp, noise, kept",
-    [
-        (0.081, 0.055, 0.004, False),  # worse by 6.5 times the noise
-        (0.081, 0.075, 0.004, True),  # worse by 1.5 times: within 1.645, the joins decide
-        (0.081, 0.074, 0.004, False),  # worse by 1.75 times
-        (0.081, 0.090, 0.004, True),  # better
-    ],
-)
-def test_a_warp_is_refused_only_when_the_image_is_sure(pose, warp, noise, kept):
-    check = iw.WarpCheck(pose, warp, noise)
-    assert check.kept is kept
-    assert check.as_dict() == {
-        "pose": pose,
-        "warp": warp,
-        "noise": noise,
-        "kept": kept,
-        "z": (warp - pose) / noise,
-    }
-    side = "better" if warp >= pose else "worse"
-    assert check.describe().endswith(
-        f"{warp:.3f} with the warp (± {noise:.3f}: {side} by {abs(warp - pose) / noise:.1f} "
-        "times the noise with the warp, refused beyond 1.6)"
-    )
-
-
-def test_check_mt_warps_checks_only_accepted_warps_with_both_faces():
-    fixed, moving = _shifted_faces()
-    ds = SimpleNamespace(sections=[None] * 4, interface_label=lambda k: f"s{k}->s{k + 1}")
-    faces = [
-        (fixed, None, 92.8),
-        (moving, moving, 92.8),
-        (None, moving, 92.8),
-        (fixed, fixed, 92.8),
-    ]
-    refused = _FieldWarp(1.0)
-    refused.accepted = False
-    checks = iw.check_mt_warps(
-        ds, [IDENTITY] * 4, [_FieldWarp(-1.0), refused, _FieldWarp(1.0)], faces
-    )
-    assert len(checks) == 3
-    assert not checks[0].kept  # faces 0 -> 1 with a warp that hurts
-    assert checks[1] is None  # the guard refused it already
-    assert checks[2] is None  # a face is missing
-    # the identity (too few joins for a warp) is not checked
-    none = fit_guarded_warp(np.zeros((2, 2)), np.ones((2, 2)))
-    assert none.accepted and none.is_identity
-    assert iw.check_mt_warps(ds, [IDENTITY] * 4, [none, refused, refused], faces)[0] is None
+    rho = iw._match_rho(src, st.half / 8, 92.8)
+    score = iw._held_out_scorer(fixed, moving, 92.8, IDENTITY, None, src, none, rho, cfg)
+    halves, noise = score(dst)
+    assert np.isfinite([*halves, (noise, noise)]).all()
+    assert all(after > before for before, after in halves)
 
 
 # --------------------------------------------------------------------------- #

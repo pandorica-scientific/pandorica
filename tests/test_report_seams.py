@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-"""The seam keeper: face pictures, warp arrows, joined and free ends, counts per section."""
+"""The seam keeper: face pictures, warp arrows, joined, possible and free ends, section counts."""
 
 import base64
 
@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 import pytest
 
+from pandorica.stitch.possible import PossibleTips
 from pandorica.stitch.report.seams import SeamKeeper
 
 PX = 10.0  # Å per canvas pixel
@@ -127,6 +128,85 @@ def test_free_ends_are_traced_ends_within_600_A_of_the_cut():
     assert k.free_ends(0) == ([(110.0, 100.0)], [(300.0, 100.0)])
 
 
+def _tips(*joins) -> PossibleTips:
+    """Possible joins given as ``(number, level, cut, lower row, upper row)``."""
+    t = np.array(joins, dtype=np.int64)
+    return PossibleTips(t[:, 0], t[:, 1], t[:, 2], t[:, 3:])
+
+
+def _own_rows(parts) -> np.ndarray:
+    """Each row's place in its section, where every section's pieces follow one another."""
+    seen: dict[int, int] = {}
+    rows = []
+    for _, sec in parts:
+        first = seen.get(int(sec[0]), 0)
+        rows.append(np.arange(first, first + len(sec)))
+        seen[int(sec[0])] = first + len(sec)
+    return np.concatenate(rows)
+
+
+# A possible join of filaments 1 and 2 across the cut at Z = 1000, each leaning 1 Å in X per Å of
+# height, and one end on either side that found no partner.
+_MAYBE = [
+    _chain_rows(1, 0, [(-100, 500, 100), (500, 500, 700), (600, 500, 800), (700, 500, 900)]),
+    _chain_rows(3, 0, [(3000, 500, 200), (3000, 500, 900)]),
+    _chain_rows(2, 1, [(900, 560, 1100), (1000, 560, 1200), (1700, 560, 1900)]),
+    _chain_rows(4, 1, [(5000, 500, 1100), (5000, 500, 1900)]),
+]
+
+
+def test_the_ends_of_a_possible_join_are_kept_apart_from_the_free_ones():
+    rows, sec = _stack(*_MAYBE)
+    k = SeamKeeper(["a", "b"])
+    k.set_cuts([1000.0])
+    k.keep_graph(rows, sec, np.ones(len(rows), bool), [], _own_rows(_MAYBE), _tips((7, 2, 0, 3, 0)))
+    (found,) = k.possible(0)
+    # Each end is carried straight on to the cut, as a joined one is: 60 Å apart there.
+    assert found[:4] == pytest.approx([800, 500, 800, 560])
+    assert found[4:] == [pytest.approx(60.0), 7, 2]
+    assert k.free_ends(0) == ([(3000.0, 500.0)], [(5000.0, 500.0)])
+    (seam,) = k.seam_data()["seams"]
+    assert (len(seam["possible"]), len(seam["ends_a"]), len(seam["ends_b"])) == (1, 1, 1)
+    assert seam["pairs"] == [] and seam["possible"][0][4:] == [60.0, 7, 2]
+    assert k.graph_numbers()["possible"] == 1
+
+
+def test_without_possible_joins_the_same_ends_are_free():
+    rows, sec = _stack(*_MAYBE)
+    k = SeamKeeper(["a", "b"])
+    k.set_cuts([1000.0])
+    k.keep_graph(rows, sec, np.ones(len(rows), bool), [])
+    assert k.possible(0) == []
+    assert [len(side) for side in k.free_ends(0)] == [2, 2]
+
+
+def test_a_possible_join_that_lost_an_end_leaves_the_other_one_free():
+    parts = _MAYBE[:2] + _MAYBE[3:]  # the clean-up removed filament 2
+    rows, sec = _stack(*parts)
+    own = np.concatenate([np.arange(6), [3, 4]])
+    k = SeamKeeper(["a", "b"])
+    k.set_cuts([1000.0])
+    k.keep_graph(rows, sec, np.ones(len(rows), bool), [], own, _tips((7, 2, 0, 3, 0)))
+    assert k.possible(0) == []
+    assert [len(side) for side in k.free_ends(0)] == [2, 1]
+
+
+def test_an_end_joined_below_can_have_a_possible_join_above():
+    """A flat piece whose first point is its end at both faces: the chain runs on through it."""
+    parts = [
+        _chain_rows(1, 0, [(0, 0, 0), (0, 0, 990)]),
+        _chain_rows(1, 1, [(0, 0, 1010), (900, 0, 1005)]),
+        _chain_rows(2, 2, [(0, 40, 1030), (0, 40, 2000)]),
+    ]
+    rows, sec = _stack(*parts)
+    k = SeamKeeper(["a", "b", "c"])
+    k.keep_joins(rows, sec, [1000.0, 1020.0])
+    k.keep_graph(rows, sec, np.ones(len(rows), bool), [], _own_rows(parts), _tips((1, 1, 1, 0, 0)))
+    assert len(k.pairs(0)) == 1 and k.pairs(1) == []
+    ((_, _, _, _, apart, number, level),) = k.possible(1)
+    assert (number, level) == (1, 1) and apart == pytest.approx(40.0, abs=1.0)
+
+
 def test_section_counts_use_traced_rows_and_removed_sections():
     parts = [
         _chain_rows(1, 0, [(0, 0, 0), (0, 0, 10)]),  # joined 0-1
@@ -147,7 +227,8 @@ def test_section_counts_use_traced_rows_and_removed_sections():
         {"neighbour": 1, "skip": 0, "none": 0, "removed": 2},
         {"neighbour": 0, "skip": 1, "none": 1, "removed": 1},
     ]
-    assert k.graph_numbers() == {"filaments": 3, "points": 11, "across": 2, "through_all": 1}
+    numbers = {"filaments": 3, "points": 11, "across": 2, "through_all": 1, "possible": 0}
+    assert k.graph_numbers() == numbers
 
 
 def test_arrows_lie_inside_the_covered_face_only():

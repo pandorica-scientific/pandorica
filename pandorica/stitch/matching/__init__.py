@@ -4,4 +4,4 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-"""Microtubule ends at a section face, the search matcher, and the join decision."""
+"""One cut: the microtubule ends at its two faces, the placement, and the joins."""

@@ -16,9 +16,9 @@ and in path order) with what each row came from (:class:`RowInfo`). In this orde
    so these are the breaks the start steps left because they lie near a section face.
 2. **Joins across one missing section.** A chain that ends at the top face of section k and
    one that starts at the bottom face of section k + 2, neither with a row in section k + 1,
-   become one chain when both cuts were chained, the two ends line up and the straight step
-   between them does not run along a piece traced in section k + 1 (rule in
-   :func:`_gap_joins`).
+   become one chain when both cuts were placed with enough sure joins, the two ends line up
+   and the straight step between them does not run along a piece traced in section k + 1 (rule
+   in :func:`_gap_joins`).
 3. **Short chains.** Arc length under ``end_min_length_A``: removed when a chain still kept
    comes within ``end_short_near_A`` of it (rule in :func:`_remove_short`); a short chain on
    its own stays.
@@ -48,7 +48,8 @@ section, original piece, row index and flags, so the export can write them as fi
 """
 
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
+from contextlib import suppress
 from os.path import basename
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -135,17 +136,20 @@ class EndReport:
     id]`` in path order; a short chain also gives the distance to the nearest chain kept
     (``near_A``), an overlap the chain it lies on (``on_chain``, ``on_pieces``).
     ``short_kept`` lists, the same way, the short chains kept because no chain came within
-    ``end_short_near_A`` (``near_A`` ``None`` when no other chain is left).
+    ``end_short_near_A`` (``near_A`` ``None`` when no other chain is left) or because an end of
+    theirs has a possible join (``possible_join``).
     ``smoothed_points`` counts the points moved near the joints; ``threshold_A`` is the jerk
     threshold used, in Å. ``gap_density`` has one entry per join in ``gap_joins``, in its order:
     ``{"join", "straight", "recentred", "moved", "weak", "slabs", "edge_slabs",
     "median_shift_A", "max_shift_A"}`` (scores are medians over the slabs; ``edge_slabs``
     counts the slabs whose path point lies at the search limit), or ``{"join", "measured":
-    False}`` where fewer than 3 slabs lay in imaged data. ``density`` says what the density
+    False}`` where fewer than 3 slabs lay in imaged data (in a replay, also where the case bundle
+    lacks the join's block). ``density`` says what the density
     step used, ``{"voxel_A", "templates": {"flat": n, "steep": n}}`` (the export adds
     ``"volume"``), or why it did not run, ``{"skipped": reason}``. ``removed_joins`` lists
     the joins between sections that were in removed chains, as ``[interface, edge_a, end_a,
-    edge_b, end_b]``; the export fills it.
+    edge_b, end_b]``; ``removed_possible`` the possible joins that lost an end so, the same way
+    with the join's number in front. The export fills both.
     """
 
     break_joins: list[list[int]] = field(default_factory=list)
@@ -157,6 +161,7 @@ class EndReport:
     smoothed_points: int = 0
     threshold_A: float | None = None
     removed_joins: list[list[int]] = field(default_factory=list)
+    removed_possible: list[list[int]] = field(default_factory=list)
     gap_density: list[dict] = field(default_factory=list)
     density: dict | None = None
     # Seconds the density step took: for the log only, so the record stays the same from run
@@ -182,6 +187,8 @@ class EndReport:
                 if "on_chain" in e:
                     d["on_chain"] = int(e["on_chain"])
                     d["on_pieces"] = [[int(a), int(b)] for a, b in e["on_pieces"]]
+                if e.get("possible_join"):
+                    d["possible_join"] = True
                 out.append(d)
             return out
 
@@ -198,6 +205,7 @@ class EndReport:
             "smoothed_points": int(self.smoothed_points),
             "threshold_A": None if self.threshold_A is None else float(self.threshold_A),
             "removed_joins": [[int(v) for v in j] for j in self.removed_joins],
+            "removed_possible": [[int(v) for v in j] for j in self.removed_possible],
             "gap_density": [_plain_density(e) for e in self.gap_density],
             "density": None if self.density is None else dict(self.density),
         }
@@ -280,13 +288,15 @@ _Made = list[tuple[str, list[int], tuple[int, int]]]
 
 def _break_joins(
     chains: _Chains,
+    free: np.ndarray,
     s: RefineSettings,
     name: Callable[[int, int], tuple[int, int]],
     report: EndReport,
     made: _Made,
 ) -> None:
     """
-    Step 1: join tracing breaks inside a section, on the chain ends still free.
+    Step 1: join tracing breaks inside a section, on the chain ends still free (``free``, one
+    flag per row).
 
     The rule of the start steps (:func:`~pandorica.stitch.refine.start._break_joins`) without
     its face limit: two ends of different chains whose end rows lie in the same section are a
@@ -300,8 +310,10 @@ def _break_joins(
     :data:`~pandorica.stitch.refine.start.FLAG_BREAK_JOIN`.
     """
     rows, xyz = chains.rows, chains.xyz
-    ends = [(cid, e, r[0] if e == 0 else r[-1]) for cid, r in chains.of.items() for e in (0, 1)]
-    if len(ends) < 4:
+    ends = [
+        (cid, e, i) for cid, r in chains.of.items() for e, i in ((0, r[0]), (1, r[-1])) if free[i]
+    ]
+    if len(ends) < 2:
         return
     at = np.array([i for *_, i in ends])
     sec = rows.section[at]
@@ -375,8 +387,9 @@ def _traced(chains: _Chains, sec: int, step_A: float) -> cKDTree | None:
 
 def _gap_joins(
     chains: _Chains,
+    free: np.ndarray,
     faces: dict[int, tuple[float, float]],
-    chained: Sequence[bool],
+    sure_cuts: Sequence[bool],
     s: RefineSettings,
     name: Callable[[int, int], tuple[int, int]],
     report: EndReport,
@@ -385,20 +398,19 @@ def _gap_joins(
     """
     Step 2: join chains across one missing section.
 
-    For each section k whose cuts k → k + 1 and k + 1 → k + 2 were both chained, the
-    candidates are the chain ends in section k within ``s.gap_face_zone_A`` of its top face
-    (``faces[k][1]``), of chains with no row above section k, and the chain ends in section
-    k + 2 within that distance of its bottom face (``faces[k + 2][0]``), of chains with no row
-    below section k + 2. Each end has its outward direction along its chain
-    (:func:`~pandorica.stitch.refine.geometry.end_direction`). A lower end and an upper end are
-    a candidate pair when they are at most ``s.gap_gap_A`` apart, face each other within
-    ``s.gap_facing_deg``, lie at most ``s.gap_sideways_A`` sideways of each other's line and
-    each lies ahead of the other, and the straight step between them passes clear of section
-    k + 1: no row of that section (of any chain, the path between rows resampled every
-    ``s.overlap_step_A``) comes within ``s.gap_clear_A`` of the step's points in that
-    section's Z range, the step sampled every ``s.overlap_step_A``. Where something is
-    traced along the step, even a short stub, the section is not missing; the joins at its
-    cuts were. The score is
+    For each section k whose cuts k → k + 1 and k + 1 → k + 2 are both ``sure_cuts``, the candidates
+    are the free chain ends (``free``, one flag per row) in section k within ``s.gap_face_zone_A``
+    of its top face (``faces[k][1]``), of chains with no row above section k, and the chain ends in
+    section k + 2 within that distance of its bottom face (``faces[k + 2][0]``), of chains with no
+    row below section k + 2. Each end has its outward direction along its chain
+    (:func:`~pandorica.stitch.refine.geometry.end_direction`). A lower end and an upper end are a
+    candidate pair when they are at most ``s.gap_gap_A`` apart, face each other within
+    ``s.gap_facing_deg``, lie at most ``s.gap_sideways_A`` sideways of each other's line and each
+    lies ahead of the other, and the straight step between them passes clear of section k + 1: no
+    row of that section (of any chain, the path between rows resampled every ``s.overlap_step_A``)
+    comes within ``s.gap_clear_A`` of the step's points in that section's Z range, the step sampled
+    every ``s.overlap_step_A``. Where something is traced along the step, even a short stub, the
+    section is not missing; the joins at its cuts were. The score is
     ``gap + 2 × sideways``, and a pair is joined when each end is the other's best. A chain
     joins at most once per k. The lower chain is
     turned to end on its joined end and the upper to start on its own, so the joined chain
@@ -425,8 +437,8 @@ def _gap_joins(
         dist, _ = traced.query(inside)
         return bool(np.any(dist <= s.gap_clear_A))
 
-    for k in range(len(chained) - 1):
-        if not (chained[k] and chained[k + 1]) or k not in faces or k + 2 not in faces:
+    for k in range(len(sure_cuts) - 1):
+        if not (sure_cuts[k] and sure_cuts[k + 1]) or k not in faces or k + 2 not in faces:
             continue
         top, bottom = faces[k][1], faces[k + 2][0]
         low: list[tuple[int, int, int]] = []  # (chain, end, row)
@@ -437,13 +449,13 @@ def _gap_joins(
                 low += [
                     (cid, e, i)
                     for e, i in ((0, r[0]), (1, r[-1]))
-                    if rows.section[i] == k and top - xyz[i, 2] <= zone
+                    if free[i] and rows.section[i] == k and top - xyz[i, 2] <= zone
                 ]
             elif lo == k + 2:
                 high += [
                     (cid, e, i)
                     for e, i in ((0, r[0]), (1, r[-1]))
-                    if rows.section[i] == k + 2 and xyz[i, 2] - bottom <= zone
+                    if free[i] and rows.section[i] == k + 2 and xyz[i, 2] - bottom <= zone
                 ]
         if not low or not high:
             continue
@@ -502,6 +514,7 @@ def _remove(
 
 def _remove_short(
     chains: _Chains,
+    free: np.ndarray,
     s: RefineSettings,
     report: EndReport,
     removed: list[tuple[np.ndarray, RowInfo, int]],
@@ -514,9 +527,10 @@ def _remove_short(
     resampled every ``s.overlap_step_A`` of path, and the nearest distance goes to its report
     entry as ``near_A``. Within ``s.end_short_near_A`` the chain is removed
     (``report.short``); otherwise it stays (``report.short_kept``): a short track on its own
-    is most often the stub of a real microtubule. On Robert's review of 1.13.0 the real
-    short pieces lay 241 Å or more from any track and the junk ones next to a track within
-    150 Å of it; junk pieces far from any track stay too.
+    is most often the stub of a real microtubule. So does a chain with an end that is not
+    ``free``, whatever is near it: that may be the microtubule it belongs to. On Robert's
+    review of 1.13.0 the real short pieces lay 241 Å or more from any track and the junk ones
+    next to a track within 150 Å of it; junk pieces far from any track stay too.
     """
     lengths = {cid: track_length(chains.points(cid)) for cid in chains.of}
     short = sorted((lengths[c], c) for c in chains.of if lengths[c] < s.end_min_length_A)
@@ -535,7 +549,8 @@ def _remove_short(
         near = np.inf if long_tree is None else float(long_tree.query(paths[cid])[0].min())
         for other in sorted(alive - {cid}):
             near = min(near, float(trees[other].query(paths[cid])[0].min()))
-        if near <= s.end_short_near_A:
+        possible = not free[chains.of[cid]].all()
+        if near <= s.end_short_near_A and not possible:
             entry = _remove(chains, cid, REASON_SHORT_CHAIN, removed)
             entry["near_A"] = near
             report.short.append(entry)
@@ -547,6 +562,7 @@ def _remove_short(
                     "length_A": lengths[cid],
                     "pieces": chains.pieces(cid),
                     "near_A": None if np.isinf(near) else near,
+                    "possible_join": possible,
                 }
             )
 
@@ -695,17 +711,24 @@ def _density_at_gap_joins(
     chain's own order, is scored
     (:func:`~pandorica.stitch.refine.density.score_step`). Where fewer than 3 slabs lie in
     imaged data, or the join's three sections were not all imaged, it is not measured and
-    left as it is. A median score along the path of at least ``s.gap_density_min``: one new
+    left as it is. So it is where a case bundle's replay lacks the join's block, and without the
+    templates' blocks the step is skipped: a bundle holds what its own run read, and that run may
+    have made other joins. A median score along the path of at least ``s.gap_density_min``: one new
     row per slab is put between the two joined rows, at the path's points (section the
     missing one, :data:`FLAG_GAP_PATH`). Under it: the step stays straight and both joined
     rows get :data:`FLAG_GAP_WEAK`. Each join gets its ``report.gap_density`` entry.
     """
+    from pandorica.share.errors import MissingBundleData
     from pandorica.stitch.refine.density import build_templates, score_step
 
     if not gaps:
         report.density = {"skipped": "no joins across a missing section"}
         return
-    templates = build_templates(probe, _traced_runs(chains), s)
+    try:
+        templates = build_templates(probe, _traced_runs(chains), s)
+    except MissingBundleData:
+        report.density = {"skipped": "the case bundle lacks blocks the templates need"}
+        return
     if templates is None:
         report.density = {"skipped": "too few long traced pieces for the templates"}
         return
@@ -715,7 +738,8 @@ def _density_at_gap_joins(
         k = int(entry[0])
         sc = None
         if measured:
-            sc = score_step(probe, templates, chains.xyz[first], chains.xyz[second], s)
+            with suppress(MissingBundleData):
+                sc = score_step(probe, templates, chains.xyz[first], chains.xyz[second], s)
         if sc is None:
             report.gap_density.append({"join": entry, "measured": False})
             continue
@@ -751,10 +775,11 @@ def prepare_merged(
     merged: np.ndarray,
     rows: RowInfo,
     faces: dict[int, tuple[float, float]],
-    chained: Sequence[bool],
+    sure_cuts: Sequence[bool],
     s: RefineSettings,
     threshold_A: float | None,
     name_end: EndNamer | None = None,
+    held: Collection[tuple[int, int]] = (),
 ) -> "MergedRefine":
     """
     Run the end steps 1–5 on the stitched graph; step 6 and the output come from
@@ -765,7 +790,8 @@ def prepare_merged(
     :param rows: what each row came from (:class:`RowInfo`), row-aligned with ``merged``.
     :param faces: ``{section: (z_low, z_high)}``, each section's lowest and highest Z in the
         stitched frame (its faces).
-    :param chained: one flag per cut ``k → k + 1``: True when its joins were chained.
+    :param sure_cuts: one flag per cut ``k → k + 1``: True when it has enough sure joins for
+        chains to be joined across a section it bounds.
     :param s: the clean-up settings.
     :param threshold_A: the jerk threshold measured at the start, in Å; ``None`` measures it
         here, over the chains left after steps 1–4.
@@ -773,6 +799,8 @@ def prepare_merged(
         ``row`` the end's index in the section's coords; without it the end is named by the
         row's original piece and its place among the chain's rows of that section (right
         when no piece was merged at the start).
+    :param held: the ends ``(section, row)`` that may be joined to something else already (a
+        possible join): no step joins them.
     """
     merged = np.asarray(merged)
     rows = RowInfo(
@@ -787,9 +815,14 @@ def prepare_merged(
 
     name = _namer(chains, name_end)
     made: _Made = []
-    _break_joins(chains, s, name, report, made)
-    _gap_joins(chains, faces, chained, s, name, report, made)
-    _remove_short(chains, s, report, removed)
+    held = set(held)
+    free = np.array(
+        [at not in held for at in zip(rows.section.tolist(), rows.row.tolist(), strict=True)],
+        dtype=bool,
+    )
+    _break_joins(chains, free, s, name, report, made)
+    _gap_joins(chains, free, faces, sure_cuts, s, name, report, made)
+    _remove_short(chains, free, s, report, removed)
     _remove_overlaps(chains, s, report, removed)
     _drop_removed_joins(chains, made, report)
     if threshold_A is None:

@@ -4,4 +4,4 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-"""Transform primitives: rigid solve, guarded TPS warp, slice applier, scale, diagnostics."""
+"""Transform primitives: poses, the image fill's guarded TPS warp, slice applier, diagnostics."""

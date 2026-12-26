@@ -5,381 +5,150 @@
 # See LICENSE for details.
 
 """
-Cross-section filament chaining.
+Chains: the pieces of one microtubule in several sections, as one filament.
 
-The matcher pairs MT stubs across each interface ``(section_k, section_k+1)``;
-that pairing already drives the alignment. This module reuses the *same*
-pairings to merge the per-section spline IDs of a single microtubule into one
-global filament ID — so the exported spatial graph contains one connected
-spline per MT, instead of one disjoint spline per section it crosses.
+The joins of the cuts (:class:`~pandorica.stitch.cuts.Join`) name a piece of the lower section, a
+piece of the upper one, and the end of each that lies at the cut. :func:`chain_filaments` gives
+every piece the id of its chain, :func:`pieces_to_turn` and :func:`path_order` put the
+pieces of a chain in one direction, so that each runs from the end joined below to the end joined
+above, and :func:`compute_chain_labels` measures the chains for the graph's label fields.
 
-Design:
-
-* Union-find over ``(section_idx, mt_id)`` nodes.
-* For each interface ``k`` where ``InterfaceQC.chainable`` is True (the caller
-  passes these flags as ``interface_accepted``), union every
-  ``(k, ref_mt_id)`` with ``(k+1, mov_mt_id)``.
-* Flagged interfaces are *not* unioned — the chain breaks there. This keeps
-  the global ID change visible exactly where the pipeline already says "I'm
-  not confident at this joint."
-* Components with no chain (singletons) still get their own global ID.
-* Output: a ``dict`` mapping ``(section_idx, local_mt_id)`` to a contiguous
-  ``global_filament_id`` in ``0 … n_filaments - 1``.
-
-The matcher's Hungarian assignment guarantees ≤1 partner per stub at each
-interface, so each chain is linear by construction.
+An end is in at most one join, so a chain is a line, never a tree.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 
 _Node = tuple[int, int]
-_Pair = tuple[int, int, float]
-
-
-class _UnionFind:
-    """Minimal union-find with path compression + union-by-rank."""
-
-    def __init__(self) -> None:
-        self.parent: dict[_Node, _Node] = {}
-        self.rank: dict[_Node, int] = {}
-
-    def add(self, x: _Node) -> None:
-        if x not in self.parent:
-            self.parent[x] = x
-            self.rank[x] = 0
-
-    def find(self, x: _Node) -> _Node:
-        root = x
-        while self.parent[root] != root:
-            root = self.parent[root]
-        # Path compression.
-        while self.parent[x] != root:
-            self.parent[x], x = root, self.parent[x]
-        return root
-
-    def union(self, a: _Node, b: _Node) -> None:
-        ra, rb = self.find(a), self.find(b)
-        if ra == rb:
-            return
-        if self.rank[ra] < self.rank[rb]:
-            ra, rb = rb, ra
-        self.parent[rb] = ra
-        if self.rank[ra] == self.rank[rb]:
-            self.rank[ra] += 1
 
 
 def chain_filaments(
-    sections_mt_ids: list[Iterable[int]],
-    interface_id_pairs: list[list[_Pair]],
-    interface_accepted: list[bool],
-) -> tuple[dict[_Node, int], int]:
+    sections_mt_ids: Sequence[Iterable[int]],
+    joins: Sequence[Iterable[tuple[int, int, int, int]]],
+) -> dict[_Node, int]:
     """
-    Build per-MT global filament IDs from per-interface match pairs.
+    The chain id of every piece.
 
-    :param sections_mt_ids: ``[n_sections]``, each entry the set/list of local
-        MT IDs present in that section.
-    :param interface_id_pairs: ``[n_sections - 1]``, each entry the matcher's
-        surviving ``(ref_mt_id, mov_mt_id, cost)`` for that interface.
-    :param interface_accepted: ``[n_sections - 1]`` booleans (one per
-        interface) — chains are *not* extended across an interface where the
-        QC certificate did not accept. The cost field is currently unused
-        (the matcher already gated by cost; chain time only enforces QC).
-    :return: ``(id_map, n_filaments)`` where ``id_map[(section_idx, mt_id)] =
-        global_filament_id`` is contiguous ``0 .. n_filaments - 1``.
+    :param sections_mt_ids: per section the ids of its pieces.
+    :param joins: per cut its joins ``(lower, lower_end, upper, upper_end)``; none at a cut that
+        is not to be chained. A join of a piece that is not in its section is left out.
+    :return: ``{(section, piece): chain id}``, the ids ``0, 1, 2 …`` in the order of the chains'
+        lowest pieces by section and id, so the same input always gives the same ids.
     """
-    n_sections = len(sections_mt_ids)
-    if n_sections == 0:
-        return {}, 0
-    n_interfaces = max(0, n_sections - 1)
-    if len(interface_id_pairs) != n_interfaces:
-        raise ValueError(
-            f"interface_id_pairs length {len(interface_id_pairs)} "
-            f"does not match n_sections-1 = {n_interfaces}"
-        )
-    if len(interface_accepted) != n_interfaces:
-        raise ValueError(
-            f"interface_accepted length {len(interface_accepted)} "
-            f"does not match n_sections-1 = {n_interfaces}"
-        )
-
-    uf = _UnionFind()
-    # Seed nodes for every MT — singletons get their own component for free.
-    for k, ids in enumerate(sections_mt_ids):
-        for mt_id in ids:
-            uf.add((k, int(mt_id)))
-
-    # Union across accepted interfaces.
-    for k in range(n_interfaces):
-        if not interface_accepted[k]:
-            continue
-        section_k_ids: set[int] = {int(i) for i in sections_mt_ids[k]}
-        section_kp1_ids: set[int] = {int(i) for i in sections_mt_ids[k + 1]}
-        for ref_id, mov_id, _cost in interface_id_pairs[k]:
-            ref_node = (k, int(ref_id))
-            mov_node = (k + 1, int(mov_id))
-            # Defensive: skip pairs whose endpoints reference IDs that aren't
-            # in the section graphs (shouldn't happen, but keeps the API
-            # robust to mismatched inputs).
-            if int(ref_id) not in section_k_ids or int(mov_id) not in section_kp1_ids:
-                continue
-            uf.add(ref_node)
-            uf.add(mov_node)
-            uf.union(ref_node, mov_node)
-
-    # Assign contiguous global IDs by stable order: section first, then mt_id.
-    # Determinism matters for reproducible exports and snapshot tests.
-    root_to_gid: dict[_Node, int] = {}
+    ids = [{int(i) for i in section} for section in sections_mt_ids]
+    if len(joins) != max(0, len(ids) - 1):
+        raise ValueError(f"joins of {len(joins)} cuts for {len(ids)} sections")
     id_map: dict[_Node, int] = {}
-    next_gid = 0
-    for k in range(n_sections):
-        for mt_id in sorted(int(i) for i in sections_mt_ids[k]):
-            node = (k, mt_id)
-            root = uf.find(node)
-            if root not in root_to_gid:
-                root_to_gid[root] = next_gid
-                next_gid += 1
-            id_map[node] = root_to_gid[root]
+    below: dict[int, int] = {}  # the piece each piece of this section goes on from
+    n = 0
+    for k, section in enumerate(ids):
+        for piece in sorted(section):
+            if piece in below:
+                id_map[(k, piece)] = id_map[(k - 1, below[piece])]
+            else:
+                id_map[(k, piece)] = n
+                n += 1
+        if k < len(joins):
+            of_cut = ((int(lower), int(upper)) for lower, _, upper, _ in joins[k])
+            below = {u: low for low, u in of_cut if low in section and u in ids[k + 1]}
+    return id_map
 
-    return id_map, next_gid
+
+def pieces_to_turn(joins: Sequence[Iterable[tuple[int, int, int, int]]]) -> set[_Node]:
+    """The pieces ``(section, piece)`` whose points must run the other way for their chain to
+    run up through the stack: those joined below by their last point, or above by their first."""
+    turn = set()
+    for k, of_cut in enumerate(joins):
+        for lower, lower_end, upper, upper_end in of_cut:
+            if lower_end == 0:
+                turn.add((k, int(lower)))
+            if upper_end == 1:
+                turn.add((k + 1, int(upper)))
+    return turn
 
 
-def orient_chain_blocks(coords: np.ndarray, section_idx: np.ndarray) -> np.ndarray:
+def path_order(chain: np.ndarray, section: np.ndarray, turn: np.ndarray) -> np.ndarray:
     """
-    Turn each per-section piece of a chain so that the chain joins the tips the join decision
-    paired.
+    The order of the graph's rows that puts every piece in the direction of its chain.
 
-    The merge step yields a ``[N, ≥4]`` ``coords`` array — columns
-    ``[global_id, x, y, z, ...]`` — where rows are stable-sorted by global id,
-    and within each global id rows are grouped per section in section order.
-    Each (gid, section_idx) sub-block is in the original trace order recorded
-    in the spatial graph (which is along arc length, *not* Z — a bendy MT
-    visits non-monotonic Z values, so sorting by Z would zigzag the spline).
-
-    A join pairs the top-face tip of a piece in section k with the bottom-face tip of a piece
-    in section k+1, and :func:`~pandorica.stitch.matching.mt_endpoints.face_endpoints` picks
-    those tips by Z: the top-face tip is the path end with the higher Z, the bottom-face tip
-    the end with the lower Z, and on a tie (a flat piece) the last point is both. So in a chain
-    spanning two or more sections the first piece is turned to end on its top-face tip and
-    every later piece to start on its bottom-face tip, by the same rule, ties included; the
-    trace order inside a piece is kept. (A flat piece joined on both faces is the one case
-    the rule cannot satisfy; it follows its lower join.) Turning pieces by whichever end lies
-    nearest the next piece instead attached a short, slanted piece by its far end, so the
-    stitched graph doubled back in Z and joined an end the decision had not chosen.
-    Single-section chains are left as they are.
-
-    :param coords: ``[N, ≥4]`` array, columns ``[gid, x, y, z, ...]``,
-        stable-sorted by ``gid`` with per-section sub-blocks in section order.
-    :param section_idx: ``[N]`` int array, the section each row came from
-        (aligned with ``coords``).
-    :return: a new ``[N, ≥4]`` array with each sub-block possibly reversed.
-        ``gid`` values are unchanged.
+    :param chain: ``[N]``, the chain id of each row: the rows of a chain together, its pieces in
+        section order, the rows of a piece in path order. (Not in order of Z: a microtubule
+        bends, and sorting by Z would make zigzags of it.)
+    :param section: ``[N]``, the section of each row.
+    :param turn: ``[N]`` bool, whether the row's piece is to be turned (:func:`pieces_to_turn`).
+    :return: ``[N]``, row indices.
     """
-    if coords.size == 0:
-        return coords.copy()
-    gid = coords[:, 0].astype(np.int64)
-    sec = np.asarray(section_idx).astype(np.int64)
-    # Boundaries of the (gid, section) sub-blocks, and of the chains (gids).
-    new_block = np.flatnonzero((np.diff(gid) != 0) | (np.diff(sec) != 0)) + 1
-    starts = np.concatenate([[0], new_block])
-    ends = np.concatenate([new_block, [len(coords)]])
-    first = np.concatenate([[True], np.diff(gid[starts]) != 0])
-    chain_id = np.cumsum(first) - 1
-    multi = np.bincount(chain_id)[chain_id] > 1
-    out = coords.copy()
-    for s, e, m, f in zip(starts, ends, multi, first, strict=True):
-        z_first, z_last = coords[s, 3], coords[e - 1, 3]
-        # face_endpoints: the last point is the top-face tip when z_last >= z_first, and the
-        # bottom-face tip when z_last <= z_first.
-        if m and (z_last < z_first if f else z_last <= z_first):
-            out[s:e] = coords[s:e][::-1]
-    return out
+    n = len(chain)
+    order = np.arange(n)
+    new = np.flatnonzero((np.diff(chain) != 0) | (np.diff(section) != 0)) + 1
+    for start, end in zip(np.r_[0, new], np.r_[new, n], strict=True):
+        if end > start and turn[start]:
+            order[start:end] = order[start:end][::-1]
+    return order
+
+
+def _angle_deg(a: np.ndarray, b: np.ndarray) -> float:
+    """The angle between two directions (0 to 180°); 0 where one has no length."""
+    length = float(np.linalg.norm(a) * np.linalg.norm(b))
+    if length < 1e-8:
+        return 0.0
+    return float(np.degrees(np.arccos(np.clip(np.dot(a, b) / length, -1.0, 1.0))))
 
 
 def compute_chain_labels(
-    coords: np.ndarray,
-    section_idx: np.ndarray,
-    local_window: int = 5,
+    coords: np.ndarray, section_idx: np.ndarray, local_window: int = 5
 ) -> dict[str, np.ndarray]:
     """
-    Per-filament + per-point diagnostic labels for the chained spatial graph.
+    Label values of the chains, per point and per chain.
 
-    Two kinds of bend angle are computed at every joint:
+    A joint is where a chain passes from one section to another. Its angles are taken in 3D
+    between the direction before it and the direction after it (0° runs on straight, 180° folds
+    back): *local*, over up to ``local_window`` points on each side, and *overall*, over the
+    whole pieces. The step between the two joined tips is not a direction: it crosses the height
+    missing at the seam, which the stacked sections do not show, so it would read as a bend.
 
-    * **Local** (the angle the eye sees in a viewer) — chord through the last
-      ``local_window`` points of the pre-block versus the chord through the
-      first ``local_window`` points of the post-block. This captures the
-      *visual* sharpness right at the cut. The primary metric (saved as
-      ``MaxJointAngleDeg`` and ``JointAngleDeg``).
-    * **Overall** (the "is it the same MT in bulk?" question) — chord
-      through the whole pre-block versus the whole post-block. A real MT
-      cut and laterally shifted has a sharp *local* angle (visible) but a
-      coherent *overall* direction (still the same fiber). Saved as
-      ``MaxJointOverallDeg`` and ``JointOverallDeg``.
-
-    Returns a dict with:
-
-    Per-point arrays (length ``N``):
-      * ``point_section_idx`` (int32) — which input section this point came from.
-      * ``point_at_joint`` (int32, 0/1) — 1 if this point is the last sample
-        before, or the first sample after, a section boundary inside its chain.
-      * ``point_joint_angle_deg`` (float32) — local joint angle; 0 elsewhere.
-      * ``point_joint_overall_deg`` (float32) — overall joint angle; 0 elsewhere.
-
-    Per-edge arrays (length ``n_filaments``, in array-order of first
-    appearance — i.e. the order the writer emits edges):
-      * ``edge_chain_length`` (int32) — number of sections this filament
-        spans. ``1`` = a single-section MT (no chaining).
-      * ``edge_n_joints`` (int32) — number of joints = chain_length − 1.
-      * ``edge_max_joint_angle_deg`` (float32) — worst LOCAL joint angle.
-      * ``edge_max_joint_overall_deg`` (float32) — worst OVERALL joint angle.
-
-    :param coords: ``[N, ≥4]`` array, columns ``[gid, x, y, z, ...]``,
-        sorted by gid, with sub-blocks oriented.
-    :param section_idx: ``[N]`` int, the section each row came from.
-    :param local_window: number of points on each side of a joint used for
-        the local-bend computation. Larger = smoother (averages over more
-        tracing noise), smaller = more local. Default 5.
+    :param coords: ``[N, ≥4]``, columns ``[chain id, x, y, z, …]``, oriented chains.
+    :param section_idx: ``[N]``, the section of each row.
+    :return: per point ``point_section_idx``, ``point_at_joint`` (1 at the two points of a
+        joint), ``point_joint_angle_deg`` and ``point_joint_overall_deg`` (0 elsewhere); per
+        chain, in the order they appear, ``edge_chain_length`` (sections it spans),
+        ``edge_n_joints``, ``edge_max_joint_angle_deg`` and ``edge_max_joint_overall_deg``.
     """
-    if coords.size == 0:
-        return {
-            "point_section_idx": np.zeros(0, dtype=np.int32),
-            "point_at_joint": np.zeros(0, dtype=np.int32),
-            "point_joint_angle_deg": np.zeros(0, dtype=np.float32),
-            "point_joint_overall_deg": np.zeros(0, dtype=np.float32),
-            "edge_chain_length": np.zeros(0, dtype=np.int32),
-            "edge_n_joints": np.zeros(0, dtype=np.int32),
-            "edge_max_joint_angle_deg": np.zeros(0, dtype=np.float32),
-            "edge_max_joint_overall_deg": np.zeros(0, dtype=np.float32),
-        }
-    n = coords.shape[0]
-    gid = coords[:, 0].astype(np.int64)
-    sec = np.asarray(section_idx).astype(np.int64)
-    point_section_idx = sec.astype(np.int32)
-    point_at_joint = np.zeros(n, dtype=np.int32)
-    point_joint_angle_deg = np.zeros(n, dtype=np.float32)
-    point_joint_overall_deg = np.zeros(n, dtype=np.float32)
-    chain_length: list[int] = []
-    n_joints: list[int] = []
-    max_local: list[float] = []
-    max_overall: list[float] = []
-
-    # All angle calculations operate in XY only — that is the projection
-    # the eye sees in a viewer when looking down the Z axis (the usual
-    # viewing convention for serial-section EM). Including Z adds a
-    # constant ~45-90° "cross-cut" component to every joint that swamps
-    # the actual XY bend the user is judging. We also keep the SIGN of
-    # cos so a 160° fold-back reads as 160°, not 20°.
-
-    def _xy_turn_deg(v_in: np.ndarray, v_out: np.ndarray) -> float:
-        """Turning angle (0..180°) at a polyline vertex, in XY only.
-
-        ``v_in`` is the incoming chord (points TOWARD the vertex),
-        ``v_out`` is the outgoing chord (points AWAY from the vertex).
-        When both are along the same direction the path continues
-        straight → 0°. Anti-parallel → fold-back, 180°. Right angle → 90°.
-        """
-        a = np.asarray(v_in)[:2]
-        b = np.asarray(v_out)[:2]
-        na = float(np.linalg.norm(a))
-        nb = float(np.linalg.norm(b))
-        if na < 1e-8 or nb < 1e-8:
-            return 0.0
-        cos_a = float(np.dot(a, b)) / (na * nb)
-        return float(np.degrees(np.arccos(np.clip(cos_a, -1.0, 1.0))))
-
-    def _overall_angle(p_start: int, p_end: int, q_start: int, q_end: int) -> float:
-        """Angle between the chord of pre-block and the chord of post-block.
-
-        Both chords flow in the chain's natural direction
-        (``orient_chain_blocks`` enforces this), so cos == 1 means a
-        coherent chain. Reported as the deviation from straight.
-        """
-        if p_end - p_start < 2 or q_end - q_start < 2:
-            return 0.0
-        v_p = coords[p_end - 1, 1:4] - coords[p_start, 1:4]
-        v_q = coords[q_end - 1, 1:4] - coords[q_start, 1:4]
-        return _xy_turn_deg(v_p, v_q)
-
-    def _local_joint_angle(
-        pre_start: int, pre_end: int, post_start: int, post_end: int, window: int
-    ) -> float:
-        """Worst visual bend (XY) at the joint segment ``A → B``.
-
-        Polyline around the cut::
-
-            ... ── A_prev ── A ── B ── B_next ── ...
-
-        Two corners can be sharp: at A (incoming vs joint segment) and
-        at B (joint segment vs outgoing). We use chords through up to
-        ``window`` points on each side, so single-sample tracing noise
-        does not dominate. Each angle reads 0° for a straight pass and
-        180° for a complete fold-back. The local joint angle is the
-        worst of the two corners. When A and B coincide in XY (no
-        visible jump in the projection), the joint segment is undefined
-        and we compare incoming to outgoing directly.
-        """
-        if pre_end - pre_start < 2 or post_end - post_start < 2:
-            return 0.0
-        A = coords[pre_end - 1, 1:4]
-        B = coords[post_start, 1:4]
-        pre_back_idx = max(pre_start, pre_end - int(window))
-        post_fwd_idx = min(post_end - 1, post_start + int(window) - 1)
-        t_in = A - coords[pre_back_idx, 1:4]
-        t_out = coords[post_fwd_idx, 1:4] - B
-        t_joint = B - A
-        if float(np.linalg.norm(np.asarray(t_joint)[:2])) < 1e-8:
-            return _xy_turn_deg(t_in, t_out)
-        return max(
-            _xy_turn_deg(t_in, t_joint),
-            _xy_turn_deg(t_joint, t_out),
-        )
-
-    i = 0
-    while i < n:
-        chain_start = i
-        g0 = gid[i]
-        while i < n and gid[i] == g0:
-            i += 1
-        chain_end = i
-        changes = [j for j in range(chain_start + 1, chain_end) if sec[j] != sec[j - 1]]
-        boundaries = [chain_start, *changes, chain_end]
-        n_subs = len(boundaries) - 1
-        chain_length.append(int(n_subs))
-        n_joints.append(int(max(0, n_subs - 1)))
-        worst_local = 0.0
-        worst_overall = 0.0
-
-        for k in range(1, len(boundaries) - 1):
-            pre_start, pre_end = boundaries[k - 1], boundaries[k]
-            post_start, post_end = boundaries[k], boundaries[k + 1]
-            ang_local = _local_joint_angle(
-                pre_start, pre_end, post_start, post_end, int(local_window)
+    n = len(coords)
+    chain = coords[:, 0].astype(np.int64) if n else np.empty(0, np.int64)
+    section = np.asarray(section_idx).astype(np.int64)
+    new_chain = np.flatnonzero(np.diff(chain) != 0) + 1
+    new_piece = np.flatnonzero((np.diff(chain) != 0) | (np.diff(section) != 0)) + 1
+    bounds = np.r_[0, new_piece, n] if n else np.zeros(1, np.int64)
+    n_chains = len(new_chain) + 1 if n else 0
+    of_piece = np.searchsorted(new_chain, bounds[:-1], side="right")
+    at_joint = np.zeros(n, np.int32)
+    angles = np.zeros((2, n), np.float32)
+    worst = np.zeros((2, n_chains), np.float32)
+    xyz = coords[:, 1:4]
+    for p in np.flatnonzero(of_piece[1:] == of_piece[:-1]):
+        before, joint, after = bounds[p], bounds[p + 1], bounds[p + 2]
+        if joint - before >= 2 and after - joint >= 2:
+            near = max(before, joint - local_window), min(after, joint + local_window) - 1
+            found = (
+                _angle_deg(xyz[joint - 1] - xyz[near[0]], xyz[near[1]] - xyz[joint]),
+                _angle_deg(xyz[joint - 1] - xyz[before], xyz[after - 1] - xyz[joint]),
             )
-            ang_overall = _overall_angle(pre_start, pre_end, post_start, post_end)
-            # Mark both sides of the joint; record both metrics on the rows.
-            point_at_joint[pre_end - 1] = 1
-            point_at_joint[post_start] = 1
-            point_joint_angle_deg[pre_end - 1] = ang_local
-            point_joint_angle_deg[post_start] = ang_local
-            point_joint_overall_deg[pre_end - 1] = ang_overall
-            point_joint_overall_deg[post_start] = ang_overall
-            if ang_local > worst_local:
-                worst_local = ang_local
-            if ang_overall > worst_overall:
-                worst_overall = ang_overall
-
-        max_local.append(worst_local)
-        max_overall.append(worst_overall)
-
+        else:
+            found = (0.0, 0.0)
+        at_joint[[joint - 1, joint]] = 1
+        for kind, angle in enumerate(found):
+            angles[kind, [joint - 1, joint]] = angle
+            worst[kind, of_piece[p]] = max(worst[kind, of_piece[p]], angle)
+    pieces = np.bincount(of_piece, minlength=n_chains).astype(np.int32)
     return {
-        "point_section_idx": point_section_idx,
-        "point_at_joint": point_at_joint,
-        "point_joint_angle_deg": point_joint_angle_deg,
-        "point_joint_overall_deg": point_joint_overall_deg,
-        "edge_chain_length": np.array(chain_length, dtype=np.int32),
-        "edge_n_joints": np.array(n_joints, dtype=np.int32),
-        "edge_max_joint_angle_deg": np.array(max_local, dtype=np.float32),
-        "edge_max_joint_overall_deg": np.array(max_overall, dtype=np.float32),
+        "point_section_idx": section.astype(np.int32),
+        "point_at_joint": at_joint,
+        "point_joint_angle_deg": angles[0],
+        "point_joint_overall_deg": angles[1],
+        "edge_chain_length": pieces,
+        "edge_n_joints": pieces - 1,
+        "edge_max_joint_angle_deg": worst[0],
+        "edge_max_joint_overall_deg": worst[1],
     }

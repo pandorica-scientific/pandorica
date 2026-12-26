@@ -13,7 +13,7 @@ The pipeline works on ``[id, x, y, z]`` graphs and 2-D in-plane poses
 * measures the spacing ρ of the microtubule ends at a face (the ends themselves, and moving
   them through a pose, are :class:`.mt_endpoints.FaceEnds`),
 * projects the boundary slices of a volume to a 2-D face image,
-* builds a centroid-anchored pose (coarse seeds and hand-recorded poses), and
+* builds a centroid-anchored pose (the image poses and hand-recorded poses), and
 * converts a physical-unit pose to the pixel-unit pose the volume applier needs.
 """
 
@@ -30,6 +30,10 @@ from pandorica.stitch.transform.solver import (
 
 if TYPE_CHECKING:
     from pandorica.stitch.matching.mt_endpoints import FaceEnds
+
+
+# The width of a microtubule (Å): two of them cannot lie closer.
+MICROTUBULE_WIDTH_A = 250.0
 
 
 def id_groups(ids: np.ndarray) -> list[np.ndarray]:
@@ -56,17 +60,17 @@ def median_nn_spacing(xy: np.ndarray, fallback: float = 1.0) -> float:
     return float(np.median(d[:, 1])) or fallback
 
 
-def endpoint_rho(ends: "FaceEnds") -> float:
+def endpoint_rho(*faces: "FaceEnds") -> float:
     """
-    ρ: the median nearest-neighbour spacing of boundary *endpoints* (not section points).
+    ρ: the median spacing of the microtubule *ends* at the faces of a cut (Å), that of the denser
+    face, so that it does not matter which section is the lower one.
 
-    Matching operates on one endpoint per MT, so the relevant scale is the
-    spacing *between* endpoints — typically thousands of Å — not the dense
-    along-spline point spacing (~100 Å) that the full-section ρ would give. Using
-    the wrong scale shrinks the matcher's distance gate by ~20× and starves it of
-    matches.
+    A cut is stitched on one end per microtubule, so the scale is the spacing between ends, not
+    that of the points along the lines. It is at least a microtubule's width: ends closer than
+    that are copies of one, traced twice.
     """
-    return median_nn_spacing(ends.xy)
+    spacings = [median_nn_spacing(f.xy) for f in faces if len(f) >= 2]
+    return max(min(spacings, default=0.0), MICROTUBULE_WIDTH_A)
 
 
 def pose_to_pixel(pose: Pose, pixel_size: float) -> Pose:
@@ -127,8 +131,8 @@ def centroid_pose(
     translates by ``(tx, ty)``.
 
     Rotating and scaling the moving face about its own centroid keeps it near the
-    fixed face (so the matcher's distance gate still engages, and a pose recorded by
-    hand reads as an angle and a scale), then ``(tx, ty)`` nudges it into place.
+    fixed face, and a pose recorded by hand reads as an angle and a scale; then
+    ``(tx, ty)`` nudges it into place.
     Equivalent to ``x' = R · diag(sx, sy) · (x − c) + c + (tx, ty)`` — a centred affine.
 
     ``sx``/``sy`` default to ``scale`` (isotropic). Pass independent ``sx, sy`` to

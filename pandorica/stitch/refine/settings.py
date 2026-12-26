@@ -5,9 +5,9 @@
 # See LICENSE for details.
 
 """
-Thresholds of the track clean-up and of the crossing guard.
+Thresholds of the track clean-up.
 
-The values come from the 1.13.0 design; the removal, join and crossing rules were checked
+The values come from the 1.13.0 design; the removal and join rules were checked
 there against hand-reviewed pairs from the four test stacks. They are written to
 ``stitch_record.json`` rather than offered as command-line options. Lengths and distances
 are in Å, angles in degrees.
@@ -18,7 +18,7 @@ from dataclasses import asdict, dataclass
 
 @dataclass(frozen=True)
 class RefineSettings:
-    """Every threshold of the clean-up and the crossing guard, with the design's values."""
+    """Every threshold of the clean-up, with the design's values."""
 
     # Pieces and chains too short to keep: under 100 Å at the start, under 250 Å at the end.
     start_min_length_A: float = 100.0
@@ -53,35 +53,6 @@ class RefineSettings:
     # Direction of travel at a track end: the chord from 150 Å to 1150 Å along the path.
     dir_skip_A: float = 150.0
     dir_len_A: float = 1000.0
-
-    # A crossing (an X), tested on a join whose step comes within guard_near_A of another
-    # track: the two run within 12° over 3000 Å either side of their closest points; they stay
-    # side by side (mean distance at most 900 Å over 1000–3000 Å before and after); and they
-    # swap sides between 600 Å before and 600 Å after. Tracks are resampled every 20 Å for
-    # this.
-    cross_angle_deg: float = 12.0
-    cross_chord_A: float = 3000.0
-    cross_side_A: float = 900.0
-    cross_side_from_A: float = 1000.0
-    cross_side_to_A: float = 3000.0
-    cross_swap_at_A: float = 600.0
-    cross_step_A: float = 20.0
-
-    # The crossing guard tests a join against every track its step comes within this distance
-    # of (150 Å). In the decision's frame the warp has pulled each joined pair onto each other, so a
-    # swapped pair's step passes further from the other track than in the stitched output.
-    guard_near_A: float = 150.0
-    # A join the crossing guard makes by swapping or reassigning partners must keep the
-    # join decision's gates: in-plane distance at most 2500 Å, tip directions within 60°.
-    # The guard repeats at most 3 times.
-    guard_max_xy_A: float = 2500.0
-    guard_max_angle_deg: float = 60.0
-    guard_passes: int = 3
-
-    # The trace each face tip carries for the guard: 3000 Å of path from the tip, a point
-    # every 100 Å.
-    trace_len_A: float = 3000.0
-    trace_step_A: float = 100.0
 
     # Jerk smoothing. The smooth line is a Gaussian average over arc length (sigma 200 Å,
     # cut at three sigma). Points within 200 Å of a track end are never measured or moved;

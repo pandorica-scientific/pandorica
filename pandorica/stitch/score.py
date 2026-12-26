@@ -43,6 +43,9 @@ Every predicted join falls in exactly one category, checked in this order: ``cor
 its ends has a different partner in the truth), ``unmatched_end`` (one of its ends has no
 partner in the truth) and ``no_evidence``. Recall is correct joins over truth joins;
 precision is correct joins over all scored predicted joins (the unsure ones are not scored).
+From 1.20.0 on a record holds two groups: the sure joins, which are in the graph, and the possible
+ones, which are only labelled. The score is that of the sure joins; the possible ones, and both
+together, are scored beside it.
 """
 
 import json
@@ -135,8 +138,21 @@ def load_record(path: str) -> dict:
 
 
 def record_joins(record: dict) -> set[Join]:
-    """The joins in the merged graph, as ``(interface, edge_a, end_a, edge_b, end_b)``."""
+    """The joins in the merged graph, as ``(interface, edge_a, end_a, edge_b, end_b)``: from
+    1.20.0 on the sure ones."""
     return {(k, *map(int, j)) for k, it in enumerate(record["interfaces"]) for j in it["joins"]}
+
+
+def record_possible_joins(record: dict) -> set[Join] | None:
+    """The possible joins, the same way; ``None`` for a record from before 1.20.0, which had one
+    group of joins."""
+    if not any("possible" in it for it in record["interfaces"]):
+        return None
+    return {
+        (k, *map(int, p["join"]))
+        for k, it in enumerate(record["interfaces"])
+        for p in it.get("possible", [])
+    }
 
 
 def score_joins(predicted: Iterable[Join], truth: Truth) -> dict:
@@ -252,8 +268,10 @@ def score(record: dict, truth: Truth, dataset=None) -> dict:
 
     :param dataset: optional loaded input :class:`~pandorica.stitch.dataset.Dataset`;
         needed for pose errors. Its section names must match the record's.
-    :return: the :func:`score_joins` result plus ``"pose_rms_A"`` (``{label: rms}``,
-        empty without a dataset or truth poses).
+    :return: the :func:`score_joins` result of the joins in the graph, plus ``"possible"`` and
+        ``"with_possible"``: the same of the possible joins alone and of both groups together
+        (``None`` for a record with one group); and ``"pose_rms_A"`` (``{label: rms}``, empty
+        without a dataset or truth poses).
     """
     if truth.sections is not None and list(truth.sections) != list(record["sections"]):
         raise ValueError(
@@ -266,7 +284,12 @@ def score(record: dict, truth: Truth, dataset=None) -> dict:
             f"the truth has joins at interface {beyond[0]}, the record only "
             f"{n_interfaces} interface(s): it was curated on other sections"
         )
-    result = score_joins(record_joins(record), truth)
+    sure, possible = record_joins(record), record_possible_joins(record)
+    result = score_joins(sure, truth)
+    result["possible"] = result["with_possible"] = None
+    if possible is not None:
+        result["possible"] = score_joins(possible, truth)
+        result["with_possible"] = score_joins(sure | possible, truth)
     result["pose_rms_A"] = {}
     if dataset is not None and truth.poses:
         if dataset.names != record["sections"]:

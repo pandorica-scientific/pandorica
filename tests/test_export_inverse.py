@@ -35,6 +35,7 @@ from pandorica.stitch import dataset as io
 from pandorica.stitch import stitch as st
 from pandorica.stitch.transform import warp
 from pandorica.stitch.transform.solver import IDENTITY
+from tests.cut_maker import make_result
 
 
 def _canvas_pts(hc: int, wc: int) -> np.ndarray:
@@ -185,7 +186,8 @@ def _centroid(img, x, y, r=6):
     return np.array([(win * xx).sum(), (win * yy).sum()]) / win.sum()
 
 
-def test_export_puts_microtubule_image_under_its_graph_point(tmp_path, monkeypatch):
+@pytest.mark.parametrize("of", ["the cut", "the image fill"])
+def test_export_puts_microtubule_image_under_its_graph_point(tmp_path, monkeypatch, of):
     # Section 1 images one vertical microtubule at (60, 60) on all 9 slices; interface 0
     # warps it by D(u) = 0.2·(u − 20): the Z-blend moves the graph point by a
     # depth-dependent share of that. The exact inverse puts the image under the graph
@@ -202,8 +204,9 @@ def test_export_puts_microtubule_image_under_its_graph_point(tmp_path, monkeypat
         ],
     )
     lin = _Field(lambda u: 0.2 * (u - 20.0))
+    warps = {"cuts": [make_result(warp=lin)]} if of == "the cut" else {"image_warps": [lin]}
     written = st.export_stitched(
-        ds, [IDENTITY, IDENTITY], str(tmp_path / "out"), write_volume=True, warps=[lin]
+        ds, [IDENTITY, IDENTITY], str(tmp_path / "out"), write_volume=True, **warps
     )
 
     vol = np.asarray(LazyAmiraVolume(written["volume"]))
@@ -359,20 +362,24 @@ def test_export_does_not_load_whole_volumes(tmp_path, monkeypatch):
 
     monkeypatch.setattr(LazyAmiraVolume, "_read", guarded)
     lin = _Field(lambda u: 0.05 * (u - 20.0))
-    written = st.export_stitched(ds, _POSES, str(tmp_path / "out"), write_volume=True, warps=[lin])
+    written = st.export_stitched(
+        ds, _POSES, str(tmp_path / "out"), write_volume=True, image_warps=[lin]
+    )
     assert os.path.isfile(written["volume"])
 
 
 def test_export_volume_same_from_lazy_and_whole(tmp_path, monkeypatch):
     lin = _Field(lambda u: 0.05 * (u - 20.0))
     lazy = st.export_stitched(
-        _file_stack(tmp_path), _POSES, str(tmp_path / "lazy"), write_volume=True, warps=[lin]
+        _file_stack(tmp_path), _POSES, str(tmp_path / "lazy"), write_volume=True, image_warps=[lin]
     )
     monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
     ds = _file_stack(tmp_path)
     for s in ds.sections:  # in-memory sections, read whole
         s._volume = np.asarray(s.open_volume())
-    whole = st.export_stitched(ds, _POSES, str(tmp_path / "whole"), write_volume=True, warps=[lin])
+    whole = st.export_stitched(
+        ds, _POSES, str(tmp_path / "whole"), write_volume=True, image_warps=[lin]
+    )
     assert _data_bytes(lazy["volume"]) == _data_bytes(whole["volume"])
 
 
@@ -473,7 +480,7 @@ def test_export_same_from_lazy_and_whole_downscaled_mixed_frames(tmp_path, monke
         ]
         return io.Dataset(folder=str(tmp_path), sections=secs)
 
-    kw = {"downscale": 2, "write_volume": True, "warps": [lin, lin]}
+    kw = {"downscale": 2, "write_volume": True, "image_warps": [lin, lin]}
     lazy = st.export_stitched(stack(), poses, str(tmp_path / "lazy"), **kw)
     monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
     ds = stack()

@@ -18,9 +18,11 @@ from __future__ import annotations
 import json
 import os
 import time
+from collections import Counter
 from collections.abc import Sequence
 
 from pandorica._version import version
+from pandorica.stitch.matching.joins import MIN_FRAME_JOINS
 
 GB = float(1 << 30)
 _MONTHS = (
@@ -37,11 +39,12 @@ _MONTHS = (
     "November",
     "December",
 )
+_GRAPH = "stitched_spatialGraph.am"
 # Files a stitch run writes into its output folder, in the order the page lists them.
 OUTPUT_FILES = (
     ("stitched_volume.am", "Stitched volume"),
     ("stitched_volume.mrc", "Stitched volume"),
-    ("stitched_spatialGraph.am", "Stitched graph"),
+    (_GRAPH, "Stitched graph"),
     ("stitched_model.mod", "Stitched model"),
     ("stitched_spatialGraph_removed.am", "Removed tracks"),
     ("stitch_record.json", "Record"),
@@ -52,9 +55,8 @@ OUTPUT_FILES = (
 SHORT = {
     "load": "Load",
     "clean-start": "Clean-up",
-    "image-poses": "Rotation and shift",
-    "mt-warp": "Warp",
-    "mt-poses": "Poses",
+    "faces": "Faces",
+    "cuts": "Placing and joining",
     "image-only": "Rotation and shift",
     "image-fill": "Fill",
     "export": "Export",
@@ -62,7 +64,13 @@ SHORT = {
     "warp-volume": "Warping the sections, writing the volume",
     "finish-volume": "Finish",
     "graph": "Graph",
-    "report": "Report",
+}
+# How a cut came out, in the words of the page: the mark and the colour each state has.
+_STATES = {
+    "joined": ("✓", "good"),
+    "few sure joins": ("!", "check"),
+    "not joined": ("!", "check"),
+    "NOT PLACED": ("✗", "bad"),
 }
 
 
@@ -129,26 +137,37 @@ def _join_words(items: Sequence[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
-def _pct(frac: float | None) -> int | None:
-    return None if frac is None else round(100 * float(frac))
-
-
 # --------------------------------------------------------------------------------------------- #
 # parts of the page
 # --------------------------------------------------------------------------------------------- #
-def _guard_counts(entry: dict | None) -> dict[str, int]:
-    guard = (entry or {}).get("guard") or {}
-    return {k: len(guard.get(k, [])) for k in ("swapped", "reassigned", "refused")}
+def _state(cut: dict) -> dict | None:
+    """How a cut came out, with its mark and colour; ``None`` without microtubules."""
+    if cut["placed"] is None:
+        return None
+    if not cut["placed"]:
+        text = "NOT PLACED"
+    elif not cut["chained"]:
+        text = "not joined"
+    else:
+        text = "few sure joins" if cut["few"] else "joined"
+    mark, tone = _STATES[text]
+    return {"text": text, "mark": mark, "tone": tone}
 
 
-def _guard_text(counts: dict[str, int]) -> str:
-    bits = [
-        plural(counts["refused"], "join") + " refused" if counts["refused"] else "",
-        plural(counts["swapped"], "pair") + " swapped" if counts["swapped"] else "",
-        plural(counts["reassigned"], "join") + " moved" if counts["reassigned"] else "",
-    ]
-    bits = [b for b in bits if b]
-    return ", ".join(bits) if bits else "nothing to do"
+def _join_counts(facts: dict, record: dict | None) -> list[tuple[int, int]]:
+    """How many sure and possible joins each cut has: those of the record once it is written (the
+    clean-up after the joins can take some out), else those the cuts were joined with."""
+    if record:
+        return [(len(e["joins"]), len(e["possible"])) for e in record["interfaces"]]
+    return [(c["sure"], c["possible"]) for c in facts["cuts"]]
+
+
+def _written_now(journal, folder: str | None, name: str) -> bool:
+    """Whether this run (not an earlier one into the same folder) wrote the file ``name``."""
+    path = os.path.join(folder or "", name)
+    if not folder or not os.path.isfile(path):
+        return False
+    return os.path.getmtime(path) >= journal.started_at - 2.0  # a drive may round the time
 
 
 def _gap_joins(record: dict | None, names: Sequence[str]) -> tuple[list[dict], int, int, float]:
@@ -176,6 +195,89 @@ def _gap_joins(record: dict | None, names: Sequence[str]) -> tuple[list[dict], i
     return weak, drawn, unmeasured, need
 
 
+def _cuts_to_check(cuts: list[dict], counts: list[tuple[int, int]]) -> list[dict]:
+    """The cuts to look at: first the sections that were not placed, then the cuts placed with
+    few sure joins or none."""
+    lost, thin = [], []
+    for cut, (sure, possible) in zip(cuts, counts, strict=True):
+        if not cut["placed"]:
+            lost.append(
+                {
+                    "what": f"{cut['label']}: the section could not be placed",
+                    "where": "Neither the microtubule ends nor the images, where there are any, "
+                    "show where it lies. Its position, and that of every section above it, is a "
+                    "guess, and no microtubule is joined across the cut.",
+                    "why": "This happens when a section is missing from the stack, out of order or "
+                    "upside down, or when few microtubules cross the cut and the two faces look "
+                    "different.",
+                }
+            )
+        elif not cut["chained"]:
+            thin.append(
+                {
+                    "what": f"{cut['label']}: no sure join",
+                    "where": f"{plural(possible, 'possible join')}, and no microtubule is joined "
+                    "across the cut. Look at this seam.",
+                    "why": "The section was placed, but no microtubule surely continues across the "
+                    "cut. That can be real, where few microtubules cross. The seam picture shows "
+                    "the ends of the possible joins.",
+                }
+            )
+        elif cut["few"]:
+            thin.append(
+                {
+                    "what": f"{cut['label']}: few sure joins",
+                    "where": f"{plural(sure, 'sure join')} and {possible:,} possible. Look at this "
+                    "seam.",
+                    "why": f"The section was placed, but fewer than {MIN_FRAME_JOINS} microtubules "
+                    "surely continue across the cut: too few to bend the section onto the one "
+                    "below. That can be real, where few microtubules cross. The seam picture shows "
+                    "the ends of the possible joins.",
+                }
+            )
+    return lost + thin
+
+
+def _possible_item(journal, record: dict | None, n: int) -> dict:
+    """The possible joins in the run's own checks."""
+    rest = ". Each may be right, but is not sure, and does not shape the stitch."
+    if _written_now(journal, journal.folder, _GRAPH):
+        rest += " In the graph each is a segment of its own, by level in the label group Joins."
+    elif record:
+        rest += " All are listed in the record."
+    return {"bold": plural(n, "possible join"), "rest": rest}
+
+
+def _fill_item(outcomes: list, cuts: list[dict], image_only: bool) -> dict:
+    """The image fill in the run's own checks: where it was used, what the volume follows
+    elsewhere and why."""
+    used = sum(1 for o in outcomes if o == "filled")
+    rest = f" used at {used} of {len(outcomes)} cuts"
+    lost = sum(1 for o in outcomes if o == "section not placed")
+    if lost:
+        rest += f", and not tried at {lost} where the section could not be placed"
+    others = [
+        (o, c)
+        for o, c in zip(outcomes, cuts, strict=True)
+        if o not in ("filled", "section not placed")
+    ]
+    if others:
+        # A cut with few sure joins has no warp of its own.
+        bare = 0 if image_only else sum(1 for _, c in others if c["few"])
+        alone = "the rotation, shift and stretch alone"
+        if image_only:
+            follow = "the rotation and shift"
+        elif bare == len(others):
+            follow = alone
+        else:
+            follow = "the warp of the sure joins"
+            if bare:
+                follow += f", or {alone} at {bare} of them"
+        why = ", ".join(f"{n} {o}" for o, n in Counter(o for o, _ in others).items())
+        rest += f"; at the other {len(others)} the volume follows {follow} ({why})"
+    return {"bold": "Image fill", "rest": rest + "."}
+
+
 def _verdict(journal, record: dict | None) -> dict | None:
     f = journal.facts
     cuts = f.get("cuts")
@@ -186,74 +288,30 @@ def _verdict(journal, record: dict | None) -> dict | None:
     to_check: list[dict] = []
     checked: list[dict] = []
     image_only = f.get("mode") == "image-only"
-    rec_cuts = (record or {}).get("interfaces") or [None] * n
 
     if n == 0:
         headline = "One section: nothing to join."
     elif image_only:
         headline = f"{plural(n, 'cut')} aligned from the images."
+        to_check += [
+            {
+                "what": f"{c['label']}: the rotation comes from the images alone",
+                "where": "The image step was unsure of its direction, and there are no "
+                "microtubules to confirm it. Look at this seam.",
+            }
+            for c in cuts
+            if c.get("image_flagged")
+        ]
     else:
-        joined = sum(1 for c in cuts if c.get("chained"))
+        joined = sum(1 for c in cuts if c["chained"])
         headline = (
             f"All {plural(n, 'cut')} joined." if joined == n else f"{joined} of {n} cuts joined."
         )
-
-    # Cuts not joined (MT-based), and rotations the image step was unsure of.
-    confirmed = []
-    for c in cuts:
-        if image_only:
-            if c.get("image_flagged"):
-                to_check.append(
-                    {
-                        "what": f"{c['label']}: the rotation comes from the images alone",
-                        "where": "The image step was unsure of its direction, and there are no "
-                        "microtubules to confirm it. Look at this seam.",
-                    }
-                )
-            continue
-        if not c.get("chained"):
-            why = c.get("reasons") or "too few microtubule ends matched"
-            extra = (
-                " The image step was unsure of the rotation here too."
-                if c.get("image_flagged")
-                else ""
-            )
-            to_check.append(
-                {
-                    "what": f"{c['label']} was not joined",
-                    "where": f"{_pct(c.get('match')) or 0}% of microtubule ends matched; {why}."
-                    + extra,
-                    "why": "Its microtubules stay separate in the graph. The sections are still "
-                    "placed by the rotation and shift; look at this seam.",
-                }
-            )
-            continue
-        if c.get("weak_from"):
-            to_check.append(
-                {
-                    "what": f"{c['label']}: few ends joined",
-                    "where": f"{_pct(c.get('match')) or 0}% of microtubule ends matched. Only the "
-                    f"surest {c.get('pairs') or 0} of its {c['weak_from']} joins were kept. Look "
-                    "at them in Amira.",
-                    "why": "So few matching ends can be real: few microtubules cross here. The "
-                    "placement is very likely right, as a wrong one joins under 10%. But a join "
-                    "is wrong more often at such a cut: about 1 in 10 of those kept.",
-                }
-            )
-        elif c.get("image_flagged"):
-            confirmed.append(c)
-    if confirmed:
-        lo = min(_pct(c.get("match")) or 0 for c in confirmed)
-        hi = max(_pct(c.get("match")) or 0 for c in confirmed)
-        span = f"{lo}%" if lo == hi else f"{lo}–{hi}%"
-        where = _join_words([c["label"] for c in confirmed])
-        checked.append(
-            {
-                "bold": f"Rotation at {plural(len(confirmed), 'cut')}",
-                "rest": f" ({where}): the image step was unsure of its direction; the "
-                f"microtubules confirmed it, {span} of ends matched.",
-            }
-        )
+        counts = _join_counts(f, record)
+        to_check += _cuts_to_check(cuts, counts)
+        n_possible = sum(possible for _, possible in counts)
+        if n_possible:
+            checked.append(_possible_item(journal, record, n_possible))
 
     # Joins across a missing section.
     weak, drawn, unmeasured, need = _gap_joins(record, names)
@@ -290,100 +348,9 @@ def _verdict(journal, record: dict | None) -> dict | None:
             }
         )
 
-    # The crossing guard.
-    for c, rec in zip(cuts, rec_cuts, strict=False):
-        counts = _guard_counts(rec)
-        if counts["refused"]:
-            to_check.append(
-                {
-                    "what": f"{c['label']}: {plural(counts['refused'], 'join')} refused by the "
-                    "crossing guard",
-                    "where": "Both ends were left free. The record names them.",
-                    "why": "Joined, the two microtubules would have crossed a parallel "
-                    "neighbour, which real microtubules do not do. One of the two pairings is "
-                    "wrong, and the guard could not tell which, so it joined neither.",
-                }
-            )
-        if counts["swapped"] or counts["reassigned"]:
-            checked.append(
-                {
-                    "bold": f"{c['label']}: crossing guard",
-                    "rest": f" {_guard_text({**counts, 'refused': 0})}, so no two joins cross.",
-                }
-            )
-
-    # Pose rescues, scale gates, warps kept off.
-    checked += [_rescue_item(r) for r in f.get("rescues", [])]
-    checked += [
-        {
-            "bold": f"{g['label']}: stretch dropped",
-            "rest": f": the microtubules matched better without the image step's stretch "
-            f"({_pct(g['match_full'])}% with it, {_pct(g['match_without'])}% without).",
-        }
-        for g in f.get("scale_gates", [])
-    ]
-    checked += [
-        {
-            "bold": f"{r['label']}: placement refitted",
-            "rest": f": fitted again on its own joins, the cut joined {_pct(r['after'])}% of its "
-            f"microtubule ends ({_pct(r['before'])}% before).",
-        }
-        for r in f.get("refits", [])
-    ]
-    checked += [
-        {
-            "bold": f"{c['label']}: warp softened",
-            "rest": f": it passed the twist check after following {c['warp_softened']} "
-            f"join{'' if c['warp_softened'] == 1 else 's'} less closely; those joins stay "
-            "joined.",
-        }
-        for c in cuts
-        if c.get("warp_softened")
-    ]
-    checked += [
-        {
-            "bold": f"{c['label']}: warp left out",
-            "rest": ": it was too twisty to apply to the volume; the volume keeps the "
-            "rotation and shift there.",
-        }
-        for c in cuts
-        if c.get("chained") and c.get("warp_ok") is False and not c.get("warp_check")
-    ]
-    checked += [
-        {
-            "bold": f"{c['label']}: warp left out",
-            "rest": f": the faces agreed better with the rotation and shift alone "
-            f"({c['warp_check']['pose']:.3f} against {c['warp_check']['warp']:.3f} with the "
-            "warp), so the volume and the graph keep the rotation and shift there"
-            + ("; its joins stay joined." if c.get("chained") else "."),
-        }
-        for c in cuts
-        if c.get("warp_check") and not c["warp_check"].get("kept", True)
-    ]
-
-    # The image fill.
-    fill = f.get("image_fill") or {}
-    outcomes = fill.get("outcomes")
+    outcomes = (f.get("image_fill") or {}).get("outcomes")
     if outcomes:
-        used = sum(1 for o in outcomes if o == "filled")
-        others: dict[str, int] = {}
-        for o in outcomes:
-            if o and o != "filled":
-                others[o] = others.get(o, 0) + 1
-        rest = f" used at {used} of {len(outcomes)} cuts"
-        if others:
-            parts = ", ".join(f"{v} {k}" for k, v in others.items())
-            follow = "the rotation and shift" if image_only else "the microtubule warp"
-            # cuts not filled without an applied microtubule warp keep the rotation and shift
-            bare = sum(
-                1
-                for o, c in zip(outcomes, cuts, strict=False)
-                if o != "filled" and c.get("warp_ok") is False
-            )
-            if bare and not image_only:
-                follow += f", or the rotation and shift alone at {bare} of them"
-            rest += f"; at the other {len(outcomes) - used} the volume follows {follow} ({parts})"
-        checked.append({"bold": "Image fill", "rest": rest + "."})
+        checked.append(_fill_item(outcomes, cuts, image_only))
 
     # Every warning the run wrote.
     to_check += [{"what": w, "where": "", "warning": True} for w in journal.warnings]
@@ -402,29 +369,6 @@ def _verdict(journal, record: dict | None) -> dict | None:
     return {"headline": headline, "sub": sub, "to_check": to_check, "checked": checked}
 
 
-def _rescue_item(r: dict) -> dict:
-    """One pose rescue in the run's own checks."""
-    source, shift = r["source"], r["shift_um"]
-    if shift is None:
-        return {
-            "bold": f"{r['label']} turned by {r['mt_deg']:+.1f}°",
-            "rest": f": the image step's {r['image_deg']:+.1f}° matched "
-            f"{_pct(r['image_match'])}% of ends; the microtubules' rotation matched "
-            f"{_pct(r['mt_match'])}%, so it was used.",
-        }
-    if source == "image + shift":
-        bold = f"{r['label']} shifted by {shift:.1f} µm"
-        what = "the shift where most microtubule ends meet"
-    else:
-        bold = f"{r['label']} turned by {r['mt_deg']:+.1f}° and shifted by {shift:.1f} µm"
-        what = "the microtubules' rotation, with the shift where most ends meet,"
-    return {
-        "bold": bold,
-        "rest": f": the image step's pose joined {_pct(r['image_match'])}% of ends; {what} "
-        f"joined {_pct(r['mt_match'])}%, so it was used.",
-    }
-
-
 def _stack(journal, seams, record: dict | None) -> dict | None:
     f = journal.facts
     counts = None if seams is None else seams.section_counts()
@@ -432,7 +376,7 @@ def _stack(journal, seams, record: dict | None) -> dict | None:
     if not counts or not sections or f.get("mode") == "image-only":
         return None
     cuts = f.get("cuts") or []
-    rec_cuts = (record or {}).get("interfaces") or []
+    joins = _join_counts(f, record) if cuts else []
     keys = ("neighbour", "skip", "none", "removed")
     labels = {
         "neighbour": "joined to a neighbouring section",
@@ -457,19 +401,13 @@ def _stack(journal, seams, record: dict | None) -> dict | None:
         ]
         rows.append({"kind": "sec", "name": s["name"], "segs": segs, "total": totals[i]})
         if i < len(cuts):
-            cut = cuts[i]
-            rec = rec_cuts[i] if i < len(rec_cuts) else None
-            joined = len(rec["joins"]) if rec else (cut.get("pairs") or 0)
-            refused = _guard_counts(rec)["refused"]
-            good = bool(cut.get("chained")) and not refused and not cut.get("weak_from")
+            sure, possible = joins[i]
             text = (
-                f"{joined} across the cut, {_pct(cut.get('match')) or 0}% of ends matched"
-                if cut.get("chained")
-                else f"not joined, {_pct(cut.get('match')) or 0}% of ends matched"
+                f"{plural(sure, 'sure join')}, {possible:,} possible"
+                if cuts[i]["placed"]
+                else "its position is a guess"
             )
-            if refused:
-                text += f", {plural(refused, 'join')} refused by the crossing guard"
-            rows.append({"kind": "cut", "good": good, "text": text})
+            rows.append({"kind": "cut", "state": _state(cuts[i]), "text": text})
     ends = [sections[0]["name"], sections[-1]["name"]] if len(sections) > 1 else []
     cut = [(s["name"], s["outside_volume"]) for s in sections if s.get("outside_volume")]
     outside = (
@@ -499,35 +437,25 @@ def _stack(journal, seams, record: dict | None) -> dict | None:
 
 def _cut_rows(journal, record: dict | None) -> list[dict]:
     f = journal.facts
-    rec_cuts = (record or {}).get("interfaces") or []
+    cuts = f.get("cuts") or []
     fill = f.get("image_fill") or {}
-    outcomes = fill.get("outcomes") or []
-    image_only = f.get("mode") == "image-only"
+    outcomes = fill.get("outcomes") or [fill.get("reason")] * len(cuts)
+    # Without microtubules there are no joins to count.
+    counted = bool(cuts) and f.get("mode") != "image-only"
+    joins = _join_counts(f, record) if counted else [(None, None)] * len(cuts)
     rows = []
-    for i, c in enumerate(f.get("cuts") or []):
-        rec = rec_cuts[i] if i < len(rec_cuts) else None
-        if image_only:
-            joined = None
-        elif rec is not None:
-            joined = len(rec["joins"])
-        else:
-            joined = c.get("pairs")
-        if c.get("warp_ok") is None:
-            warp = "none (no microtubules)" if image_only else "–"
-        else:
-            warp = "applied" if c["warp_ok"] else "too twisty, left out"
-            if c.get("warp_check") and not c["warp_check"].get("kept", True):
-                warp = "left out: faces agree better without it"
-        fill_text = outcomes[i] if i < len(outcomes) and outcomes[i] else fill.get("reason") or "–"
+    for c, (sure, possible), filled in zip(cuts, joins, outcomes, strict=True):
+        turn = None if c["rotation_deg"] is None else f"{c['rotation_deg']:+.1f}°"
+        if turn and c["placed"] is False:
+            turn += " (a guess)"
         rows.append(
             {
                 "label": c["label"],
-                "joined": joined,
-                "match": _pct(c.get("match")),
-                "rotation": None if c.get("rotation_deg") is None else f"{c['rotation_deg']:+.1f}°",
-                "warp": warp,
-                "fill": fill_text,
-                "guard": "–" if image_only else _guard_text(_guard_counts(rec)),
+                "sure": sure,
+                "possible": possible,
+                "state": _state(c),
+                "rotation": turn or "–",
+                "fill": filled or "–",
             }
         )
     return rows
@@ -591,14 +519,18 @@ def _graph(journal, seams, record: dict | None) -> dict | None:
             )
         else:
             after.append("No short or overlapping chains removed")
+        n_lost = len(en.get("removed_possible", []))
+        if n_lost:
+            after.append(
+                f"{plural(n_lost, 'possible join')} dropped: an end was on a removed chain"
+            )
     return {"lead": lead, "before": before, "after": after}
 
 
-def _files(journal, written: dict | None, folder: str | None, seams) -> dict | None:
+def _files(journal, folder: str | None, seams) -> dict | None:
     if not folder or not os.path.isdir(folder):
         return None
     facts = journal.facts
-    started = journal.started_at - 2.0
     numbers = None if seams is None else seams.graph_numbers()
     about = {
         "stitch_record.json": "every decision, for scripts",
@@ -612,13 +544,15 @@ def _files(journal, written: dict | None, folder: str | None, seams) -> dict | N
         about["stitched_volume.am"] = about["stitched_volume.mrc"] = text
     if numbers:
         text = f"{plural(numbers['filaments'], 'filament')}, {plural(numbers['points'], 'point')}"
-        about["stitched_spatialGraph.am"] = about["stitched_model.mod"] = text
+        about[_GRAPH] = about["stitched_model.mod"] = text
+        if numbers["possible"]:
+            about[_GRAPH] += f", and {plural(numbers['possible'], 'possible join')}"
     rows, earlier = [], []
     for name, what in OUTPUT_FILES:
         path = os.path.join(folder, name)
         if not os.path.isfile(path):
             continue
-        if os.path.getmtime(path) < started:
+        if not _written_now(journal, folder, name):
             earlier.append(name)
             continue
         rows.append(
@@ -837,6 +771,8 @@ def build_view(journal, monitor=None, seams=None, record=None, written=None, fol
         data = seams.seam_data()
         if data["seams"]:
             seam_data = data
+            for seam, cut in zip(data["seams"], journal.facts.get("cuts") or [], strict=False):
+                seam["state"] = _state(cut)
     pictures = bool(seam_data) and any(s["a"] and s["b"] for s in seam_data["seams"])
     return {
         "head": _header(journal),
@@ -848,7 +784,7 @@ def build_view(journal, monitor=None, seams=None, record=None, written=None, fol
         "pictures": pictures,
         "face_slices": getattr(seams, "face_slices", 9),
         "graph": _graph(journal, live, record),
-        "files": _files(journal, written, folder or journal.folder, seams),
+        "files": _files(journal, folder or journal.folder, seams),
         "time": _time(journal),
         "resources": _resources(journal, monitor),
         "details": _details(journal),

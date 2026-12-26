@@ -7,11 +7,12 @@
 """
 ``pandorica bench``: every case bundle of a folder replayed with the current code.
 
-Per bundle and cut: the joins before and now, those added and removed, and, when a truth file
-``<bundle stem>.truth.json`` lies next to the bundle, recall, precision and F1 before and now.
-"Before" is the bundle's own record, or that of an earlier bench (``against``) so that a change
-the machine made is not blamed on the code. A bundle that needs data it does not hold is
-reported as such, and so is a bundle that fails otherwise; the bench goes on.
+Per bundle and cut: the sure and the possible joins before and now, what became of each, and,
+when a truth file ``<bundle stem>.truth.json`` lies next to the bundle, recall, precision and F1
+of the sure joins before and now, with the same of the possible joins beside them. "Before" is
+the bundle's own record, or that of an earlier bench (``against``) so that a change the machine
+made is not blamed on the code. A bundle that needs data it does not hold is reported as such,
+and so is a bundle that fails otherwise; the bench goes on.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from pathlib import Path
 
 from pandorica.share.bundle import Bundle
 from pandorica.share.errors import MissingBundleData
-from pandorica.share.replay import replay
+from pandorica.share.replay import cut_joins, join_changes, replay
 
 BENCH_JSON = "bench.json"
 NEEDS_DATA = "needs data the bundle does not hold: "
@@ -41,20 +42,42 @@ def _quiet(line: str) -> None:
     """The replays' own lines are not shown: the bench has its own."""
 
 
-def _cut_joins(record: dict) -> list[tuple[str, set]]:
-    """A record's cuts: ``[(label, {join, ...})]``, a join as the score reads it."""
-    return [
-        (it["label"], {(k, *map(int, j)) for j in it["joins"]})
-        for k, it in enumerate(record["interfaces"])
-    ]
+def _cut_joins(record: dict) -> dict[str, tuple[set, set | None]]:
+    """A record's cuts by label: the sure and the possible joins (:func:`.replay.cut_joins`), a
+    join as the score reads it."""
+
+    def named(k: int, joins: set | None) -> set | None:
+        return None if joins is None else {(k, *j) for j in joins}
+
+    return {
+        label: (named(k, sure), named(k, possible))
+        for k, (label, sure, possible) in enumerate(cut_joins(record))
+    }
 
 
-def _scores(joins: set, truth) -> dict:
-    """Recall, precision and F1 of ``joins`` against ``truth`` (and the counts they rest on)."""
+def _scores(sure: set, possible: set | None, truth) -> dict:
+    """Recall, precision and F1 of the sure joins against ``truth`` and the counts they rest on;
+    ``"possible"`` and ``"with_possible"`` are the same of the possible joins alone and of both
+    groups together, ``None`` for a record with one group."""
     from pandorica.stitch.score import score_joins
 
-    s = score_joins(joins, truth)
-    return {k: s[k] for k in ("predicted", "truth", "correct", "recall", "precision", "f1")}
+    def facts(joins: set | None) -> dict | None:
+        if joins is None:
+            return None
+        s = score_joins(joins, truth)
+        return {k: s[k] for k in ("predicted", "truth", "correct", "recall", "precision", "f1")}
+
+    both = None if possible is None else sure | possible
+    return {**facts(sure), "possible": facts(possible), "with_possible": facts(both)}
+
+
+def _all_cuts(cuts: dict[str, tuple[set, set | None]]) -> tuple[set, set | None]:
+    """The joins of :func:`_cut_joins`' cuts together."""
+    known = [possible for _, possible in cuts.values() if possible is not None]
+    return (
+        set().union(*(sure for sure, _ in cuts.values())),
+        set().union(*known) if known else None,
+    )
 
 
 def _of_cut(truth, k: int):
@@ -100,7 +123,8 @@ def _one(path: Path, out: Path, earlier: dict | None) -> dict:
     entry["comparison"] = comparison.to_dict()
     entry["check"] = result["check"]
     entry["record"] = now
-    before_cuts, now_cuts = dict(_cut_joins(before)), dict(_cut_joins(now))
+    entry["notes"] += comparison.notes
+    before_cuts, now_cuts = _cut_joins(before), _cut_joins(now)
     truth = None
     truth_path = path.with_name(f"{path.stem}.truth.json")
     if truth_path.is_file():
@@ -110,30 +134,26 @@ def _one(path: Path, out: Path, earlier: dict | None) -> dict:
             entry["notes"].append(f"truth file not read: {type(e).__name__}: {e}")
     poses = {c["label"]: c for c in comparison.cuts}
     cuts = []
-    for k, (label, joins) in enumerate(_cut_joins(now)):
+    for k, (label, joins) in enumerate(now_cuts.items()):
         was = before_cuts.get(label)
         if was is None:
             entry["notes"].append(f"the cut {label} is not in the earlier record")
             continue
         cut = {
             "label": label,
-            "before": len(was),
-            "now": len(joins),
-            "added": [list(j) for j in sorted(joins - was)],
-            "removed": [list(j) for j in sorted(was - joins)],
+            **join_changes(was, joins),
             "pose_A": poses.get(label, {}).get("pose_A"),
             "pose_deg": poses.get(label, {}).get("pose_deg"),
         }
         if truth is not None:
             t = _of_cut(truth, k)
-            cut["score"] = {"before": _scores(was, t), "now": _scores(joins, t)}
+            cut["score"] = {"before": _scores(*was, t), "now": _scores(*joins, t)}
         cuts.append(cut)
     entry["cuts"] = cuts
     if truth is not None:
-        every = lambda cuts_: set().union(*(j for _, j in cuts_.items()))  # noqa: E731
         entry["score"] = {
-            "before": _scores(every(before_cuts), truth),
-            "now": _scores(every(now_cuts), truth),
+            "before": _scores(*_all_cuts(before_cuts), truth),
+            "now": _scores(*_all_cuts(now_cuts), truth),
         }
     else:
         entry["score"] = None
@@ -151,7 +171,8 @@ def bench(folder, out=None, against=None, log=print) -> dict:
         "before" instead of the bundles' own.
     :param log: receives one line per bundle.
     :return: ``{"out", "version", "against", "bundles": [...]}``; a bundle is ``{"name",
-        "bundle", "status" (ok, needs data or error), "message" (when it is not ok), "cuts",
+        "bundle", "status" (ok, needs data or error), "message" (when it is not ok), "cuts"
+        (each what :func:`.replay.join_changes` says, the cut's index in front of every join),
         "score" (before and now, or ``None`` without a truth file), "comparison", "record",
         "notes"}``.
     :raises ValueError: ``against`` holds no ``bench.json``.

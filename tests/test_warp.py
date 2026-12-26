@@ -57,82 +57,6 @@ def test_refuses_vortex_foldover():
 
 
 # --------------------------------------------------------------------------- #
-# Local softening: a few conflicting joins no longer refuse the whole warp
-# --------------------------------------------------------------------------- #
-def _local_swirl(n_out=8, jump=4.0):
-    """A jittered 24 x 24 grid shifted as one, except ``n_out`` neighbouring points around
-    (2, 1) pushed ``jump`` outward in a ring: a twist the smoothing ladder cannot pass."""
-    rng = np.random.default_rng(0)
-    src = _grid_xy(n=24, lo=-12.0, hi=12.0) + rng.normal(scale=0.05, size=(576, 2))
-    dst = src + np.array([0.1, 0.05])
-    near = np.argsort(np.linalg.norm(src - [2.0, 1.0], axis=1))[:n_out]
-    for j, i in enumerate(near):
-        a = 2 * np.pi * j / n_out
-        dst[i] += jump * np.array([np.cos(a), np.sin(a)])
-    return src, dst, near
-
-
-def test_softening_passes_a_few_conflicting_joins():
-    # Both fits go through WarpSettings, which must pass the softening on.
-    src, dst, near = _local_swirl()
-    settings = warp.WarpSettings(omega_max=0.2)
-    plain = settings.fit(src, dst, None)
-    assert not plain.accepted and plain.softened == 0, "test setup: the ladder refuses it"
-    soft = settings.fit(src, dst, None, soften=True)
-    assert soft.accepted and soft.certificate.passed
-    assert 0 < soft.softened <= len(near)
-    assert soft.smoothing == 100.0
-    # Away from the twist the warp still follows the joins.
-    far = np.linalg.norm(src - [2.0, 1.0], axis=1) > 6.0
-    assert np.abs(soft.displacement(src[far]) - [0.1, 0.05]).max() < 0.05
-
-
-def test_softening_refuses_a_broad_twist():
-    # A vortex over many joins is not a few joins to soften: still refused.
-    src = _grid_xy()
-    dst = syn.vortex(center=(0.0, 0.0), strength=5.0, radius=3.0).apply_xy(src)
-    w = warp.fit_guarded_warp(src, dst, soften=True)
-    assert not w.accepted and w.softened == 0
-
-
-def test_softening_leaves_an_accepted_warp_alone():
-    src = _grid_xy(n=16)
-    dst = src + 0.05 * np.column_stack([np.sin(src[:, 1] / 5), np.cos(src[:, 0] / 5)])
-    plain = warp.fit_guarded_warp(src, dst)
-    soft = warp.fit_guarded_warp(src, dst, soften=True)
-    assert soft.softened == 0 and soft.smoothing == plain.smoothing
-    np.testing.assert_array_equal(soft.displacement(src), plain.displacement(src))
-
-
-def test_softening_follows_only_the_pair_that_breaks_the_field():
-    rng = np.random.default_rng(3)
-    src = _grid_xy(n=30, lo=-15.0, hi=15.0) + rng.normal(scale=0.05, size=(900, 2))
-    dst = src + np.array([0.1, 0.05])
-    dst[465] += [2.0, 1.0]  # one pair asks for a jump its neighbours do not make
-    plain = warp.fit_guarded_warp(src, dst, smoothings=(5.0,), omega_max=0.3)
-    assert not plain.accepted, "test setup: the ladder refuses it"
-    soft = warp.fit_guarded_warp(src, dst, smoothings=(5.0,), omega_max=0.3, soften=True)
-    assert soft.accepted and soft.softened == 1
-    assert np.flatnonzero(soft._rbf.smoothing > 5.0).tolist() == [465]
-
-
-def test_softening_gives_up_at_its_limit_and_returns_the_ladder_s_fit(monkeypatch):
-    src, dst, _ = _local_swirl()
-    plain = warp.fit_guarded_warp(src, dst, omega_max=0.2)
-    monkeypatch.setattr(warp, "_SOFTEN_MAX_PAIRS", 1)
-    soft = warp.fit_guarded_warp(src, dst, omega_max=0.2, soften=True)
-    assert not soft.accepted and soft.softened == 0 and soft.smoothing == plain.smoothing
-    np.testing.assert_array_equal(soft.displacement(src), plain.displacement(src))
-
-
-def test_softening_needs_a_smoothing_to_raise():
-    # A ladder that ends at 0 has nothing to multiply: the ladder's refusal stands.
-    src, dst, _ = _local_swirl()
-    w = warp.fit_guarded_warp(src, dst, smoothings=(0.0,), omega_max=0.2, soften=True)
-    assert not w.accepted and w.softened == 0
-
-
-# --------------------------------------------------------------------------- #
 # Degenerate input
 # --------------------------------------------------------------------------- #
 def test_too_few_points_is_identity():
@@ -140,66 +64,6 @@ def test_too_few_points_is_identity():
     w = warp.fit_guarded_warp(src, src + 0.1)
     assert w.accepted
     assert np.allclose(w.displacement(src), 0.0)
-
-
-# --------------------------------------------------------------------------- #
-# Tangent-continuity term (Part 2: minimise stairs)
-# --------------------------------------------------------------------------- #
-def _warped_tan(w, p, t, eps=1e-2):
-    a, b = (p + eps * t)[None], (p - eps * t)[None]
-    d = (a + w.displacement(a))[0] - (b + w.displacement(b))[0]
-    return d / np.linalg.norm(d)
-
-
-def test_tangent_term_reduces_kink_and_stays_diffeomorphism():
-    # Identity position map, but every stub's in-plane tangent is 30° off the reference.
-    # The soft tangent term swings the warped tangent toward the reference while the field
-    # stays a clean diffeomorphism.
-    src = _grid_xy(n=7, lo=-6.0, hi=6.0)
-    dst = src.copy()
-    a = np.deg2rad(30.0)
-    mov_tan = np.tile([np.sin(a), np.cos(a)], (len(src), 1))
-    ref_tan = np.tile([0.0, 1.0], (len(src), 1))
-    w0 = warp.fit_guarded_warp(src, dst)
-    w1 = warp.fit_guarded_warp(
-        src, dst, src_tan=mov_tan, dst_tan=ref_tan, tangent_weight=0.8, tangent_step=0.2
-    )
-    p = np.array([0.0, 0.0])
-    ang0 = np.degrees(np.arccos(abs(_warped_tan(w0, p, mov_tan[0]) @ ref_tan[0])))
-    ang1 = np.degrees(np.arccos(abs(_warped_tan(w1, p, mov_tan[0]) @ ref_tan[0])))
-    assert ang0 > 25.0  # no term: the ~30° kink is intact
-    assert ang1 < ang0 - 3.0  # term: the kink is reduced
-    assert w1.accepted and w1.certificate.passed
-
-
-def test_tangent_term_skips_unreliable_vertical_tangents():
-    # Near-vertical stubs (tiny |tan_xy|) have no usable in-plane direction and must be
-    # skipped -> no augmentation -> identity warp -> a probe tangent is left unchanged;
-    # shallow stubs DO get augmented -> the probe tangent swings toward the reference.
-    src = _grid_xy(n=7, lo=-6.0, hi=6.0)
-    dst = src.copy()
-    a = np.deg2rad(30.0)
-    mov = np.tile([np.sin(a), np.cos(a)], (len(src), 1))  # reliable (|xy| = 1)
-    ref = np.tile([0.0, 1.0], (len(src), 1))
-    vert = np.tile([0.1, 0.1], (len(src), 1))  # |xy| ≈ 0.14 < min_xy 0.2
-
-    def kink(w):
-        wt = _warped_tan(w, np.array([0.0, 0.0]), mov[0])
-        return np.degrees(np.arccos(abs(wt @ ref[0])))
-
-    w_vert = warp.fit_guarded_warp(src, dst, src_tan=vert, dst_tan=vert, tangent_weight=0.8)
-    w_shallow = warp.fit_guarded_warp(src, dst, src_tan=mov, dst_tan=ref, tangent_weight=0.8)
-    assert kink(w_vert) > 27.0  # vertical gated out -> ~30° kink intact
-    assert kink(w_shallow) < kink(w_vert) - 3.0  # shallow augmented -> kink reduced
-
-
-def test_tangent_term_off_by_default():
-    src = _grid_xy(n=7, lo=-6.0, hi=6.0)
-    dst = src + 0.1
-    tan = np.tile([0.0, 1.0], (len(src), 1))
-    w_off = warp.fit_guarded_warp(src, dst)
-    w_zero = warp.fit_guarded_warp(src, dst, src_tan=tan, dst_tan=tan, tangent_weight=0.0)
-    assert np.allclose(w_off.displacement(src), w_zero.displacement(src))
 
 
 # --------------------------------------------------------------------------- #
@@ -257,14 +121,6 @@ def test_points_held_exactly_stay_exact_on_every_rung():
     np.testing.assert_allclose(w.displacement(src[held]), 0.0, atol=1e-6)
     # the other points are still smoothed, not interpolated
     assert np.abs(w.displacement(src[~held]) - (dst - src)[~held]).max() > 0.01
-
-
-def test_exact_points_cannot_be_softened():
-    src = _grid_xy(n=6)
-    held = np.zeros(len(src), bool)
-    held[0] = True
-    with pytest.raises(ValueError, match="cannot be softened"):
-        warp.fit_guarded_warp(src, src + 0.1, exact=held, soften=True)
 
 
 @pytest.mark.parametrize("extra", [-1, 1])

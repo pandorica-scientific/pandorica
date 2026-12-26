@@ -124,7 +124,7 @@ def _gpu_device():
 # --------------------------------------------------------------------------- #
 def test_export_volume_same_as_before_amira(tmp_path):
     ds = _amira_stack(tmp_path)
-    got = st.export_stitched(ds, _POSES, str(tmp_path / "out"), warps=_warps())
+    got = st.export_stitched(ds, _POSES, str(tmp_path / "out"), image_warps=_warps())
     ref = _reference(_amira_stack(tmp_path), _POSES, _warps(), tmp_path / "ref.am")
     assert Path(got["volume"]).read_bytes() == Path(ref).read_bytes()
 
@@ -135,7 +135,9 @@ def test_export_volume_same_as_before_mrc_16bit(tmp_path):
     _mrc_stack(folder, "i2", n=3)
     poses = [IDENTITY, make_pose(1.0, 30.0, -20.0), make_pose(-2.0, -10.0, 40.0)]
     warps = _warps(40)
-    got = st.export_stitched(load_dataset(str(folder)), poses, str(tmp_path / "out"), warps=warps)
+    got = st.export_stitched(
+        load_dataset(str(folder)), poses, str(tmp_path / "out"), image_warps=warps
+    )
     ref = _reference(load_dataset(str(folder)), poses, warps, tmp_path / "ref.mrc")
     assert got["volume"].endswith(".mrc")
     assert Path(got["volume"]).read_bytes() == Path(ref).read_bytes()
@@ -150,7 +152,7 @@ def test_export_skips_a_section_without_volume(tmp_path, monkeypatch):
         PartialFileWriter, "end_slab", lambda self: (slab_ends.append(1), real_end(self))[1]
     )
     ds = _amira_stack(tmp_path, with_volume=(True, False, True))
-    got = st.export_stitched(ds, _POSES, str(tmp_path / "out"), warps=_warps())
+    got = st.export_stitched(ds, _POSES, str(tmp_path / "out"), image_warps=_warps())
     assert len(slab_ends) == 2  # one per section written: the MRC statistics restart there
     ref = _reference(
         _amira_stack(tmp_path, with_volume=(True, False, True)),
@@ -166,7 +168,7 @@ def test_gpu_export_same_as_before(tmp_path):
     dev = _gpu_device()
     ds = _amira_stack(tmp_path)
     got = st.export_stitched(
-        ds, _POSES, str(tmp_path / "out"), warps=_warps(), use_gpu=True, gpu_chunk=2
+        ds, _POSES, str(tmp_path / "out"), image_warps=_warps(), use_gpu=True, gpu_chunk=2
     )
     ref = _reference(_amira_stack(tmp_path), _POSES, _warps(), tmp_path / "ref.am", gpu=dev)
     assert Path(got["volume"]).read_bytes() == Path(ref).read_bytes()
@@ -184,7 +186,7 @@ def test_each_interface_field_is_evaluated_once(tmp_path, monkeypatch):
         return real(self, warp)
 
     monkeypatch.setattr(st._CanvasGrid, "field", counting)
-    st.export_stitched(_amira_stack(tmp_path), _POSES, str(tmp_path / "out"), warps=_warps())
+    st.export_stitched(_amira_stack(tmp_path), _POSES, str(tmp_path / "out"), image_warps=_warps())
     assert len(calls) == 2  # was 4: the top of one section and the bottom of the next
 
 
@@ -199,7 +201,7 @@ def test_export_writes_no_temporary_files(tmp_path, monkeypatch):
 
     ds = _amira_stack(tmp_path)
     monkeypatch.setattr(builtins, "open", spying)
-    st.export_stitched(ds, _POSES, str(tmp_path / "out"), warps=_warps())
+    st.export_stitched(ds, _POSES, str(tmp_path / "out"), image_warps=_warps())
     monkeypatch.setattr(builtins, "open", real_open)
     assert not [f for f in opened if "_tmp_sec" in f]
     outputs = {f.name for f in (tmp_path / "out").iterdir()}
@@ -222,7 +224,7 @@ def test_failed_export_keeps_the_earlier_output(tmp_path, monkeypatch):
 
     monkeypatch.setattr(st, "_warp_volume_zblend", failing_second)
     with pytest.raises(RuntimeError, match="warp failed"):
-        st.export_stitched(_amira_stack(tmp_path), _POSES, str(out), warps=_warps())
+        st.export_stitched(_amira_stack(tmp_path), _POSES, str(out), image_warps=_warps())
     assert (out / "stitched_volume.am").read_bytes() == b"earlier"
     assert sorted(f.name for f in out.iterdir()) == ["stitched_volume.am"]
 
@@ -305,7 +307,7 @@ def test_export_stops_cleanly_when_the_writer_fails(tmp_path, monkeypatch):
 
     def run():
         try:
-            st.export_stitched(ds, _POSES, str(out), warps=_warps())
+            st.export_stitched(ds, _POSES, str(out), image_warps=_warps())
         except OSError as e:
             caught.append(e)
 

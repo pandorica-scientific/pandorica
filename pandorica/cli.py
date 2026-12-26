@@ -9,9 +9,8 @@ Pandorica's command-line interface.
 
 A ``pandorica`` console script with the subcommands ``pandorica stitch``, ``pandorica score``
 (a stitch against a curated ground truth), ``pandorica replay`` (a case bundle rerun from the
-bundle alone), ``pandorica bench`` (every bundle of a folder replayed) and ``pandorica truth``
-(the seam inspector's marks on a bundle turned into a truth file). Flags for ``stitch`` are
-derived at import time from
+bundle alone) and ``pandorica bench`` (every bundle of a folder replayed). Flags for ``stitch``
+are derived at import time from
 :func:`pandorica.stitch.cli.run_stitch` — adding/renaming a parameter in
 ``run_stitch`` automatically updates the CLI without code changes here.
 
@@ -30,7 +29,6 @@ import typing
 import warnings
 from contextlib import suppress
 from datetime import datetime
-from pathlib import Path
 
 import click
 from docstring_parser import parse as _parse_docstring
@@ -55,26 +53,11 @@ warnings.simplefilter("ignore", UserWarning)
 _SECTION_RE = re.compile(r"^---\s+(.*?)\s+---\s*$")
 _WARNING_LINE = "!"
 
-# Matched % on a cut line: under the stitcher's join gate (``CutSettings.qc_min_match_fraction``)
-# a cut is not joined, or joined by its surest joins only; from MATCH_GOOD on it is as the test
-# stacks' joined cuts (60-90 %).
-MATCH_GATE = 30
-MATCH_GOOD = 50
 # The mark that starts a cut or pose line, its style, and what a console without it prints.
 _MARKS = {"✓": ("bold green", "ok"), "!": ("bold yellow", "!"), "✗": ("bold red", "x")}
 _MARK_RE = re.compile(r"^  ([✓!✗]) ")
-_MATCHED_RE = re.compile(r"(\d+)% matched")
 _AGREE_RE = re.compile(r"\d+% agree")
-_NOT_JOINED_RE = re.compile(r"\bnot joined\b")
-
-
-def _matched_style(pct: int) -> str:
-    """The colour of a cut's matched %: red under the join gate, yellow below MATCH_GOOD."""
-    if pct < MATCH_GATE:
-        return "bold red"
-    if pct < MATCH_GOOD:
-        return "yellow"
-    return "green"
+_NOT_JOINED_RE = re.compile(r"\bnot (?:joined|placed)\b")
 
 
 # What a console without them prints for the characters a Windows code page lacks.
@@ -108,9 +91,9 @@ class _PrettyLog:
     * ``! ...`` lines (the run's warnings and the image-only warning block)
       collect into one yellow warning panel.
     * ``ok`` / ``FAIL`` / ``accepted`` tokens get green / red highlighting.
-    * A cut or pose line's mark (``✓`` / ``!`` / ``✗``) is green / yellow / red, its matched %
-      coloured by :func:`_matched_style`, its agree % dim (agree alone says nothing of right or
-      wrong). Without the marks in the console's encoding they print ``ok`` / ``!`` / ``x``.
+    * A cut or pose line's mark (``✓`` / ``!`` / ``✗``) is green / yellow / red, "not joined" and
+      "not placed" red, its agree % dim (agree alone says nothing of right or wrong). Without the
+      marks in the console's encoding they print ``ok`` / ``!`` / ``x``.
     * Lines starting with :data:`HINT_PREFIX` (what a block's numbers mean) are shown dim.
     * Any line whose first non-space character is ``#`` is **dropped** from
       the terminal — that's the banner/citation block, which the CLI already
@@ -152,7 +135,7 @@ class _PrettyLog:
         return styled
 
     def _style_line(self, line: str) -> Text:
-        """A report line with its mark, matched %, agree % and status words styled."""
+        """A report line with its mark, agree % and status words styled."""
         mark = _MARK_RE.match(line)
         if self._plain_marks:
             line = _plain(line)
@@ -160,11 +143,6 @@ class _PrettyLog:
         if mark:
             style, plain = _MARKS[mark.group(1)]
             styled.stylize(style, 2, 2 + (len(plain) if self._plain_marks else 1))
-        for m in _MATCHED_RE.finditer(line):
-            style = _matched_style(int(m.group(1)))
-            if style == "bold red" and not _NOT_JOINED_RE.search(line):
-                style = "yellow"  # few ends joined, but joined
-            styled.stylize(style, m.start(), m.end())
         for m in _AGREE_RE.finditer(line):
             styled.stylize("dim", m.start(), m.end())
         for m in _NOT_JOINED_RE.finditer(line):
@@ -591,6 +569,14 @@ def _score_command(output: str, truth: str, data: str | None, as_json: bool) -> 
         f"[bold]recall[/bold] {result['recall']:.3f}  [bold]precision[/bold] "
         f"{result['precision']:.3f}  [bold]F1[/bold] {result['f1']:.3f}"
     )
+    if result["possible"] is not None:
+        p, both = result["possible"], result["with_possible"]
+        console.print(
+            f"[bold]possible joins[/bold]  {p['predicted']} predicted · {p['correct']} correct · "
+            f"{p['wrong_partner']} wrong partner · {p['unmatched_end']} unmatched end · "
+            f"{p['ignored']} ignored piece · {p['no_evidence']} no evidence; with them recall "
+            f"{both['recall']:.3f}, precision {both['precision']:.3f}"
+        )
     # Every interface of the record, with or without joins (an unchained one still has a pose).
     labels = [it["label"] for it in record["interfaces"]]
     rows = {r["interface"]: r for r in result["interfaces"]}
@@ -698,9 +684,10 @@ def _replay_command(bundle: str, output: str, as_json: bool) -> None:
 def _bench_command(folder: str, out: str | None, against: str | None, as_json: bool) -> None:
     """Replay every case bundle in FOLDER with this version and report what changed.
 
-    Each *.zip is rerun; per cut the table gives the joins before and now, those added and
-    removed, and, when <bundle>.truth.json lies next to a bundle, recall, precision and F1
-    before and now. A bundle that lacks data is reported and the bench goes on. Results are
+    Each *.zip is rerun; per cut the table gives the sure and the possible joins before and now
+    and what became of them, and, when <bundle>.truth.json lies next to a bundle, recall,
+    precision and F1 of the sure joins before and now, and how many of the possible ones are
+    right. A bundle that lacks data is reported and the bench goes on. Results are
     written to bench.json in the output folder.
     """
     import json
@@ -734,83 +721,22 @@ def _bench_command(folder: str, out: str | None, against: str | None, as_json: b
     _print_bench(console, result)
 
 
-@main.command("truth", no_args_is_help=True)
-@click.argument("marks", type=click.Path(exists=True, dir_okay=False))
-@click.argument("bundle", type=click.Path(exists=True, dir_okay=False))
-@click.option(
-    "--out",
-    type=click.Path(dir_okay=False),
-    default=None,
-    help="The truth file to write (default <bundle stem>.truth.json next to the bundle, "
-    "where pandorica bench finds it).",
-)
-@click.option("--force", is_flag=True, help="Replace the truth file if it exists.")
-def _truth_command(marks: str, bundle: str, out: str | None, force: bool) -> None:
-    """Turn the seam inspector's marks on a case bundle into a truth file.
-
-    MARKS is the marks file the seam inspector wrote while the bundle's stitched graph was
-    reviewed. BUNDLE is that case bundle (pandorica_case_*.zip). The truth file lists each join
-    marked across a seam and each end marked as a real end, named as pandorica score and
-    pandorica bench read them; marks inside one section, not traced or unsure, and marks it
-    cannot use (with the reason), are listed under "review". An existing truth file is replaced
-    only with --force.
-    """
-    import zipfile
-
-    from pandorica.share.truth import marks_to_truth, truth_path
-
-    console = Console(highlight=False)
-    path = Path(out) if out is not None else truth_path(bundle)
-    replacing = path.exists()
-    try:
-        truth = marks_to_truth(marks, bundle, out=out, force=force)
-    except (
-        LookupError,
-        ArithmeticError,
-        OSError,
-        ValueError,
-        TypeError,
-        zipfile.BadZipFile,
-    ) as e:
-        # LookupError: the bundle lacks an entry (MissingBundleData) or holds a malformed one;
-        # OSError: a file could not be read or written, or the truth file exists; ValueError:
-        # marks made on another graph, or a file that is not what it should be; BadZipFile:
-        # not a ZIP file, or a damaged one; ArithmeticError, TypeError: a value they cannot
-        # be used with. The bundle and the marks are read as untrusted.
-        _error_panel(console, f"{type(e).__name__}: {e}", title="cannot make the truth file")
-        raise SystemExit(1) from None
-    except KeyboardInterrupt:
-        _error_panel(console, "interrupted by user", title="aborted")
-        raise SystemExit(130) from None
-
-    def count(n: int, word: str) -> str:
-        return f"{n} {word}{'' if n == 1 else 's'}"
-
-    r = truth["review"]
-    console.print(
-        Text(f"truth file: {path}" + (" (replaced the file that was there)" if replacing else ""))
-    )
-    found = [count(len(truth["joins"]), "join"), count(len(truth["unmatched_ends"]), "real end")]
-    console.print(Text(f"  {', '.join(found)}"))
-    console.print(
-        Text(
-            f"  review: {len(r['same_section'])} inside one section, {len(r['not_traced'])} not "
-            f"traced, {len(r['unsure'])} unsure, {len(r['skipped'])} skipped"
-        )
-    )
-    for s in r["skipped"]:
-        console.print(Text(f"  skipped vertex {s['vertex']} ({s['mark']}): {s['reason']}"))
-
-
 def _print_bench(console: Console, result: dict) -> None:
-    """One block per bundle: a title, the joins per cut and, with a truth file, the scores.
-    Each figure is ``before → now``; a bundle that did not run is one line."""
+    """One block per bundle: a title, the joins per cut and, with a truth file, the scores of the
+    sure joins and how many of the possible ones are right. Each figure is ``before → now``; a
+    bundle that did not run is one line."""
 
     def change(a, b) -> str:
         return f"{a} \u2192 {b}"
 
+    def count(n: int | None) -> str:
+        return "\u2013" if n is None else str(n)  # a record from before 1.20.0 has one group
+
     def score(s: dict, key: str) -> str:
         return change(f"{s['before'][key]:.3f}", f"{s['now'][key]:.3f}")
+
+    def right(s: dict | None) -> str:
+        return "\u2013" if s is None else f"{s['correct']}/{s['predicted']}"
 
     console.print(Text(f"bench, pandorica {result['version']}: each figure is before \u2192 now"))
     notes = []
@@ -820,24 +746,27 @@ def _print_bench(console: Console, result: dict) -> None:
             continue
         joins = Table(title=b["name"], title_justify="left")
         joins.add_column("cut")
-        for name in ("joins", "added", "removed"):
+        for name in ("sure\njoins", "new", "now\nsure", "now\npossible", "gone", "possible\njoins"):
             joins.add_column(name, justify="right", no_wrap=True)
         for c in b["cuts"]:
             joins.add_row(
                 c["label"],
                 change(c["before"], c["now"]),
-                str(len(c["added"])),
-                str(len(c["removed"])),
+                *(str(len(c[key])) for key in ("added", "to_sure", "to_possible", "removed")),
+                change(count(c["possible_before"]), count(c["possible_now"])),
             )
         console.print(joins)
         if b["score"] is not None:
             scores = Table(title=f"{b['name']}: against the truth file", title_justify="left")
             scores.add_column("cut")
-            for name in ("recall", "precision", "F1"):
+            for name in ("recall", "precision", "F1", "possible\nright"):
                 scores.add_column(name, justify="right", no_wrap=True)
             rows = [(c["label"], c["score"]) for c in b["cuts"]] + [("all cuts", b["score"])]
             for label, s in rows:
-                scores.add_row(label, score(s, "recall"), score(s, "precision"), score(s, "f1"))
+                possible = change(right(s["before"]["possible"]), right(s["now"]["possible"]))
+                scores.add_row(
+                    label, *(score(s, k) for k in ("recall", "precision", "f1")), possible
+                )
             console.print(scores)
         if b["comparison"].get("machine"):
             notes.append(f"{b['name']}: {b['comparison']['machine']}")

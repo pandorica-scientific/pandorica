@@ -43,17 +43,20 @@ from pandorica.share.store import CHUNKS_FULL, CHUNKS_PLANE
 
 AMIRA_STUB_MAX = 32 * 1024  # the most header bytes the Amira reader looks at
 
-# The full-resolution boxes (the design's kinds 1-3).
+# The full-resolution boxes, of four kinds, dropped in this order when they do not all fit: 1 around
+# every microtubule end; near a seam, 2 around an end without a join and 3 around an end of a
+# possible join; 4 what the density step reads.
 END_ACROSS_A = 500.0  # kind 1: ±this across every microtubule end
 END_BEYOND_SLICES = 10  # kind 1: and this many slices past the end, away from its face
-SEAM_DISTANCE_A = 1000.0  # kind 2: unconnected ends this near a seam (in z), as the inspector
-SEAM_RADIUS_A = 1000.0  # kind 2: the inspector's crop, ±this across
-SEAM_DEPTH_A = 1500.0  # kind 2: and at least ±this in depth (its TOMO_MIN_HALF_Z_A)
-SEAM_SMOOTH_A = 250.0  # kind 2: widened by this for the clean-up's seam smoothing
+SEAM_DISTANCE_A = 1000.0  # kinds 2, 3: unconnected ends this near a seam (in z)
+SEAM_RADIUS_A = 1000.0  # kinds 2, 3: ±this across
+SEAM_DEPTH_A = 1500.0  # kinds 2, 3: and at least ±this in depth
+SEAM_SMOOTH_A = 250.0  # kinds 2, 3: widened by this for the clean-up's seam smoothing
 FOOTPRINT_SPARE_VOXELS = 2  # a source footprint's margin past the samples it can read
 # Before the export, the output drive must hold the planned pieces plus this much.
 FREE_SPACE_SPARE_BYTES = 1_000_000_000
 FORM_LIMIT_GB = 10  # the upload form takes at most this much a file
+BOXES_SHARE = 0.5  # the full-resolution boxes hold at most this share of the volumes (the terms)
 QUARTER = 4  # the quarter array averages blocks of this many voxels a side
 
 
@@ -619,10 +622,8 @@ def _segments(rows: np.ndarray):
 
 def find_seams(stitched_rows, section_of_row) -> list[tuple[float, int, int]]:
     """
-    The seams of a stitched graph as the seam inspector finds them in the written graph
-    (``napari_general/seam_ends.py``): between consecutive sections holding points, the
-    midpoint of the lower one's highest point and the upper one's lowest (32-bit z, as
-    written).
+    The seams of a stitched graph: between consecutive sections holding points, the midpoint
+    of the lower one's highest point and the upper one's lowest (32-bit z, as written).
 
     :return: ``(z Å, lower section, upper section)`` per seam.
     """
@@ -649,19 +650,21 @@ def seam_end_boxes(
     depth_A: float = SEAM_DEPTH_A,
     widen_A: float = SEAM_SMOOTH_A,
     by_seam: bool = False,
+    only=None,
 ):
     """
-    The unconnected seam-end boxes (kind 2), in the stitched volume: the seam inspector's crop
-    around every vertex of degree 1 within ``distance_A`` (in z) of its nearest seam.
+    The unconnected seam-end boxes (kinds 2 and 3), in the stitched volume: one around every
+    vertex of degree 1 within ``distance_A`` (in z) of its nearest seam.
 
     The vertices are the first and last point of every edge as the Amira writer writes the
-    rows (:func:`_segments`), in 32 bits. The crop is the inspector's ``_tomo_box``: the
-    centre rounded to a voxel, half widths ``ceil([max(radius, depth), radius, radius] /
-    px)``, ``hi`` one past; each half width widened by ``widen_A`` for the seam smoothing.
+    rows (:func:`_segments`), in 32 bits. A box has its centre rounded to a
+    voxel, half widths ``ceil([max(radius, depth), radius, radius] / px)``, ``hi`` one past;
+    each half width is widened by ``widen_A`` for the seam smoothing.
 
     :param stitched_rows: ``[n, 4]`` rows ``id, x, y, z`` (Å) of the stitched graph, voxel
         ``(0, 0, 0)`` at the origin.
     :param seams_z: z (Å) of each seam (:func:`find_seams`).
+    :param only: ``[n]`` bool: only the ends at these rows; ``None`` takes every one.
     :return: ``[(lo, hi)]`` voxels ``z, y, x``, seam by seam; with ``by_seam`` a dict seam
         index -> its boxes.
     """
@@ -674,6 +677,8 @@ def seam_end_boxes(
         half = np.ceil(half_A / px).astype(np.int64)
         for a, b in zip(starts, stops, strict=True):
             for row in (kept[a], kept[b - 1]):
+                if only is not None and not only[row]:
+                    continue
                 xyz = rows[row, 1:4].astype(np.float32).astype(float)  # the vertex as written
                 j = int(np.argmin(np.abs(xyz[2] - seams)))
                 if abs(xyz[2] - seams[j]) > distance_A:
@@ -690,9 +695,10 @@ def seam_end_boxes(
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
 class PlannedBox:
-    """One full-resolution box to keep: ``kind`` 1 (every end), 2 (unconnected seam end) or 3
-    (density footprint); ``group`` the section (kind 1) or the cut (kind 2) it is dropped
-    with; ``lo``, ``hi`` voxels of ``section``; ``label`` names the group in notes."""
+    """One full-resolution box to keep: ``kind`` 1 (every end), 2 (an end at a cut without a
+    join), 3 (one with a possible join) or 4 (density footprint); ``group`` the section (kind 1)
+    or the cut (kinds 2 and 3) it is dropped with; ``lo``, ``hi`` voxels of ``section``;
+    ``label`` names the group in notes."""
 
     kind: int
     group: int
@@ -764,8 +770,9 @@ def _box_chunks(plan: SharePlan, b: PlannedBox) -> list[tuple[int, int, int]]:
 
 _DROPPED = {
     1: "every-end boxes of {label} left out: {reason}",
-    2: "unconnected seam-end boxes at {label} left out: {reason}",
-    3: "density footprints left out: {reason}",
+    2: "boxes of the ends without a join at {label} left out: {reason}",
+    3: "boxes of the ends with a possible join at {label} left out: {reason}",
+    4: "density footprints left out: {reason}",
 }
 
 
@@ -778,10 +785,10 @@ def apply_budget(
 ) -> tuple[SharePlan, list[str]]:
     """
     Drop pieces until ``fixed_bytes`` (what is never dropped) plus the plan fit ``budget``:
-    the every-end boxes (kind 1) section by section, the most crowded first; then the
-    unconnected seam-end boxes (kind 2) cut by cut from the last; then the density footprints
-    (kind 3); then ``quarter``. Still over: the plan stays, with a note that the upload form
-    takes at most 10 GB a file (or ``over``).
+    the every-end boxes (kind 1) section by section, the most crowded first; then, cut by cut from
+    the last, the boxes of the ends without a join (kind 2) and after all of those the ends with
+    a possible join (kind 3); then the density footprints (kind 4); then ``quarter``. Still over:
+    the plan stays, with a note that the upload form takes at most 10 GB a file (or ``over``).
 
     :param reason: why a piece is dropped, for its note (default: the budget).
     :return: the plan kept and one note per drop.
@@ -794,14 +801,16 @@ def apply_budget(
     steps: list[tuple[int | str, int | None]] = [
         (1, g) for g in sorted(crowd, key=lambda g: (-crowd[g], g))
     ]
-    steps += [(2, g) for g in sorted({b.group for b in plan.boxes if b.kind == 2}, reverse=True)]
-    if any(b.kind == 3 for b in plan.boxes):
-        steps.append((3, None))
+    for kind in (2, 3):
+        cuts = {b.group for b in plan.boxes if b.kind == kind}
+        steps += [(kind, g) for g in sorted(cuts, reverse=True)]
+    if any(b.kind == 4 for b in plan.boxes):
+        steps.append((4, None))
     if plan.quarter:
         steps.append(("quarter", None))
 
     def step_of(b) -> tuple:
-        return (b.kind, b.group) if b.kind in (1, 2) else (b.kind, None)
+        return (b.kind, None if b.kind == 4 else b.group)
 
     # Each box's chunks once: how many kept steps touch each (section, chunk), and the chunks
     # of each step; a step dropped frees the chunks no other kept step touches.
@@ -842,6 +851,19 @@ def apply_budget(
             )
         )
     return plan, notes
+
+
+def keep_to_share(plan: SharePlan) -> tuple[SharePlan, list[str]]:
+    """The plan with full-resolution boxes of at most :data:`BOXES_SHARE` of the volumes, as the
+    sharing terms say (:mod:`.terms`): dropped in :func:`apply_budget`'s order, one note each."""
+    volume = plan.itemsize * sum(int(np.prod(s, dtype=np.int64)) for s in plan.shapes)
+    boxes, notes = apply_budget(
+        replace(plan, quarter=False),
+        0,
+        int(volume * BOXES_SHARE),
+        f"the full-resolution boxes would hold more than {BOXES_SHARE:.0%} of the volume",
+    )
+    return replace(boxes, quarter=plan.quarter), notes
 
 
 # --------------------------------------------------------------------------- #
@@ -1100,7 +1122,15 @@ class ShareHooks:
     def fail(self, error: BaseException) -> None:
         self.recorder.fail(error)
 
-    def plan(self, merged_rows, section_of_row, geometry, density_boxes, section_coords=None):
+    def plan(
+        self,
+        merged_rows,
+        section_of_row,
+        geometry,
+        density_boxes,
+        section_coords=None,
+        possible_ends=None,
+    ):
         """
         Before the export writes the volume: keep its geometry, plan the full-resolution
         boxes, fit them to the size limit and the free space, and put the taps on the reads.
@@ -1111,6 +1141,8 @@ class ShareHooks:
         :param density_boxes: the boxes ``(lo, hi)`` of the stitched volume the density step
             will read.
         :param section_coords: each section's ``[n, 4]`` rows in its own frame (kind 1).
+        :param possible_ends: ``[n]`` bool, the rows of ``merged_rows`` that are an end of a
+            possible join (kind 3); ``None``: none is.
         """
         from pandorica.share.bundle import BUNDLE_BUDGET_BYTES
 
@@ -1132,7 +1164,7 @@ class ShareHooks:
             w.note(f"quarter averaged from the slices the export read at --downscale {d}")
         if d == 1:
             boxes = self._boxes(
-                merged_rows, section_of_row, geometry, density_boxes, section_coords
+                merged_rows, section_of_row, geometry, density_boxes, section_coords, possible_ends
             )
         else:
             boxes = []
@@ -1145,6 +1177,9 @@ class ShareHooks:
             int(np.prod(np.clip(np.minimum(hi, stitched) - np.maximum(lo, 0), 0, None)))
             for lo, hi in density_boxes
         )
+        plan, as_promised = keep_to_share(plan)
+        for note in as_promised:  # as the terms say: nothing the user has to look at
+            w.note(note)
         plan, notes = apply_budget(plan, w.nbytes + density_bytes, BUNDLE_BUDGET_BYTES)
         volume_bytes = int(np.prod(stitched, dtype=np.int64)) * np.dtype(geometry.dtype).itemsize
         plan, more = self._fit_free_space(plan, volume_bytes, density_bytes)
@@ -1157,7 +1192,12 @@ class ShareHooks:
         self.planned = plan
         w.manifest["full_boxes"] = {
             name: sum(1 for b in plan.boxes if b.kind == kind)
-            for kind, name in ((1, "every_end"), (2, "seam_ends"), (3, "density"))
+            for kind, name in (
+                (1, "every_end"),
+                (2, "seam_ends"),
+                (3, "possible_ends"),
+                (4, "density"),
+            )
         }
         taps: list = []
         if plan.quarter:
@@ -1224,7 +1264,9 @@ class ShareHooks:
         return plan, notes
 
     @staticmethod
-    def _boxes(merged_rows, section_of_row, geometry, density_boxes, section_coords) -> list:
+    def _boxes(
+        merged_rows, section_of_row, geometry, density_boxes, section_coords, possible_ends
+    ) -> list:
         names, px = geometry.names, geometry.px
         boxes: list[PlannedBox] = []
         for i, coords in enumerate(section_coords or []):
@@ -1239,16 +1281,22 @@ class ShareHooks:
                     PlannedBox(1, i, i, tuple(map(int, lo)), tuple(map(int, hi)), names[i])
                 )
         seams = find_seams(merged_rows, section_of_row)
-        found = seam_end_boxes(merged_rows, [z for z, _, _ in seams], px, by_seam=True)
-        for j, seam_boxes in found.items():
-            _, a, b = seams[j]
-            label = f"the cut between {names[a]} and {names[b]}"
-            for lo, hi in seam_boxes:
-                for i, slo, shi in source_footprint(geometry, lo, hi):
-                    boxes.append(PlannedBox(2, j, i, slo, shi, label))
+        possible = np.zeros(len(merged_rows), dtype=bool)
+        if possible_ends is not None:
+            possible |= np.asarray(possible_ends, dtype=bool)
+        for kind, ends in ((2, ~possible), (3, possible)):
+            found = seam_end_boxes(
+                merged_rows, [z for z, _, _ in seams], px, by_seam=True, only=ends
+            )
+            for j, seam_boxes in found.items():
+                _, a, b = seams[j]
+                label = f"the cut between {names[a]} and {names[b]}"
+                for lo, hi in seam_boxes:
+                    for i, slo, shi in source_footprint(geometry, lo, hi):
+                        boxes.append(PlannedBox(kind, j, i, slo, shi, label))
         for lo, hi in density_boxes:
             for i, slo, shi in source_footprint(geometry, lo, hi):
-                boxes.append(PlannedBox(3, 0, i, slo, shi, "the density step"))
+                boxes.append(PlannedBox(4, 0, i, slo, shi, "the density step"))
         return boxes
 
     def reading_export(self, on: bool) -> None:
@@ -1280,12 +1328,12 @@ class ShareHooks:
         self._density_list.append({"name": name, "lo": list(lo), "shape": list(block.shape)})
         self.writer.manifest["density_blocks"] = self._density_list
 
-    def keep_amira_graph(self, rows, write_fields) -> None:
+    def keep_amira_graph(self, graph) -> None:
         """For an IMOD stack: ``run/stitched_spatialGraph.am``, the stitched graph written by the
-        export's Amira writer from the same rows and fields (``SectionIdx`` and the others)."""
+        export's Amira writer as it would write it (``SectionIdx`` and the other fields)."""
         from pandorica.io.amira import write_spatial_graph
 
         with tempfile.TemporaryDirectory(prefix="pandorica-share-") as tmp:
             path = os.path.join(tmp, "stitched_spatialGraph.am")
-            write_spatial_graph(path, np.asarray(rows), binary=True, **write_fields)
+            write_spatial_graph(path, graph, binary=True)
             self.writer.add_file("run/stitched_spatialGraph.am", path)

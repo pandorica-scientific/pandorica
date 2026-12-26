@@ -4,61 +4,12 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # See LICENSE for details.
 
-"""
-Tests for the pose algebra and the greedy pose chain (``solver.py``).
-"""
+"""Tests for the pose algebra (``solver.py``)."""
 
 import numpy as np
 import pytest
 
 from pandorica.stitch.transform import solver as sv
-
-
-def _rms(poses, interfaces):
-    """RMS cross-interface endpoint discrepancy under the given poses."""
-    d = [
-        sv.apply_pose(poses[k], A) - sv.apply_pose(poses[k + 1], B)
-        for k, (A, B) in enumerate(interfaces)
-        if len(A)
-    ]
-    return float(np.sqrt(np.mean(np.concatenate(d) ** 2) * 2)) if d else 0.0
-
-
-def _build_chain(n=6, m=8, noise=0.0, seed=0):
-    """GT poses (constant step, unit scale) + matched interfaces (+ optional noise)."""
-    rng = np.random.default_rng(seed)
-    gt = [sv.IDENTITY]
-    # Realistic serial-section step: small rotation (<1°).
-    step = sv.make_pose(0.5, 6.0, -3.0)
-    for _ in range(n - 1):
-        gt.append(sv.compose_poses(gt[-1], step))
-
-    interfaces = []
-    for k in range(n - 1):
-        B = rng.uniform(-50, 50, size=(m, 2))
-        glob = sv.apply_pose(gt[k + 1], B)
-        A = sv.apply_pose(sv.invert_pose(gt[k]), glob)
-        if noise > 0:
-            A = A + rng.normal(0, noise, A.shape)
-        interfaces.append((A, B))
-    return gt, interfaces
-
-
-# --------------------------------------------------------------------------- #
-# Clean data: recovered exactly
-# --------------------------------------------------------------------------- #
-def test_noiseless_recovers_ground_truth():
-    gt, interfaces = _build_chain(noise=0.0)
-    poses = sv.greedy_chain(interfaces)
-    assert _rms(poses, interfaces) < 1e-5
-    assert poses[-1].angle == pytest.approx(gt[-1].angle, abs=1e-4)
-    assert poses[-1].tx == pytest.approx(gt[-1].tx, abs=1e-3)
-
-
-def test_gauge_anchor_is_identity():
-    _, interfaces = _build_chain(noise=1.0)
-    assert sv.greedy_chain(interfaces)[0] == sv.IDENTITY
-
 
 # --------------------------------------------------------------------------- #
 # Anisotropic / shear affine core: apply == L@x+t, compose == matmul, invert

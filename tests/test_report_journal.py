@@ -305,10 +305,10 @@ def test_the_running_page_names_the_step_it_is_in(tmp_path):
     seen = []
     j.on_change = lambda: seen.append((j.current_step() or jn.Step("-", None, 0.0)).title)
     j.begin("load", "Loading the sections")
-    j.begin("mt-warp", "Microtubule warp")
+    j.begin("cuts", "Placing and joining the cuts")
     j.end()
     j.close()
-    assert seen == ["Loading the sections", "Microtubule warp", None]
+    assert seen == ["Loading the sections", "Placing and joining the cuts", None]
 
 
 def test_two_failed_reruns_keep_the_finished_run_s_log(tmp_path):

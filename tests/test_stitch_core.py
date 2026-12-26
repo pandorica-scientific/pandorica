@@ -5,7 +5,7 @@
 # See LICENSE for details.
 
 """
-Core stitcher logic tests: pose geometry, dataset names, the pipeline, image
+Core stitcher logic tests: pose geometry, dataset names, image
 rotation and RANSAC, block matching, the CPU and GPU warps, and the stitched
 volume + microtubule export (warp canvas sizing, Z-stacking, graph merge).
 """
@@ -19,13 +19,11 @@ import pytest
 from pandorica.stitch import geometry as geo
 from pandorica.stitch import dataset as io
 from pandorica.stitch import stitch as st
-from pandorica.stitch.coarse.coarse_hybrid import HybridCoarseResult
-from pandorica.stitch.pipeline import core
-from pandorica.stitch.pipeline.stitcher import SerialStitchResult, stitch_sections
+from pandorica.stitch.cuts import stitch_sections
 from pandorica.stitch.match import block_match
 from pandorica.stitch import accel as accel
 from pandorica.stitch import image_pose as ip
-from pandorica.stitch.matching.mt_transform import fit_rigid_transform_2d
+from pandorica.stitch.transform.pair_fits import fit_rigid_transform_2d
 from pandorica.stitch.transform.solver import (
     IDENTITY,
     apply_pose,
@@ -246,7 +244,9 @@ def test_export_warp_changes_volume(tmp_path, monkeypatch):
     warps = [_MockWarp(lambda u: np.full_like(u, 10.0))]
 
     st.export_stitched(make_ds(), poses, str(tmp_path / "rigid"), write_volume=True)
-    st.export_stitched(make_ds(), poses, str(tmp_path / "warped"), write_volume=True, warps=warps)
+    st.export_stitched(
+        make_ds(), poses, str(tmp_path / "warped"), write_volume=True, image_warps=warps
+    )
     rigid = Path(tmp_path / "rigid" / "stitched_volume.am").read_bytes()
     warped = Path(tmp_path / "warped" / "stitched_volume.am").read_bytes()
     assert rigid != warped  # the TPS warp visibly changes the output
@@ -571,20 +571,6 @@ def test_export_graph_only(tmp_path):
     assert os.path.isfile(written["graph"])
 
 
-def test_rows_of_an_interface_without_a_join_decision():
-    # A failed interface and one without a warp carry no fitted values: the rows say so.
-    c = np.column_stack([np.zeros(4), np.zeros(4), np.zeros(4), np.linspace(0.0, 300.0, 4)])
-    ds = io.Dataset(".", [io.Section(f"s{i}", i, None, None, c.copy()) for i in range(3)])
-    ifaces = [core._failed_interface("too few matches"), core._warpless_interface(IDENTITY)]
-    base = core.StitchResult(poses=[make_pose()] * 3, interfaces=ifaces, accepted=False)
-    res = SerialStitchResult(
-        poses=base.poses, base=base, hybrid=HybridCoarseResult(angles=[0.0, 0.0], records=[])
-    )
-    rows = st.interface_rows(res, ds)
-    assert all(np.isnan(r["along_ratio"]) and np.isnan(r["depth_slope"]) for r in rows)
-    assert f"{rows[0]['depth_slope']:.2f}" == "nan"  # as the joints line prints it
-
-
 # --------------------------------------------------------------------------- #
 # real-data path (skipped if the example dataset is absent)
 # --------------------------------------------------------------------------- #
@@ -592,26 +578,10 @@ _DATA = os.environ.get("PANDORICA_TEST_DATA", "")
 
 
 @pytest.mark.skipif(not os.path.isdir(_DATA), reason="example dataset not present")
-def test_real_dataset_load_run_rows():
+def test_real_dataset_is_placed_and_joined():
     ds = io.load_dataset(_DATA)
     assert len(ds) >= 2
-    coords = ds.coords_list()
-    res_c = stitch_sections(coords)
-    assert len(res_c.poses) == len(ds)
-    rows = st.interface_rows(res_c, ds)
-    assert len(rows) == len(ds) - 1
-    assert {"interface", "hybrid_deg", "qc_ok"} <= set(rows[0])
-
-
-def test_rows_carry_the_decision_rounds_of_each_interface_and_why_they_ended():
-    c = np.column_stack([np.zeros(4), np.zeros(4), np.zeros(4), np.linspace(0.0, 300.0, 4)])
-    ds = io.Dataset(".", [io.Section(f"s{i}", i, None, None, c.copy()) for i in range(3)])
-    decided = core._warpless_interface(IDENTITY)
-    decided.confidence.update(join_rounds=4, join_stop="repeat")
-    ifaces = [decided, core._failed_interface("too few matches")]  # the second: no decision
-    base = core.StitchResult(poses=[make_pose()] * 3, interfaces=ifaces, accepted=False)
-    res = SerialStitchResult(
-        poses=base.poses, base=base, hybrid=HybridCoarseResult(angles=[0.0, 0.0], records=[])
-    )
-    rows = st.interface_rows(res, ds)
-    assert [(r["join_rounds"], r["join_stop"]) for r in rows] == [(4, "repeat"), (0, "")]
+    found = stitch_sections(ds.coords_list(), section_names=ds.names)
+    assert len(found.poses) == len(ds) and len(found.cuts) == len(ds) - 1
+    assert found.poses[0] == IDENTITY
+    assert all(cut.placed and cut.chained for cut in found.cuts)

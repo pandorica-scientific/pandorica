@@ -5,7 +5,7 @@
 # See LICENSE for details.
 
 """
-Geometry shared by the track clean-up and the crossing guard.
+Geometry of the track clean-up.
 
 A track is a polyline ``[n, 3]`` of ``[x, y, z]`` points in Å, in path order: a piece of
 one section graph, a chain of the stitched graph, or a join's path across a cut. The
@@ -16,8 +16,6 @@ functions take numpy arrays, return new ones, and change nothing they are given.
 * :func:`end_direction` and :func:`pair_geometry` describe two track ends that may join;
   :func:`mutual_best` keeps the pairs where each end is the other's best.
 * :func:`lies_on` is the overlap rule: a shorter track traced on top of a longer one.
-* :func:`x_crossing` is the crossing rule: two nearly parallel tracks that swap sides
-  through a close pass, the mark of two swapped joins.
 """
 
 import numpy as np
@@ -221,80 +219,3 @@ def lies_on(short: np.ndarray, long: np.ndarray, s: RefineSettings) -> bool:
     if u is None or v is None:
         return False
     return _line_angle_deg(u, v) <= s.overlap_angle_deg
-
-
-def _chord_around(p: np.ndarray, arc: np.ndarray, at_A: float, half_A: float):
-    """Unit chord of ``p`` from arc ``at_A - half_A`` to ``at_A + half_A``, clipped to the track."""
-    lo = _points_at(p, arc, max(at_A - half_A, 0.0))
-    hi = _points_at(p, arc, min(at_A + half_A, arc[-1]))
-    return _unit(hi - lo)
-
-
-def x_crossing(red: np.ndarray, other: np.ndarray, at: int, s: RefineSettings) -> bool:
-    """
-    Whether ``red`` and ``other`` make an X: nearly parallel tracks that swap sides.
-
-    Three tests, all of which must pass:
-
-    * **angle**: the chords of ``red`` and of ``other`` over ``s.cross_chord_A`` of arc on
-      either side of their closest points (``red[at]`` and the point of ``other`` nearest
-      to it) are within ``s.cross_angle_deg`` (direction sign ignored);
-    * **side by side**: the points of ``red`` from ``s.cross_side_from_A`` to
-      ``s.cross_side_to_A`` of arc before ``at``, and those as far after it, each lie at a
-      mean distance of at most ``s.cross_side_A`` from their nearest points anywhere on
-      ``other``;
-    * **sides swap**: the offsets from red's points ``s.cross_swap_at_A`` of arc before and
-      after ``at`` to their nearest points on ``other``, perpendicular to red's chord, point
-      in opposite directions, and both are longer than 1 Å.
-
-    A test that cannot be measured (``red`` ends too close to ``at``) counts as failed, so
-    no X is reported. How close the two come at ``at`` is the caller's test.
-
-    :param red: the track under test ``[n, 3]`` in Å, resampled every ``s.cross_step_A``
-        (:func:`resample`), finite.
-    :param other: the other track ``[m, 3]``, resampled the same way.
-    :param at: red's index of its closest approach to ``other``.
-    :param s: the clean-up settings.
-    :return: True for an X.
-    """
-    red = np.asarray(red, dtype=float)
-    other = np.asarray(other, dtype=float)
-    if len(red) < 2 or len(other) < 2:
-        return False
-    if not 0 <= at < len(red):
-        raise IndexError(f"at={at} is outside red's {len(red)} points")
-    arc_r = arc_lengths(red)
-    arc_o = arc_lengths(other)
-    tree = cKDTree(other)
-    at_A = arc_r[at]
-    _, j = tree.query(red[at])
-
-    t_red = _chord_around(red, arc_r, at_A, s.cross_chord_A)
-    t_other = _chord_around(other, arc_o, arc_o[j], s.cross_chord_A)
-    if t_red is None or t_other is None:
-        return False
-    if _line_angle_deg(t_red, t_other) > s.cross_angle_deg:
-        return False
-
-    for sign in (-1.0, 1.0):
-        off = sign * (arc_r - at_A)
-        side = (off >= s.cross_side_from_A) & (off <= s.cross_side_to_A)
-        if not side.any():
-            return False
-        dist, _ = tree.query(red[side])
-        if dist.mean() > s.cross_side_A:
-            return False
-
-    offsets = []
-    for sign in (-1.0, 1.0):
-        t = at_A + sign * s.cross_swap_at_A
-        if t < 0.0 or t > arc_r[-1]:
-            return False
-        q = _points_at(red, arc_r, t)
-        _, k = tree.query(q)
-        w = other[k] - q
-        offsets.append(w - np.dot(w, t_red) * t_red)
-    before, after = offsets
-    if np.linalg.norm(before) <= 1.0 or np.linalg.norm(after) <= 1.0:
-        return False
-    return bool(np.dot(before, after) < 0.0)

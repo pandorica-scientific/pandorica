@@ -7,8 +7,8 @@
 """
 Run the cuts of a section stack in parallel processes.
 
-Each cut (the gap between two sections) is registered on its own: its microtubule ends, its
-relative pose and the settings are all it needs. :func:`cut_pool` gives a :class:`CutPool`
+Each cut (the gap between two sections) is worked out on its own, from the graphs and the face
+pictures of its two sections. :func:`cut_pool` gives a :class:`CutPool`
 that maps a per-cut function over the cuts, in worker processes when ``workers > 1`` and in
 this process otherwise, and returns the results in cut order.
 
@@ -21,8 +21,8 @@ worker loads numpy, also when the script that made the pool imports numpy; this 
 its own setting back as soon as the workers have started. The results do not depend on the
 number of workers: on macOS the fits are byte-identical with one and with many linear-algebra
 threads. OpenBLAS (Linux, Windows) can round a fit differently with another number of threads,
-so there a cut aligned in this process, whose linear algebra uses every core, can differ in the
-last bits from one aligned in a worker; ``OPENBLAS_NUM_THREADS=1`` makes them equal.
+so there a cut worked out in this process, whose linear algebra uses every core, can differ in the
+last bits from one worked out in a worker; ``OPENBLAS_NUM_THREADS=1`` makes them equal.
 
 A process that may not start processes of its own, a daemon such as a ``multiprocessing.Pool``
 worker, runs every cut itself. On Windows at most 61 workers start, the most

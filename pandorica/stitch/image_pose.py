@@ -7,8 +7,7 @@
 """
 Image-only coarse poses (no microtubules).
 
-Same two-stage method as the MT stitcher, but driven by **image patches** instead
-of microtubule landmarks:
+For stacks without microtubule graphs; in two stages, both driven by **image patches**:
 
 * **coarse** — a rotation sweep scored by *weighted RANSAC inlier support*: rotate the
   moving boundary-face over candidate angles, block-match onto the fixed face, fit a
@@ -26,7 +25,7 @@ are read two at a time, downsampled.
 
 import numpy as np
 
-from pandorica.stitch.matching.mt_transform import fit_affine_2d, fit_rigid_transform_2d
+from pandorica.stitch.transform.pair_fits import fit_affine_2d, fit_rigid_transform_2d
 from pandorica.stitch.transform.solver import (
     rotation_matrix,
     IDENTITY,
@@ -63,8 +62,7 @@ _ANISO_GATE = 0.02  # commit aniso/shear only if max(sx,sy)/min(sx,sy)-1 exceeds
 # The fitted affine is committed as it is, not clamped: real sections differ in area by up
 # to 17% (FemalePN, measured alike by this fit and by the microtubule joins). A stretch far
 # beyond that (outside _STRETCH_BAND per axis or in area) is an overfit: the rigid pose is kept
-# and the interface is flagged. On the microtubule path gate_coarse_scale also drops a stretch
-# the microtubules reject; on the image-only path the band is the only check.
+# and the interface is flagged.
 _STRETCH_BAND = (0.75, 1.33)
 
 # Rotation = the angle with the most weighted RANSAC inlier SUPPORT (not a central-disk
@@ -376,7 +374,7 @@ def rotation_search(
     increments (then two refinement passes) and keeps the angle maximising image
     similarity to the fixed face. ``metric`` selects the pre-processing + score
     (``'ncc'`` CLAHE, ``'grad'`` edges, ``'mi'`` mutual information) — robust to
-    contrast / blur, like the fine matcher.
+    contrast / blur.
 
     :return: best rotation (deg) to apply to ``moving`` to align it onto ``fixed``.
     """
@@ -488,8 +486,7 @@ def image_only_poses(
         and is flagged for review.
     :param on_interface: optional inspection hook ``f(info: dict)`` called once per
         interface with the committed result (keys: ``label, fixed, moving`` MIP faces,
-        ``rot`` deg, ``shift`` px, ``center`` px, ``plain`` = the relative pose of that rotation
-        and shift, before any stretch, ``agree``, ``ncell``, ``trans_ok``,
+        ``rot`` deg, ``shift`` px, ``center`` px, ``agree``, ``ncell``, ``trans_ok``,
         ``flagged``, ``tag``, ``rot_geom`` = the contour cross-check angle, or
         ``None`` when the nucleus can't be segmented; ``support`` = committed-branch
         weighted RANSAC inlier support, ``branch_ambiguous`` = the 180° branches tied,
@@ -574,7 +571,6 @@ def image_only_poses(
         aniso_committed = False
         stretch_refused = False
         rel = geo.centroid_pose(rot, float(shift[0]) * pxf, float(shift[1]) * pxf, center * pxf)
-        plain = rel  # before any stretch: what the microtubules check a stretch against
         if trans_ok:
             # The affine window AND cell grid scale with the face so each cell covers a
             # CONSTANT physical area and the cell DENSITY is constant across
@@ -634,7 +630,6 @@ def image_only_poses(
                     "fixed": fixed,
                     "moving": moving,
                     "rot": rot,
-                    "plain": plain,
                     "shift": np.asarray(shift, float),
                     "center": center,
                     "agree": agree,

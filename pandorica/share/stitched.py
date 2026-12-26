@@ -19,8 +19,8 @@ through the export's own per-slice step (:func:`pandorica.stitch.stitch._warp_wi
 same output points, the same inverse warp field of each slice (warm-started slice by slice
 from the section's first, as the export finds it), the same interpolation and rounding. A
 replay uses it to rebuild the density blocks a bundle lacks or that do not apply
-(:func:`bundle_source`: the bundle's ``full`` arrays); the seam inspector uses it, in lenient
-mode, to show crops around the seam ends (what the bundle lacks is black).
+(:func:`bundle_source`: the bundle's ``full`` arrays). In lenient mode what the source lacks is
+black, to show the image around an end.
 
 A volume written on a graphics card differs from the processor's by at most one grey level:
 the card truncates where the processor rounds (``pandorica/stitch/accel.py``). The density

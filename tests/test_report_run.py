@@ -93,10 +93,10 @@ def test_the_settings_list_every_run_stitch_argument(default):
     assert re.search(r"^share +: no$", "\n".join(text), re.M)
 
 
-def test_the_log_names_pairs_per_cut_and_the_worker_processes(default):
+def test_the_log_gives_the_joins_of_each_cut_and_the_worker_processes(default):
     folder = default[0]
     text = "\n".join(strip_time(line) for line in _log(folder))
-    assert re.search(r"sec01 → sec02: \d+ pairs joined by the decision", text)
+    assert re.search(r"sec01->sec02: .*sure=40  possible=0 ", text)
     assert "worker processes: none, the cuts run in this process" in text
     assert "--- Environment ---" in text and "psutil" in text
 
@@ -104,7 +104,7 @@ def test_the_log_names_pairs_per_cut_and_the_worker_processes(default):
 def test_the_default_terminal_view_gets_no_new_lines(default):
     _, _, lines = default
     assert not any(line.startswith("[") for line in lines)  # no times on the terminal
-    for hidden in ("--- Resources ---", "--- Environment ---", "pairs joined by the decision"):
+    for hidden in ("--- Resources ---", "--- Environment ---", "warp smoothing="):
         assert not any(hidden in line for line in lines), hidden
     assert any(line.startswith("  refine end:") for line in lines)
 
@@ -113,15 +113,15 @@ def test_every_cut_line_has_a_mark_and_says_joined(default):
     _, _, lines = default
     cuts = [line for line in lines if re.match(r"^  [✓!✗] sec\d+ → sec\d+   ", line)]
     assert len(cuts) == 2
-    assert all(re.search(r"   (not )?joined · \d+% matched", line) for line in cuts)
+    assert all(line.endswith("   joined · 40 sure, 0 possible") for line in cuts)
     assert not any("connected" in line for line in lines)
 
 
 def test_the_headings_get_their_explanation_once(default):
     _, _, lines = default
-    joints = lines.index("--- Joints ---")
-    assert lines[joints + 1].startswith(HINT_PREFIX + "matched: the share of microtubule ends")
-    assert sum(line.startswith(HINT_PREFIX + "matched:") for line in lines) == 1
+    cuts = next(k for k, line in enumerate(lines) if line.startswith("--- Placing the sections"))
+    assert lines[cuts + 1].startswith(HINT_PREFIX + "sure: joins drawn as one microtubule")
+    assert sum(line.startswith(HINT_PREFIX + "sure:") for line in lines) == 1
     loaded = next(k for k, line in enumerate(lines) if line.startswith("--- Loaded "))
     assert lines[loaded + 1] == HINT_PREFIX + "MTs: microtubules traced in each section's graph."
 
@@ -129,7 +129,7 @@ def test_the_headings_get_their_explanation_once(default):
 def test_the_log_has_no_terminal_only_lines(default):
     folder = default[0]
     log = "\n".join(_log(folder))
-    assert HINT_PREFIX not in log and "the share of microtubule ends" not in log
+    assert HINT_PREFIX not in log and "joins drawn as one microtubule" not in log
     assert not any(mark in log for mark in ("✓", "✗"))
 
 
@@ -138,6 +138,23 @@ def test_the_run_returns_the_page_s_verdict(default):
     assert written["verdict"]["headline"] == "All 2 cuts joined."
     assert written["verdict"]["to_check"] == []
     assert not any("verdict" in line for line in _log(folder) + lines)
+
+
+def test_a_section_of_another_stack_is_not_placed_on_the_page_and_in_the_result(tmp_path):
+    """The middle section replaced by one of another stack: neither cut can be placed."""
+    graphs, other = tmp_path / "graphs", tmp_path / "other"
+    _graph_stack(graphs)
+    _graph_stack(other, seed=11)
+    (other / "sec02_spatialGraph.am").replace(graphs / "sec02_spatialGraph.am")
+    written, _ = _run(tmp_path)
+    assert written["verdict"]["headline"] == "0 of 2 cuts joined."
+    what = [item["what"] for item in written["verdict"]["to_check"]]
+    assert what == [
+        "sec01 → sec02: the section could not be placed",
+        "sec02 → sec03: the section could not be placed",
+    ]
+    html = Path(written["page"]).read_text(encoding="utf-8")
+    assert html.count("</span> NOT PLACED</span>") == 4  # the figure of the stack and the table
 
 
 def test_the_command_shows_the_result_before_the_done_panel(tmp_path):
@@ -157,10 +174,10 @@ def test_a_failing_step_leaves_a_log_and_a_page_and_raises(tmp_path, monkeypatch
         _run(tmp_path)
     text = [strip_time(line) for line in _log(tmp_path)]
     i = text.index("--- Stopped ---")
-    assert text[i + 1] == "  failed, during: Microtubule warp"
+    assert text[i + 1] == "  failed, during: Placing and joining the cuts"
     assert text[i + 2] == "  RuntimeError: boom"
     html = (tmp_path / "out" / "stitch_report.html").read_text(encoding="utf-8")
-    assert "Did not finish: stopped during microtubule warp." in html
+    assert "Did not finish: stopped during placing and joining the cuts." in html
 
 
 def test_ctrl_c_is_written_down_and_raised(tmp_path, monkeypatch):
