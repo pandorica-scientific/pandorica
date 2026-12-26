@@ -620,7 +620,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status ok">Measured</span>
-          <p class="ev">Over the 99 placed cuts the smallest det J of the warps is 0.58, so none folds, and the half a face carries has a gradient of at most 0.56; the export's inverse converges below 1, and the run warns where it does not. Synthetic: the field does not run off outside its joins, noise is smoothed and a clean field is followed (<code>tests/test_joins.py</code>).</p>
+          <p class="ev">Over the 99 placed cuts the smallest det J of the warps on the image is 0.65, so none folds, and the half a face carries has a gradient of at most 0.28; the export's inverse converges below 1, and the run warns where it does not. Synthetic: the field does not run off outside its joins, noise is smoothed and a clean field is followed (<code>tests/test_joins.py</code>).</p>
         </div>
       </article>
       <article class="why-row">
@@ -1353,7 +1353,7 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
-        <p><b>Warps and faces.</b> The warps of the cuts have no guard: over the 99 placed cuts their smallest det J is <span class="nums">0.58</span>, no fold, and the half a face carries has a gradient of at most <span class="nums">0.56</span>, where the export's inverse needs less than 1. Agreement of the two faces after warp and fill: 0.158 with 1.19.0, 0.166 with 1.20.0 (mean of 101 cuts; better at 58, worse at 18).</p>
+        <p><b>Warps and faces.</b> The warps of the cuts have no guard: over the 99 placed cuts their smallest det J on the image is <span class="nums">0.65</span>, no fold, and the half a face carries has a gradient of at most <span class="nums">0.28</span>, where the export's inverse needs less than 1. Agreement of the two faces after warp and fill: 0.158 with 1.19.0, 0.166 with 1.20.0 (mean of 101 cuts; better at 58, worse at 18).</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Overturned</span>

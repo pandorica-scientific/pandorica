@@ -142,7 +142,8 @@ The eight datasets stitched by the command, same data, same machine. Right / wro
   add and does not pass its own check.
 - **The changes after the review cost a little agreement**, 0.0014 ± 0.0007, nearly all at six cuts whose fill no
   longer passes its check.
-- **No warp folds.** The smallest det J is 0.65 on the image, 0.78 for the half a face carries.
+- **No warp folds.** The smallest det J is 0.65 on the image, 0.78 for the half a face carries. The gradient of that half
+  is at most 0.28; the export's inverse needs less than 1. (The 0.58 above includes a margin around the image.)
 - **Not placed**: case 3, cuts 1→2 and 34→35. 1.19.0 joined the second one. It left eight cuts apart, and 1.20.0
   places seven of them. Five placed cuts of case 3 have fewer than 8 sure joins and so no bend; four of them have
   none.

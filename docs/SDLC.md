@@ -287,7 +287,7 @@ with a GitHub security alert.
 - **Style** is `black` (line length 100), `flake8` and `ruff` (rules in `pyproject.toml`), checked
   in CI.
 - **Speed-ups keep the result.** A change made only for speed is checked bit for bit: the old
-  code is kept as a reference inside a test (`tests/test_matcher_arrays.py`), and the four real
+  code is kept as a reference inside a test (`tests/test_face_ends.py`), and the four real
   stacks are stitched with the old and the new code and their outputs compared byte for byte
   (EXP-014; the export's writers in `tests/test_volume_writers.py` and the whole files in EXP-016).
   The worker count is checked the same way, with one worker and with many. Bytes are
