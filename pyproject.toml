@@ -67,9 +67,6 @@ dev = [
     "twine>=7.0.0",
     # Plots
     "matplotlib>3.5.2",
-    # Jupyter
-    "jupyter>=1.0.0",
-    "notebook>=7.6.3",
 ]
 
 [tool.setuptools.dynamic]

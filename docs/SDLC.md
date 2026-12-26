@@ -51,7 +51,7 @@ The rubber-duck review sends questions that only the maintainer can answer back 
 |---|---|---|
 | Design | The intent and the why, goals, non-goals, anti-goals (what would make the change a failure even if it works), two or three approaches with their costs, the acceptance checks. The maintainer approves it. | `docs/superpowers/specs/` |
 | Rubber-duck review | A fresh agent, given only the design, asks what a builder could not decide alone. Its questions are answered in the design or brought to the maintainer once. | the revised design |
-| Plan | Tasks small enough to test one by one, the exact names and signatures shared between tasks, the tests that prove each task, and a *Review Focus*: the inputs most likely to break that no task tests yet. | `docs/superpowers/plans/` |
+| Plan | Tasks small enough to test one by one, the exact names and signatures shared between tasks, the tests that prove each task, and a *Review Focus*: the inputs most likely to break that no task tests yet. | a plan in `scratch-workspace/` (local, ignored by git) |
 | Build | Every task starts with a test that fails for the right reason. A conflict or gap in the plan is decided, not waited on, and written down as `Ruling: what — why — cost if wrong`. | a ledger under `.superpowers/sdd/` (local, ignored by git) |
 | Measure | The acceptance checks run on real stacks, outside CI, against the version before the change. | `docs/experiments/EXP-NNN-*.md` and `docs/experiments/index.yaml` |
 | Code review | A reviewer that has not seen the work reads the whole branch against the design and plan, checks the Review Focus deliberately, and lists what it set aside. Findings are graded by their effect on a person using the software. | the review report; rulings in the ledger |
@@ -326,7 +326,7 @@ with a GitHub security alert.
   newer baseline has replaced (their result summaries stay), copies of code now in git,
   coverage databases, and environments that can be made again in a minute. When in doubt, a
   file stays.
-- Designs and plans are kept in git with the code (`docs/superpowers/`); the build ledger stays
+- Designs are kept in git with the code (`docs/superpowers/specs/`); plans and the build ledger stay
   local. The experiment records, the changelog and the pull request carry what others need.
 - Case bundles that users upload hold their unpublished data under the terms they agreed to
   (`pandorica/share/terms.py`): like the datasets they never go into git, and they are deleted

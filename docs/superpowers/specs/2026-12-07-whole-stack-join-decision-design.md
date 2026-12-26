@@ -5,7 +5,7 @@
   by Robert as a join-decision change.
 - **Branch:** `release/1.9.0` (item 4, lazy input slabs, is committed there as `cd55004`).
 - **Recon:** `scratch-workspace/item3/NOTES.md`, scripts and captured data in
-  `scratch-workspace/item3/` and `/Volumes/Home Drive/pandorica_data/scratch-workspace/item3/`.
+  `scratch-workspace/item3/`, in the repository folder and on the external drive.
 
 ## Intent
 

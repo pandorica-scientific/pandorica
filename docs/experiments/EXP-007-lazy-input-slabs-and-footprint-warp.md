@@ -31,7 +31,7 @@ The conditions: the stitch output must not change, and the saving must be real.
   (without the version), compared byte for byte (`compare_outputs.py`).
 - **Runs:** 1.8.1 ran twice per dataset. Its first run read from a cold file cache, so all
   timings use second runs. The new code ran once per dataset straight after, with a warm cache.
-- **Outputs:** `/Volumes/Home Drive/pandorica_data/scratch-workspace/release-1.9.0/`.
+- **Outputs:** `pandorica_data/scratch-workspace/release-1.9.0/` on the external drive.
 
 ## Result
 

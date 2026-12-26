@@ -33,7 +33,7 @@ Ship rule, set before the measurement: curated F1 at least 0.937, today's value.
 - **Identity check:** with both terms off, the stitched volume, the graph and
   `stitch_record.json` equal 1.9.0's byte for byte. This was checked on the curated stack and on
   12 synthetic stitches.
-- **Outputs:** `/Volumes/Home Drive/pandorica_data/scratch-workspace/item3/`.
+- **Outputs:** `pandorica_data/scratch-workspace/item3/` on the external drive.
 
 ## Result
 

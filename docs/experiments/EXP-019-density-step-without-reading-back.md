@@ -9,9 +9,8 @@
   (25.72 Å), with images at full resolution, `stitch --refine-tracks` with defaults.
 - **Code:** `release/1.14.0` working tree, run from a frozen copy of the code
   (`scratch-workspace/density-speed/code`). Design:
-  `docs/superpowers/specs/2026-12-13-density-speed-design.md`; plan:
-  `docs/superpowers/plans/2026-12-13-density-speed.md`. Machine: Apple M1 Pro, 10 cores, 32 GB;
-  output on an external USB drive. Scripts (local, not in git):
+  `docs/superpowers/specs/2026-12-13-density-speed-design.md`. Machine: Apple M1 Pro, 10 cores,
+  32 GB; output on an external USB drive. Scripts (local, not in git):
   `scratch-workspace/density-speed/` (`drive_latency.py`, `count_reads.py`, `run_all.sh`,
   `compare.py`, `templates_before.py`, `export_before.py`).
 

@@ -9,8 +9,7 @@
   (25.72 Å), with images at full resolution, `stitch --refine-tracks` with defaults.
 - **Code:** `release/1.14.0` working tree on `655e055`, run from a frozen copy of the final code
   (`scratch-workspace/share-validation/code`, version 1.15.0). Design:
-  `docs/superpowers/specs/2026-12-14-share-case-bundle-design.md`; plan:
-  `docs/superpowers/plans/2026-12-14-share-case-bundle.md`. Machine: Apple M1 Pro, 10 cores,
+  `docs/superpowers/specs/2026-12-14-share-case-bundle-design.md`. Machine: Apple M1 Pro, 10 cores,
   32 GB, MPS; output on an external USB drive (a spinning disk). Scripts (local, not in git):
   `scratch-workspace/share-validation/` (`run_all.sh`, `compare.py`, `shared_run.py`,
   `builder_check.py`, `inspector_check.py`, `make_marks.py`, `crop_profile.py`, `ab.sh`).

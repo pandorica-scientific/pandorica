@@ -8,9 +8,8 @@
   (25.72 Å), with images at full resolution, `stitch --refine-tracks` with defaults.
 - **Code:** `release/1.14.0` working tree on `b40078e`, run from frozen copies of the code
   (`scratch-workspace/run-report/code`, and `code_head` for the committed code). Design:
-  `docs/superpowers/specs/2026-12-13-run-report-design.md`; plan:
-  `docs/superpowers/plans/2026-12-13-run-report.md`. Machine: Apple M1 Pro, 10 cores, 32 GB, MPS;
-  output on an external USB drive (a spinning disk). Scripts (local, not in git):
+  `docs/superpowers/specs/2026-12-13-run-report-design.md`. Machine: Apple M1 Pro, 10 cores, 32 GB,
+  MPS; output on an external USB drive (a spinning disk). Scripts (local, not in git):
   `scratch-workspace/run-report/` (`run_all.sh`, `compare.py`, `ab.sh`).
 
 ## Question

@@ -77,7 +77,7 @@ volume stops with an Amira header error, and a `.csv` graph silently loads as ze
 - **CI** runs flake8 and black, without IMOD. Small files made by IMOD are committed as test
   fixtures, so readers are checked against real IMOD output on every run; tests that call IMOD's
   programs skip when IMOD is missing.
-- Heavy test outputs go to `/Volumes/Home Drive/pandorica_data`.
+- Heavy test outputs go to the external drive.
 
 ## Approaches
 

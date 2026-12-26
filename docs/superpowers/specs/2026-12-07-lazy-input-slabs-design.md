@@ -82,7 +82,7 @@ really saves, and show it does not change the predictions.
    `pandorica score` on the curated truth stays at F1 0.937 (image path).
 3. **What it saves.** Peak resident memory sampled through each run, with the stage
    (coarse, image-fill, export) read from the log timestamps, and wall time; 1.8.1 against the
-   new code on the same machine (32 GB Mac), outputs on `/Volumes/Home Drive/pandorica_data/`.
+   new code on the same machine (32 GB Mac), outputs on the external drive.
    Written up as an experiment note (EXP-007) whatever the result.
 4. Unit tests: the lazy volume equals the whole-array read for every index and slice form,
    with and without downscale, for `byte`, `sbyte` and `float`; ASCII falls back to a whole
