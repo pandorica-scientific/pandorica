@@ -191,8 +191,8 @@ def _invert_field(
     fixed-point iteration ``E ← D(y − E)``, starting from ``start`` or from the
     first-order guess ``E = D(y)``. The iteration contracts where the field's gradient
     norm is below 1. The image fill's guard sees to that; the warp of the joins has no guard,
-    so the caller warns when it does not converge (over the 99 real cuts measured for 1.20.0 the
-    largest norm of the half a face carries was 0.56). ``tol`` is in canvas pixels.
+    so the caller warns when it does not converge (on the real cuts measured for 1.20.0 the norm of
+    the half a face carries stayed well below 1). ``tol`` is in canvas pixels.
 
     :return: ``(E, converged)``: ``E`` is ``[n_y, n_x, 2]``; ``converged`` is False if
         the largest update still exceeded ``tol`` after ``max_iter`` iterations.

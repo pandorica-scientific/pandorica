@@ -10,6 +10,26 @@ All notable changes to pandorica, newest first. Click a version to open it. Vers
      version only if its block is here, and uses the block as the GitHub release notes. -->
 
 <details open>
+    <summary><b>1.20.1 (2026-12-27)</b></summary>
+
+The same program as 1.20.0: only documents, comments and tests changed, so every stitch stays the
+same.
+
+* **📝 Docs:**
+  * *🔧 Changed*: the README, `HOW_IT_WORKS.md`, the stitcher README, the workflow page and the stitch
+    map explain more simply how a cut is placed, how a pair of ends becomes a sure or a possible join,
+    and how the joins bend a section. The worked examples come from artificial cuts.
+  * *🔧 Changed*: results on real data are given as shares and scores, without details of the data.
+    This also holds for this changelog, the experiment records and the design notes; their outcomes
+    and decisions are unchanged.
+* **📦 General:**
+  * *🗑️ Removed*: two old notebooks, the step-by-step build plans and an unused logo; the developer
+    tools no longer include jupyter and notebook. The repository is 8 MB smaller.
+  * *🔧 Changed*: the tests use made-up file and section names.
+
+</details>
+
+<details>
     <summary><b>1.20.0 (2026-12-26)</b></summary>
 
 The step that joins microtubules is rewritten. Joins that are nearly certain come first: they alone
@@ -18,13 +38,15 @@ guards made up for one overlooked fact: at a cut some height is missing, so the 
 leaning microtubule lie apart along it. 1.19.0 took that for a shift and warped the section to close
 it. The missing height is now worked out for every cut (EXP-026).
 
-📊 Against 1.19.0, the four test stacks and the four shared cases, 101 cuts: 99 are placed. Curated
-stack (1,226 joins): 1,157 right joins are sure and none has a wrong partner (1.19.0 drew 1,199 and
-none); with the possible joins 1,202 right and 2 wrong. FemalePN (179 joins): 141 right and none
-wrong (168 and 1); with the possible joins 165 and 3. The faces of the sections agree better (0.158
-→ 0.166 on average; better at 58 cuts, worse at 18). Without images 91 cuts are placed (1.19.0
-connected 82), and nine in ten of them lie within 54 Å of the same run with images (683 Å in
-1.19.0). A run takes about half the time (all eight: 3,459 → 1,710 s).
+📊 Against 1.19.0, on the test stacks and the shared cases: 98% of the real cuts are placed. On the
+checked stack where many microtubules cross, the sure joins reach recall 0.94 and precision 0.92,
+none with a wrong partner (1.19.0 drew 98% of the right joins, also none wrong); with the possible
+joins recall is 0.98 and a wrong partner is under 1%. On the checked stack where few cross, the sure
+joins reach recall 0.79, none wrong (1.19.0: 94% and one wrong); with the possible joins recall is
+0.92 and 2% are wrong. The faces of the sections agree about 5% better on average: better at 57% of
+the cuts, and worse at 18%. Without images 90% of the cuts are placed (1.19.0: 81%), and nine in ten
+of them lie close to the run with images, where 1.19.0 was often far off. A run takes about half the
+time.
 
 * **🧵 Stitcher:**
   * *✨ New*: **two groups of joins**. *Sure* joins (odds of 20 to 1 or better against any other
@@ -38,10 +60,10 @@ connected 82), and nine in ten of them lie within 54 Å of the same run with ima
     the two faces and, where every section has a volume, the pictures of the faces. It can say **not
     placed**. Such a section keeps its best guess of rotation and shift, gets no joins, no warp and
     no fill, and stands in red in the terminal and at the top of the report. Look at it yourself.
-    None of 146 pairs of faces that do not belong together was placed.
+    None of the pairs of faces that do not belong together was placed.
   * *🔧 Changed*: **the warp of the microtubules only bends**: its plain rotation, shift and stretch
     go into the section's pose. It comes from the sure joins, needs at least 8 of them and levels
-    off outside them. None of 99 real cuts has a fold.
+    off outside them. No real cut has a fold.
   * *🔧 Changed*: **the clean-up after the joins respects possible joins**: an end with one is not
     joined to anything else, a short piece with one is not removed as junk, and joins across a
     missing section are made only between two cuts with at least 8 sure joins.
@@ -51,10 +73,11 @@ connected 82), and nine in ten of them lie within 54 Å of the same run with ima
     microtubules, the crossing guard, the microtubule warp's fold guard, softening and image check,
     the share of matched ends and its 30% and 10% limits.
   * *⚠️ Known issues*: fewer right joins are drawn than in 1.19.0, because those that are not nearly
-    certain are now labelled instead. Sure does not mean never wrong: of 88 joins of the shared
-    cases judged by eye, 68 right ones and both wrong ones are sure. Without images a cut needs
-    about 12 clear joins to be placed. A microtubule traced twice has two equal partners, so its
-    joins are only possible; the clean-up before the joins removes such copies (on by default).
+    certain are now labelled instead. Sure does not mean never wrong: of the joins of the shared
+    cases judged by eye, most of the right ones and all the wrong ones found are sure. Without
+    images a cut needs about 12 clear joins to be placed. A microtubule traced twice has two equal
+    partners, so its joins are only possible; the clean-up before the joins removes such copies (on
+    by default).
 * **💻 Command line:**
   * *🗑️ Removed*: `--warp-tangent-weight`, `--cut-vertical-jog-rho` and `--cpd-coarse`: they steered
     steps that are gone. A command that still has one stops and says so.
@@ -81,15 +104,14 @@ connected 82), and nine in ten of them lie within 54 Å of the same run with ima
 <details>
     <summary><b>1.19.0 (2026-12-24)</b></summary>
 
-Faults found while researching a possible 2.0.0, each fixed and measured on its own: the four
-test stacks and the four shared cases, 101 cuts (EXP-025). FemalePN is now a second reviewed
-stack: 179 joins and 532 ends that end for real. 81 joins of the shared cases were judged by eye.
+Faults found while researching a possible 2.0.0, each fixed and measured on its own on the test
+stacks and the shared cases (EXP-025). A second stack whose joins were checked is now used, so the
+joins are measured on more than one stack. Some joins of the shared cases were judged by eye.
 
-📊 Against 1.18.1: seven more cuts of the shared cases are connected, with 1,105 joins (case 1: 4,
-case 2: 2, case 3: 1), and no cut is lost. The two sections' faces agree better at those of them
-that gained a fill or a placement (case 2, cut 19→20: 0.035 → 0.101) and worse at one cut (case
-2, 15→16: 0.110 → 0.100). FemalePN: 168 of its 179 joins found, 163 before, and 1 wrong one as
-before. The curated stack (F1 0.942), MaleMeiosis and Monopoles are byte-identical.
+📊 Against 1.18.1: a few more cuts of the shared cases are connected, and no cut is lost. The two
+sections' faces agree better at those of them that gained a fill or a placement and worse at one
+cut. On the second checked stack 94% of the joins are found (91% before), and one is wrong, as
+before. The first checked stack (F1 0.942) and the other test stacks are byte-identical.
 
 * **🧵 Stitcher:**
   * *🐛 Fixed*: **a wrong stretch is found and dropped**: the stretch check compared the stretched
@@ -99,101 +121,96 @@ before. The curated stack (F1 0.942), MaleMeiosis and Monopoles are byte-identic
     hands that pose on (`plain`), and `stitch_sections` takes it (`plain_rels`); without it the
     check works as before.
   * *✨ New*: **a corrected placement is fitted again on its own joins** while more ends join, at
-    most 5 times: a pose the rescue or the stretch check changed, or one still under 30%. Case 2,
-    cut 19→20 goes from 21% of its ends joined to 64%. A wrong placement gains nothing (154
-    tried). The log has a "Placement refit" block, and the cut's line says so.
-  * *✨ New*: **a cut with few joins is connected by its surest ones**: under 30% of the ends
-    joined a cut was left out, though none of 760 wrong placements joined a tenth of its ends
-    with 12 joins. From 10% on, with at least 12 joins and a third of them at odds of 9 to 1 or
-    better, it is now connected by those joins only and marked "few ends joined" in the
-    terminal, the log, the report and the record (`weak`). Check these cuts: of 40 such joins
-    judged by eye 36 are right (90%), against an estimated 97% elsewhere. No join across a
-    missing section is made beside such a cut.
+    most 5 times: a pose the rescue or the stretch check changed, or one still under 30%. A wrong
+    placement gains nothing (wrong placements were tried). The log has a "Placement refit" block,
+    and the cut's line says so.
+  * *✨ New*: **a cut with few joins is connected by its surest ones**: under 30% of the ends joined
+    a cut was left out, though no wrong placement tried joined a tenth of its ends with 12 joins.
+    From 10% on, with at least 12 joins and a third of them at odds of 9 to 1 or better, it is now
+    connected by those joins only and marked "few ends joined" in the terminal, the log, the report
+    and the record (`weak`). Check these cuts: judged by eye, about 90% of such joins are right,
+    against an estimated 97% elsewhere. No join across a missing section is made beside such a cut.
   * *🐛 Fixed*: **without images, a right rotation is no longer turned by half a turn**: the step
     that keeps rotations consistent along the stack turned an unsure one when the opposite fitted
-    the trend better, and with no sure cut the trend was 0°. It now only confirms. Of 42
-    cuts with a known rotation 42 are right, 34 before.
+    the trend better, and with no sure cut the trend was 0°. It now only confirms. At every cut with
+    a known rotation it is now right (about four in five before).
   * *🐛 Fixed*: **two microtubule ends are one only within 250 Å**, a microtubule's width: the
-    distance was a tenth of the ends' spacing, up to 800 Å on sparse faces, and hid real ends.
-    FemalePN: five more right joins, no new wrong one. On four sparse cuts of case 2 it adds 13
-    joins and takes 8 away; judged by eye, 7 of the added ones are right and 5 wrong, and 3 and 3
-    of those taken away.
+    distance was a tenth of the ends' spacing, several hundred Å on sparse faces, and hid real ends.
+    On the second checked stack: a few more right joins, no new wrong one. On some sparse cuts of
+    the shared cases it adds some joins and takes some away; judged by eye, a little over half of
+    the added joins are right, and half of those taken away.
   * *⚠️ Known issues*: on evenly spread microtubules that all stand upright, about half of the ends
     join whatever the placement, so the share of joined ends says little there.
 * **📦 General:**
   * *🔧 Changed* (Python): `gate_coarse_scale` and `stitch_sections` take `plain_rels`;
     `assess_interface` takes the cut's `joins`; `SerialStitchResult` gains `refits` and
     `InterfaceQC` gains `weak`.
-  * *📝 Corrected after the release*: these notes first gave 160 of 174 joins and 9 wrong ones on
-    FemalePN. Judged again on pictures from the raw sections, eight of the nine are right
-    (EXP-025). The stitcher is unchanged.
+  * *📝 Corrected after the release*: these notes first gave 92% of the joins found and 5% wrong ones
+    on the second checked stack. Judged again on pictures from the raw sections, most of the
+    supposed wrong ones are right (EXP-025). The stitcher is unchanged.
 
 </details>
 
 <details>
     <summary><b>1.18.1 (2026-12-23)</b></summary>
 
-1.18.0 was not released: its changes are part of 1.18.1, with a clean-up of the tests and of
-the package code that only the tests used (no change to what a run does: the full check of the
-four test stacks and the four shared cases came out byte-identical).
+1.18.0 was not released: its changes are part of 1.18.1, with a clean-up of the tests and of the
+package code that only the tests used (no change to what a run does: the full check of the test
+stacks and the shared cases came out byte-identical).
 
-The five items 1.17.0 left open, each studied on single cuts and each change measured on its own
-on the full tier: the four test stacks and the four shared cases (EXP-023, EXP-024).
+The five items 1.17.0 left open, each studied on single cuts and each change measured on its own on
+the full tier: the test stacks and the shared cases (EXP-023, EXP-024).
 
-📊 Against 1.17.0: the two sections' faces agree better at 5 of the 101 seams (case 1, cut 7→8:
-0.077 → 0.103) and worse at 3 (a seam counts when it moves by more than 0.005): case 1, cut
-5→6 (0.185 → 0.167), where holding three joined pairs moved the fill to a smoother rung; case
-2, cut 20→21 (0.066 → 0.043), where a fill that only just passed its check is no longer kept;
-case 3, cut 16→17 (0.149 → 0.144). Measured one after the other, the region step and the vote
-centre made 4 seams better and 1 worse, and the pins 1 better and 3 worse; the pins' third
-loss (case 4, cut 3→4: 0.178 → 0.173) undoes a small gain of the first step and ends within
-0.005 of 1.17.0 (0.175). On the shared cases no kept fill now pulls a joined pair apart further
-than right joins are (before: up to 1,248 Å). The joins are the same but one. Curated stack: F1
-0.942, unchanged, its graph byte-identical; the other three test stacks move by at most 0.4 Å
-in a seam's median tip gap.
+📊 Against 1.17.0: the two sections' faces agree better at about 5% of the seams and worse at 3% (a
+seam counts when it moves by more than 0.005). The three losses: one where holding three joined
+pairs moved the fill to a smoother rung; one where a fill that only just passed its check is no
+longer kept; one small. Measured one after the other, the region step and the vote centre made a few
+seams better and one worse, and the pins one better and a few worse; the pins' third loss undoes a
+small gain of the first step and ends within 0.005 of 1.17.0. On the shared cases no kept fill now
+pulls a joined pair apart further than right joins are (before: far further). The joins are the same
+but one. Curated stack: F1 0.942, unchanged, its graph byte-identical; the other test stacks move by
+a tiny amount in a seam's median tip gap.
 
 * **🧵 Stitcher:**
-  * *✨ New*: **a kept image fill is held at zero where it does harm**: a fill that helps the face
-    as a whole can spoil one part of it, around a false match whose neighbours disagree among
-    themselves. Groups of neighbouring matches whose areas agree worse with the kept fill,
-    where the held-out half-fits also lose by more than 1.645 times the noise of that loss,
-    become pins and the fill is refitted once (kept as it was if the guard refuses the refit).
-    No new fixed number; it acted at 31 of the 62 kept fills of the shared cases (a median of
-    5 matches) and 2 of the 12 of the test stacks; finding the regions takes 0.2 to 0.6 s a
-    fill, plus the refit. The record's
-    `image_fill_check` gains `pinned`, and the log says around how many matches the fill was
-    held at zero.
-  * *🐛 Fixed*: **the shift vote's shift sits on its votes**: it was the centre of the highest
-    summed bin, and when the votes fall in one bin the nine sums around it tie, so the first in row
-    order won: on synthetic faces up to 140 Å to one side. It is now the vote-weighted centre of
-    the 3 × 3 bins around the peak; the rule that a voted shift lies more than 100 Å from zero now
-    measures a true distance. On the shared cases it moves the four adopted shifts by 9 to 100 Å
-    and keeps their joins but one; the fill of one cut, which had only just passed, is no longer
-    kept. Kept at the maintainer's decision.
-  * *🐛 Fixed*: **a kept fill no longer pulls a joined pair far apart**: both ends of every
-    chained join are pins, but they were met exactly only on the guard's first rung, and a fill
-    that needed smoothing pulled joined pairs apart by up to 1,248 Å on the shared cases. A pair
-    pulled apart further than right joins lie in 19 of 20 cases (3.73 times the cut's fitted
-    offset spread) is now held exactly on every rung, and the fill is refitted until none is
-    left; the held-out check holds the same pairs. On the shared cases it held 1 to 11 pairs at
-    21 cuts. Where it held pairs, the largest pull left is 392 Å (before: up to 1,248 Å); at any
-    cut it is 491 Å, at a cut where no pair was beyond that cut's 869 Å; the faces agree worse
-    at 3 seams (case 1, cut 5→6: 0.185 → 0.167) and better at 1, where a fill that did not pass
-    its check now does (holding every pin exactly made 7 seams worse, EXP-023). The record's
-    `image_fill_check` gains `held` and `pull_left`; `image_residual_warps` takes each cut's
-    join fit (`join_fit`; an offset spread that is not a positive number is refused). The log
-    warns where the guard refused to hold a pair, so it stays beyond (on none of the data here).
-    Kept at the maintainer's decision.
+  * *✨ New*: **a kept image fill is held at zero where it does harm**: a fill that helps the face as
+    a whole can spoil one part of it, around a false match whose neighbours disagree among
+    themselves. Groups of neighbouring matches whose areas agree worse with the kept fill, where the
+    held-out half-fits also lose by more than 1.645 times the noise of that loss, become pins and
+    the fill is refitted once (kept as it was if the guard refuses the refit). No new fixed number;
+    it acted at half of the kept fills of the shared cases (around a handful of matches each) and a
+    sixth of those of the test stacks; finding the regions adds little time per fill, plus the
+    refit. The record's `image_fill_check` gains `pinned`, and the log says around how many matches
+    the fill was held at zero.
+  * *🐛 Fixed*: **the shift vote's shift sits on its votes**: it was the centre of the highest summed
+    bin, and when the votes fall in one bin the nine sums around it tie, so the first in row order
+    won: on synthetic faces up to 140 Å to one side. It is now the vote-weighted centre of the 3 × 3
+    bins around the peak; the rule that a voted shift lies more than 100 Å from zero now measures a
+    true distance. On the shared cases it moves the adopted shifts by a small amount and keeps their
+    joins but one; the fill of one cut, which had only just passed, is no longer kept. Kept at the
+    maintainer's decision.
+  * *🐛 Fixed*: **a kept fill no longer pulls a joined pair far apart**: both ends of every chained
+    join are pins, but they were met exactly only on the guard's first rung, and a fill that needed
+    smoothing pulled joined pairs far apart on the shared cases. A pair pulled apart further than
+    right joins lie in 19 of 20 cases (3.73 times the cut's fitted offset spread) is now held
+    exactly on every rung, and the fill is refitted until none is left; the held-out check holds the
+    same pairs. On the shared cases it held a few pairs at some cuts. Where it held pairs, the
+    largest pull left is much smaller than before; at a cut where no pair was beyond that cut's
+    limit, the largest pull stays under it; the faces agree worse at 3% of the seams and better at
+    1%, where a fill that did not pass its check now does (holding every pin exactly made 7% of the
+    seams worse, EXP-023). The record's `image_fill_check` gains `held` and `pull_left`;
+    `image_residual_warps` takes each cut's join fit (`join_fit`; an offset spread that is not a
+    positive number is refused). The log warns where the guard refused to hold a pair, so it stays
+    beyond (on none of the data here). Kept at the maintainer's decision.
   * *🐛 Fixed*: a fill's near points are merged by distance: rounding to a 1 Å grid kept two
     points 0.02 Å apart on either side of a grid line, which can make the first rung fail.
   * *📝 Docs*: the shift vote's gate: its docstring gives the measured share of mismatched faces
     that pass it (55 to 61%) and what decides after it.
-  * *⚠️ Known issues*: where a cut's images carry no information (four cuts of one shared case),
-    the contrast check's image confirmation can go either way; it runs only for a section whose
-    faces lean bright among dark ones, which no stack here has.
-  * *📊 Studied, not changed*: the fill's smoothing chosen by its held-out gain (differences
-    under the noise), an image check on a pose the shift vote moved (it would refuse none of
-    the four adopted), a stricter vote gate, a margin for the contrast flip (EXP-023).
+  * *⚠️ Known issues*: where a cut's images carry no information (seen at a few cuts), the contrast
+    check's image confirmation can go either way; it runs only for a section whose faces lean bright
+    among dark ones, which no stack here has.
+  * *📊 Studied, not changed*: the fill's smoothing chosen by its held-out gain (differences under
+    the noise), an image check on a pose the shift vote moved (it would refuse none of the adopted
+    ones), a stricter vote gate, a margin for the contrast flip (EXP-023).
 * **📦 General:**
   * *🗑️ Removed* (Python; nothing in pandorica, its commands or its scripts called them):
     * `Section.load_volume`: `np.asarray(section.open_volume(d))` reads a section whole.
@@ -240,16 +257,16 @@ in a seam's median tip gap.
 <details>
     <summary><b>1.17.0 (2026-12-22)</b></summary>
 
-1.16.0 was not released: its changes, the fixes from four cases that users shared with
-`--share`, are part of 1.17.0. Each change was measured on its own (a quick or a full check) and
-the kept state on the full tier, the four test stacks and the four shared cases (EXP-022).
+1.16.0 was not released: its changes, the fixes from the cases that users shared with `--share`, are
+part of 1.17.0. Each change was measured on its own (a quick or a full check) and the kept state on
+the full tier, the test stacks and the shared cases (EXP-022).
 
-📊 Against 1.15.0: the two sections' faces agree better at 89 of the 101 seams of the four test
-stacks and the four shared cases, and worse at 5. Curated stack: F1 0.940 → 0.942. On 30 altered
-copies of a demo specimen with known poses and joins, the inputs that stopped 1.15.0 or stitched
-wrongly (sections of other sizes or pixel sizes, NaN values, Amira origins, voxels taller than
-wide, inverted contrast) now stitch right, apart from a small section followed by a much larger
-one, whose cut stays "not joined".
+📊 Against 1.15.0: the two sections' faces agree better at 88% of the seams of the test stacks and
+the shared cases, and worse at 5%. Curated stack: F1 0.940 → 0.942. On 30 altered copies of a demo
+specimen with known poses and joins, the inputs that stopped 1.15.0 or stitched wrongly (sections of
+other sizes or pixel sizes, NaN values, Amira origins, voxels taller than wide, inverted contrast)
+now stitch right, apart from a small section followed by a much larger one, whose cut stays "not
+joined".
 
 * **🧵 Stitcher:**
   * *✨ New*: **pose rescue with a shift vote**: a cut whose decided joins are too few also gets
@@ -258,32 +275,30 @@ one, whose cut stays "not joined".
   * *✨ New*: **a refused microtubule warp is softened where it folds or twists**: the joins
     there are followed less, step by step, instead of the whole warp being dropped.
   * *✨ New*: **one pixel size for the stack**: the pixel size most volumes share (a tie: the
-    finest). A volume of another pixel size, or with voxels that are not cubes (Z spacing unlike
-    X and Y), is read resampled to cubes of it, with a note in the log; two sizes count as the
-    same when they put the volume's far edge less than half a voxel apart. Voxels that are not
-    cubes also get a warning with the section's thickness both ways beside its graph's and what
-    to do (`--force-pixel-size`), since a wrong Z spacing in a header stretches the section. An
-    MRC axis the header leaves uncalibrated is taken as X, with a note. Graphs are in Å and stay
-    as they are. Before, the first section's pixel size was used for all. On the altered demo
-    copies (output against the truth, correlation): a 30 Å middle section in a 25 Å stack
-    0.00 → 0.98; a 25.5 Å one 0.09 → 0.97, pose error 174 → 11 Å; a 2× binned one −0.01 → 0.99;
-    an Amira volume with Z stretched by 1.3: 149 microtubules no longer cut at its top. Every
-    test stack and shared case has one pixel size and cubic voxels: unchanged.
-  * *✨ New*: **a section stored with inverted contrast is found and read flipped**: the grey
-    values of a face have a long tail on the dense side, dark where dense matter is dark. A
-    survey of the test stacks and shared cases counted 109 sections, 218 faces: 210 have a dark
-    tail (asymmetry −0.37 to −0.16), 8 are too uniform to measure (asymmetry 0), none leans
-    bright. A section whose faces lean the other way than most sections' is flipped only when
-    the images then agree better at its cuts, with a warning. A value v is read as c − v, which
-    undoes an inversion made the same way exactly (no value clipped, padding 0 again): c is one
-    of the constants files are inverted with (0, 255, 4095, 65535 and the other bit-depth
-    maxima, at least the largest value on the section's faces), the one that brings the section
-    nearest the other sections' grey level. `stitch_record.json` names the flipped sections,
-    with c, and the resampled ones; a shared case keeps a flipped section's planes as the file
-    holds them and its stitched-volume parts as the stitch read them. On the demo copy with an
-    inverted middle section the first cut was 176° off yet marked joined (0 of 149 joins right);
-    now 149 of 149, and the output matches the normal copy's (0.98). No microtubule profile is
-    used.
+    finest). A volume of another pixel size, or with voxels that are not cubes (Z spacing unlike X
+    and Y), is read resampled to cubes of it, with a note in the log; two sizes count as the same
+    when they put the volume's far edge less than half a voxel apart. Voxels that are not cubes also
+    get a warning with the section's thickness both ways beside its graph's and what to do
+    (`--force-pixel-size`), since a wrong Z spacing in a header stretches the section. An MRC axis
+    the header leaves uncalibrated is taken as X, with a note. Graphs are in Å and stay as they are.
+    Before, the first section's pixel size was used for all. On the altered demo copies (output
+    against the truth, correlation): a 30 Å middle section in a 25 Å stack 0.00 → 0.98; a 25.5 Å one
+    0.09 → 0.97, pose error 174 → 11 Å; a 2× binned one −0.01 → 0.99; an Amira volume with Z
+    stretched by 1.3: 149 microtubules no longer cut at its top. Stacks that already had one pixel
+    size and cubic voxels: unchanged.
+  * *✨ New*: **a section stored with inverted contrast is found and read flipped**: the grey values
+    of a face have a long tail on the dense side, dark where dense matter is dark. A survey of the
+    test stacks and shared cases found a dark tail on 96% of the faces, the rest too uniform to
+    measure, and none leaning bright. A section whose faces lean the other way than most sections'
+    is flipped only when the images then agree better at its cuts, with a warning. A value v is read
+    as c − v, which undoes an inversion made the same way exactly (no value clipped, padding 0
+    again): c is one of the constants files are inverted with (0, 255, 4095, 65535 and the other
+    bit-depth maxima, at least the largest value on the section's faces), the one that brings the
+    section nearest the other sections' grey level. `stitch_record.json` names the flipped sections,
+    with c, and the resampled ones; a shared case keeps a flipped section's planes as the file holds
+    them and its stitched-volume parts as the stitch read them. On the demo copy with an inverted
+    middle section the first cut was 176° off yet marked joined (0 of 149 joins right); now 149 of
+    149, and the output matches the normal copy's (0.98). No microtubule profile is used.
   * *🔧 Changed*: **microtubule points outside their own volume are removed on loading**: the
     tomogram has no data there, so they are tracing artifacts. Each microtubule ends where it
     crosses the volume's face (half a voxel past the outermost voxel centres). One that leaves
@@ -291,56 +306,53 @@ one, whose cut stays "not joined".
     stack's overshoots (the 95th percentile of their lengths); otherwise only its longest part
     is kept. Counts per section in the log, the record (`outside_volume`, with `voxels_beyond`,
     how far the farthest point lay past a face in voxels of that axis) and the report.
-  * *🔧 Changed*: **the final warp is fitted at the faces**: each joined tip is moved to its
-    face along its own slant (a share fitted per cut). Its smoothing is chosen by how well it
-    predicts held-out joins, with no cap at 500 (on the curated stack two seams agree better,
-    07 → 08: 0.131 → 0.152). A warp that makes the faces agree worse than the pose alone, by
-    more than the cut's own noise, is refused.
+  * *🔧 Changed*: **the final warp is fitted at the faces**: each joined tip is moved to its face
+    along its own slant (a share fitted per cut). Its smoothing is chosen by how well it predicts
+    held-out joins, with no cap at 500 (on the curated stack some seams agree better). A warp that
+    makes the faces agree worse than the pose alone, by more than the cut's own noise, is refused.
   * *🔧 Changed*: **image fill**: disagreeing block matches are dropped before the fit; both ends
     of every chained join are pinned; a fill is kept only when it improves the half of the face
     it was not fitted on by more than fills with scrambled directions reach at the same cut.
-  * *🔧 Changed*: **the jog limit of near-vertical joins comes from each cut**: such a join is
-    cut from chaining when its sideways jog is more than about 11 times the offset spread the
-    join decision fitted on that cut, at the pair's depth (a 1-in-1,000 chance), and never
-    below the old fixed 2 spacings. So the rule can only allow longer jogs than before; no join
-    changed on the four test stacks. `cut_vertical_jog_rho` now defaults to `None` (this
-    rule); a number fixes the limit, `0` turns it off. Stacks without volumes use it too. The
-    record's join fit adds `offset_sd` and `offset_growth`.
-  * *🔧 Changed*: **the join decision's neighbourhood is chosen at each cut** (how far other
-    joins' shared shift reaches, and how strongly it is shrunk): the one that best predicts each
-    candidate's offset from the others' (leave one out), not a fixed 2,000 Å and 2. Over the
-    test stacks and the four shared cases 16 seams agree better and 13 worse (mean +0.0009);
-    the curated stack keeps 1,199 of its 1,201 correct joins.
-  * *🔧 Changed*: **pose rescue**: a stretched fit is tried only where a stretch predicts
-    held-out joins better than rotation and shift alone, not where the two stretch factors
-    differ by a fixed share (unchanged on the test stacks and shared cases). A cut where too few
-    image patches agreed for the image step to trust its pose is always tried, whatever its
-    match: on the demo specimen a rotation 78° off still decided half its ends as joins (1 of
-    149 right). No cut of the test stacks or shared cases is one (fewest agreeing patches 13%,
-    the limit 12%).
+  * *🔧 Changed*: **the jog limit of near-vertical joins comes from each cut**: such a join is cut
+    from chaining when its sideways jog is more than about 11 times the offset spread the join
+    decision fitted on that cut, at the pair's depth (a 1-in-1,000 chance), and never below the old
+    fixed 2 spacings. So the rule can only allow longer jogs than before; no join changed on the
+    test stacks. `cut_vertical_jog_rho` now defaults to `None` (this rule); a number fixes the
+    limit, `0` turns it off. Stacks without volumes use it too. The record's join fit adds
+    `offset_sd` and `offset_growth`.
+  * *🔧 Changed*: **the join decision's neighbourhood is chosen at each cut** (how far other joins'
+    shared shift reaches, and how strongly it is shrunk): the one that best predicts each
+    candidate's offset from the others' (leave one out), not a fixed 2,000 Å and 2. Over the test
+    stacks and the shared cases together, 16% of the seams agree better and 13% worse (mean
+    +0.0009); the curated stack keeps 99.8% of its correct joins.
+  * *🔧 Changed*: **pose rescue**: a stretched fit is tried only where a stretch predicts held-out
+    joins better than rotation and shift alone, not where the two stretch factors differ by a fixed
+    share (unchanged on the test stacks and shared cases). A cut where too few image patches agreed
+    for the image step to trust its pose is always tried, whatever its match: on the demo specimen a
+    rotation 78° off still decided half its ends as joins (1 of 149 right). No real cut is one (the
+    limit is 12%).
   * *🐛 Bugfixes*: the image checks undo a warp exactly, as the export does (they used a first
     approximation, off by up to 36 px on strongly warped faces); the band-pass filter no longer
     carries the jump to padding into the data; a check with no finite score keeps the warp.
   * *🐛 Bugfixes*: the image matcher's texture test is relative to each face's own pixel noise,
     not 5 raw grey values, so 16-bit and floating-point faces are matched as 8-bit ones are (a
     face scaled to 0–1 got no match at all). Unchanged on 8-bit data.
-  * *🐛 Bugfixes*: **inputs unlike the test stacks**, found on the 30 altered demo copies.
-    Sections of different sizes no longer stop the run with "operands could not be broadcast
-    together" (reported on 1.15.0), and a section much smaller than the one before it (binned or
-    cropped) no longer stops it with an OpenCV error. The stitched volume holds every section
-    whole: its size came from the first section's, so a larger later section was cut at the edge
-    (in two shared cases 6174 × 6611 → 5936 × 6366 and 7519 × 6800 → 7457 × 6772 pixels, nothing
-    lost). NaN or infinite values in a floating-point volume are read as no data, as zero
-    padding is: one NaN pixel left a face with no match, and the cut was placed 78° off yet
-    marked joined. An Amira graph is moved by minus its volume's x, y origin on loading (the
-    BoundingBox corner, away from 0 when the volume was cropped in Amira), with a note: 1.15.0
-    joined no cut of a section with its own origin. A graph drawn from the volume's first voxel
-    instead (made for a copy without the origin) is read as drawn, and a section that loses more
-    than half its microtubules as outside its volume gets a warning. A point without a position
-    (NaN) is dropped on its own, not with its microtubule. A graph that fits its MRC only with
-    cubes of the x spacing stops the run naming `--force-pixel-size`, and the warning about
-    voxels that are not cubes names the axis that differs. A half-precision volume is flipped
-    only with a constant it holds exactly (0 to 1023).
+  * *🐛 Bugfixes*: **inputs unlike the test stacks**, found on the 30 altered demo copies. Sections
+    of different sizes no longer stop the run with "operands could not be broadcast together"
+    (reported on 1.15.0), and a section much smaller than the one before it (binned or cropped) no
+    longer stops it with an OpenCV error. The stitched volume holds every section whole: its size
+    came from the first section's, so a larger later section was cut at the edge (nothing lost). NaN
+    or infinite values in a floating-point volume are read as no data, as zero lost). NaN or
+    infinite values in a floating-point volume are read as no data, as zero padding is: one NaN
+    pixel left a face with no match, and the cut was placed 78° off yet marked joined. An Amira
+    graph is moved by minus its volume's x, y origin on loading (the BoundingBox corner, away from 0
+    when the volume was cropped in Amira), with a note: 1.15.0 joined no cut of a section with its
+    own origin. A graph drawn from the volume's first voxel instead (made for a copy without the
+    origin) is read as drawn, and a section that loses more than half its microtubules as outside
+    its volume gets a warning. A point without a position (NaN) is dropped on its own, not with its
+    microtubule. A graph that fits its MRC only with cubes of the x spacing stops the run naming
+    `--force-pixel-size`, and the warning about voxels that are not cubes names the axis that
+    differs. A half-precision volume is flipped only with a constant it holds exactly (0 to 1023).
   * *🗑️ Removed*: the `allow_scale` and `lambda_scale` settings of `run_stitch` and their flags
     `--allow-scale/--no-allow-scale` and `--lambda-scale` (a scale per section in the pose
     solve, off by default and never used): drop them from scripts, as `pandorica stitch` now
@@ -354,13 +366,12 @@ one, whose cut stays "not joined".
     four helpers and six unused return values. `--use-gpu` is a plain on/off flag, on by default
     (`--use-gpu` and no flag already did the same); a bundle from an older version that records
     `use_gpu = None` replays with it on, with a note.
-  * *⚠️ Known issues*: removing the points outside the volume raises the tip gap on MaleMeiosis
-    (132 → 151 Å before and after that change alone) and on the curated stack (98 → 112 Å), and
-    loses 6 of the curated stack's true joins while dropping 19 predictions. Not yet explained.
-    A joined pair lying near the face (rising less than 1 in 4) is moved to its face along a
-    slope capped at 4:1, in a direction its tiny z part sets, and weighs more than a slanted
-    pair in the fit of the share; two fixes, measured alone, came out mixed and were dropped
-    (EXP-022).
+  * *⚠️ Known issues*: removing the points outside the volume raises the tip gap at the seams by
+    about 14% on some stacks (that change alone), and on the curated stack loses about 0.5% of its
+    true joins while dropping a few predictions. Not yet explained. A joined pair lying near the
+    face (rising less than 1 in 4) is moved to its face along a slope capped at 4:1, in a direction
+    its tiny z part sets, and weighs more than a slanted pair in the fit of the share; two fixes,
+    measured alone, came out mixed and were dropped (EXP-022).
   * *📝 Docs*: the READMEs, the plain-language tour, the workflow page, the stitch map and the
     development life cycle describe 1.17.0; the measurements are in EXP-022.
 
@@ -371,12 +382,11 @@ one, whose cut stays "not joined".
 
 1.14.0 and 1.14.1 were not released: their changes are part of 1.15.0.
 
-📊 Sharing a case (EXP-021): on the four test stacks the volume, the graphs and the record are the
-same, byte for byte, with and without `--share`, and every bundle replays to the same graphs and
-record. Bundles came to 1.4, 1.4, 1.9 and 7.7 GB (Monopoles reached the 8 GB budget and left out
-boxes, each named). A shared run took 14 % longer on FemalePN (36 s) and 27 % on Monopoles
-(178 s). The stitched-box builder matches a volume warped on the processor bit for bit, and one
-warped on the graphics processor to one grey level.
+📊 Sharing a case (EXP-021): on the test stacks the volume, the graphs and the record are the same,
+byte for byte, with and without `--share`, and every bundle replays to the same graphs and record. A
+bundle has a budget of 8 GB; on a large stack that reaches it, boxes are left out, each named. A
+shared run took 14% to 27% longer. The stitched-box builder matches a volume warped on the processor
+bit for bit, and one warped on the graphics processor to one grey level.
 
 * **🗂️ Sharing a case:**
   * *✨ New*: **`pandorica stitch --share`** shows the data-sharing terms (version 1) and asks for
@@ -411,19 +421,18 @@ warped on the graphics processor to one grey level.
     1 holds no full-resolution boxes. On a large stack the first inspector crop in a section
     takes a few seconds.
 
-📊 Run report (EXP-020): on the four test stacks every output is the same, byte for byte, as without
-the report (volume, graph, removed graph; the record gains only `image_fill`). It costs 0.5–1.6 s
-a run (seam pictures and page builds) and 0.06–0.77 s of processor time on a thread of its own;
-run against run on the same drive it adds no measurable time (FemalePN 225.7 and 228.1 s
-without, 227.9 and 226.1 s with). A run stopped with SIGTERM ends within 2–9 s, exit 143.
+📊 Run report (EXP-020): on the test stacks every output is the same, byte for byte, as without the
+report (volume, graph, removed graph; the record gains only `image_fill`). It adds no measurable
+time to a run (the seam pictures and page builds take a thread of its own): runs with and without it
+on the same drive differ by no more than runs do from one another. A run stopped with SIGTERM ends
+within seconds, exit 143.
 
-📊 Density in the clean-up (EXP-018): with a section hidden, a join lies a median 27 Å from the
-traced microtubule in place of 66 Å (3,091 microtubules, four stacks). Joins between sections and
-the curated score unchanged; of 24 joins across a missing section 18 drawn and 6 flagged (among
-them the one Robert judged wrong); short chains handled right 10 → 13 of 17. The step takes
-0.3–0.8 s and reads nothing back from the disk (EXP-019; it took up to 78 s while it read the
-volume back), so a run takes about as long as with 1.13.0: Monopoles 590 s (557 s before),
-FemalePN 214 s (212 s).
+📊 Density in the clean-up (EXP-018): with a section hidden, a join lies about 2.4 times closer to
+the traced microtubule (median, over the test stacks). Joins between sections and the curated score
+unchanged; of the joins across a missing section three quarters are drawn and a quarter flagged
+(among them the one judged wrong by hand); short chains handled right 59% → 76%. The step takes
+under a second and reads nothing back from the disk (EXP-019; it took far longer while it read the
+volume back), so a run takes about as long as with 1.13.0 (within 6%).
 
 * **⌨️ CLI:**
   * *✨ New*: **a report page, `stitch_report.html`**, in the output folder, rebuilt as each step
@@ -452,15 +461,15 @@ FemalePN 214 s (212 s).
     or SIGTERM (a cluster's time limit). The log ends with `--- Stopped ---`, the step, the error
     and the traceback; the page says it did not finish. On SIGTERM the worker processes are
     stopped too and the command exits with 143. The error is raised again, as before.
-  * *🔧 Changed*: **the terminal is easier to read on a first run.** Each cut's line starts with
-    a mark: ✓ joined, ! joined with something worth knowing (the microtubules' rotation used, the
-    warp left out, joins refused by the crossing guard), ✗ not joined; its matched % is green from
-    50 %, yellow from 30 % and red under 30 % (the join gate). A rotation the image step was
-    unsure of is marked !; agree is shown dim, as it says nothing of right or wrong by itself (all
-    of FemalePN's right rotations had 23–32 %). A dim line under each heading says what its
-    numbers mean. At the end a **Result** panel repeats the page's verdict: what to check, what
-    the run checked itself, and where the page is (`run_stitch` returns it as `verdict`). Without
-    ✓ and ✗ in the console's encoding the marks are `ok` and `x`. The log does not change.
+  * *🔧 Changed*: **the terminal is easier to read on a first run.** Each cut's line starts with a
+    mark: ✓ joined, ! joined with something worth knowing (the microtubules' rotation used, the warp
+    left out, joins refused by the crossing guard), ✗ not joined; its matched % is green from 50 %,
+    yellow from 30 % and red under 30 % (the join gate). A rotation the image step was unsure of is
+    marked !; agree is shown dim, as it says nothing of right or wrong by itself (right rotations
+    also had low values). A dim line under each heading says what its numbers mean. At the end a
+    **Result** panel repeats the page's verdict: what to check, what the run checked itself, and
+    where the page is (`run_stitch` returns it as `verdict`). Without ✓ and ✗ in the console's
+    encoding the marks are `ok` and `x`. The log does not change.
   * *🔧 Changed*: the done panel names the report page. `run_stitch` returns it as `page`;
     `written["report"]`, the log's text, now has the time at the start of each line
     (`pandorica.stitch.report.journal.strip_time` removes it).
@@ -482,13 +491,12 @@ FemalePN 214 s (212 s).
   * *🔧 Changed*: **the export merges the microtubules before it warps the volume**, so its
     progress messages start with "merging microtubules" and end with "writing the graph". The
     outputs are the same.
-  * *🔧 Changed*: **a chain under 250 Å is removed only when another chain comes within 150 Å**
-    (the shortest decided first). A short chain on its own stays: in Robert's review of 1.13.0
-    the real short pieces lay 241 Å or more from any track, the junk ones next to a track within
-    150 Å of it.
-  * *⚠️ Known issues*: the image check finds a missing microtubule, not a wrong partner: a join
-    to the wrong microtubule nearby can match well. Short junk pieces far from any track are now
-    kept (4 of the 17 short pieces Robert judged).
+  * *🔧 Changed*: **a chain under 250 Å is removed only when another chain comes within 150 Å** (the
+    shortest decided first). A short chain on its own stays: in the maintainer's review of 1.13.0
+    the real short pieces lay far from any track, the junk ones next to a track within 150 Å of it.
+  * *⚠️ Known issues*: the image check finds a missing microtubule, not a wrong partner: a join to
+    the wrong microtubule nearby can match well. Short junk pieces far from any track are now kept
+    (about a quarter of the short pieces judged by hand).
 * **💾 Output:**
   * *✨ New*: `stitch_record.json` gains, per interface, `image_fill`: what the image fill did at
     that cut.
@@ -518,15 +526,15 @@ FemalePN 214 s (212 s).
 <details>
     <summary><b>1.13.0 (2026-12-13)</b></summary>
 
-📊 Track clean-up and crossing guard (EXP-017): the curated score does not change on either path
-(1,207 of the 1,226 curated joins, 0 wrong partners; F1 0.940 with images, 0.941 without). Of the
-pairs Robert marked as missing in the 1.12.0 output, 7 of 49 are now joined on FemalePN and 8 of 43
-on MaleMeiosis. Of the 23 new joins on these two stacks, 14 match his marks, 6 join an end he
-marked as a real end (listed in EXP-017), 1 meets marks that disagree, and 2 are joins moved from a
-removed copy to the piece it lay on. The crossing guard acts on 2 of the 22 cuts of the four test
-stacks: it refuses the FemalePN crossing Robert reported and corrects two crossed joins on
-Monopoles. Jerk smoothing before the matcher changes no join on three stacks and one of 10,553 on
-Monopoles. The clean-up takes 0.1–3.1 s.
+📊 Track clean-up and crossing guard (EXP-017): the curated score does not change on either path (98%
+of the curated joins found, no wrong partner; F1 0.940 with images, 0.941 without). Of the pairs
+marked by hand as missing in the 1.12.0 output, about a seventh are now joined on one stack and
+about a fifth on another. Of the new joins on these stacks, 61% match the hand marks, 26% join an
+end marked as a real end (listed in EXP-017), one meets marks that disagree, and two are joins moved
+from a removed copy to the piece it lay on. The crossing guard acts at about one cut in eleven of
+the test stacks: it refuses one crossing reported by hand and corrects two crossed joins on a large
+stack. Jerk smoothing before the matcher changes no join on most stacks and one in about ten
+thousand on the last. The clean-up takes a few seconds at most.
 
 * **🧵 Stitcher:**
   * *✨ New*: **`--refine-tracks`** (on by default; `--no-refine-tracks` turns it off) cleans the
@@ -548,10 +556,10 @@ Monopoles. The clean-up takes 0.1–3.1 s.
     the tip to the free neighbour, or refuses the join; a swap is kept only when the new pair is
     not an X itself.
   * *⚠️ Known issues*: the joins inside a section and across a missing section are less sure than
-    the joins at a cut: 6 of 20 judged new joins go against Robert's marks. Each carries
-    `RefineJoin` in the graph. On the curated stack each of the 8 break joins attaches a piece the
-    curator deleted. Without images, gap joins are rarely made: the graph-only frame leaves the
-    ends too far apart.
+    the joins at a cut: 30% of the judged new joins go against the hand marks. Each carries
+    `RefineJoin` in the graph. On the curated stack every break join attaches a piece the curator
+    deleted. Without images, gap joins are rarely made: the graph-only frame leaves the ends too far
+    apart.
 * **💾 Output:**
   * *✨ New*: `stitched_spatialGraph_removed.am` holds every removed piece and chain, placed like
     the rest, with `RemovedReason` (1 copy, 2 very short, 3 on another piece, 4 short chain, 5 on
@@ -573,49 +581,44 @@ Monopoles. The clean-up takes 0.1–3.1 s.
 
 1.11.0 was not released: its changes are part of 1.12.0.
 
-📊 Speed (EXP-014): on Monopoles (11 sections, about 1,500 microtubules a section) the microtubule
-warp takes 64 s in place of 602 and the image fill 65 s in place of 249, and the full-resolution
-run 16.8 minutes in place of 28.8; the export was then three quarters of it. On macOS the speed-up
-leaves the output of the four test stacks byte-identical to the code before: at full resolution
-with 8 workers, and at a quarter of it with 8 workers and with one.
+📊 Speed (EXP-014): on a large stack the microtubule warp takes about a tenth of the time and the
+image fill about a quarter, and the full-resolution run about 40% less; the export was then three
+quarters of it. On macOS the speed-up leaves the output of the test stacks byte-identical to the
+code before: at full resolution with 8 workers, and at a quarter of it with 8 workers and with one.
 
 📊 Export (EXP-016): the stitched volume is written once, straight into its file, while the next
-chunk is warped. On Monopoles the export takes 310 s in place of 765, and the full-resolution run
-9.6 minutes in place of 17.1; on the curated stack, MaleMeiosis and FemalePN 41, 49 and 164 s in
-place of 92, 126 and 390, and on the curated stack's MRC copies 45 s in place of 77 (8-bit) and 87
-in place of 185 (16-bit). The output files are byte-identical on macOS. Without the background
-writing the Monopoles export takes 409 s.
+chunk is warped. On a large stack the export takes 60% less time, and the full-resolution run 44%
+less; on smaller stacks the export takes 55 to 61% less, and on the curated stack's MRC copies 42%
+less (8-bit) and 53% less (16-bit). The output files are byte-identical on macOS. Without the
+background writing the export of the large stack takes a third longer.
 
-📊 Rescue and stretch check with the run's warp (EXP-015): three of the four test stacks do not
-change. On Monopoles the one rescued cut (sec01→sec02) keeps its 1,038 joins and its 86% match;
-the stretch it recovers goes from 1.030 × 0.926 to 1.031 × 0.928, so sec02 moves by a median of
-46 Å (349 Å at a corner, 14 pixels). The new pose is no closer to the joins: 239 Å RMS from the
-affine fitted to them, against 225 Å before, with the joins themselves scattered by a median of
-313 Å. The change is for consistency, not accuracy. Measured at full resolution and at a quarter of it,
-with the same result.
+📊 Rescue and stretch check with the run's warp (EXP-015): all but one of the test stacks do not
+change. On a large stack the one rescued cut keeps its joins and its match; the stretch it recovers
+changes by a few thousandths, so the section moves by a small amount. The new pose is no closer to
+the joins (its error against the affine fitted to them is 6% higher), and the joins themselves are
+scattered more widely than that. The change is for consistency, not accuracy. Measured at full
+resolution and at a quarter of it, with the same result.
 
-📊 Curated stack: 1,207 of the 1,226 curated joins on both paths, the same number as in 1.10.0 (one
-curated join lost and one gained on each path); the image path's last wrong-partner join is gone
-(false joins 6 → 5; F1 0.940, graph-only 0.941). Without images, more joins on the three stacks
-without ground truth: MaleMeiosis 984 → 1,053, FemalePN 73 → 129, Monopoles 10,026 → 10,323, and
-99%, 88% and 99% of them are joins that the run with images also makes. These are not scored
-(EXP-010).
+📊 Curated stack: 98% of the curated joins on both paths, the same share as in 1.10.0 (one curated
+join lost and one gained on each path); the image path's last wrong-partner join is gone (false
+joins down by a sixth; F1 0.940, graph-only 0.941). Without images, more joins on the stacks without
+ground truth (a few percent more on two of them, about three quarters more on a sparse one), and 88%
+to 99% of them are joins that the run with images also makes. These are not scored (EXP-010).
 
-📊 New file formats: the curated stack converted to MRC volumes with IMOD models (made by IMOD's
-own `point2model`), at 8 and at 16 bits, gives the same 1,343 joins and the same poses as the Amira
-files. The stitched Amira volume is byte-for-byte the same as before the format work (EXP-011).
+📊 New file formats: the curated stack converted to MRC volumes with IMOD models (made by IMOD's own
+`point2model`), at 8 and at 16 bits, gives the same joins and the same poses as the Amira files. The
+stitched Amira volume is byte-for-byte the same as before the format work (EXP-011).
 
-📊 Later additions (EXP-012): the curated and MaleMeiosis stitched volumes do not change. The
-stitched graph, now binary, reads back point for point equal to the text graph of before and is
-4.4 times smaller (curated 7.0 → 1.6 MB, Monopoles 45.0 → 10.2 MB). A 1.5 GB ASCII section is read
-with a peak of 98 MB instead of 422 MB. The crossing-repair fix leaves the curated joins and score
-as they were.
+📊 Later additions (EXP-012): the curated and one more stitched volume do not change. The stitched
+graph, now binary, reads back point for point equal to the text graph of before and is 4.4 times
+smaller. A large ASCII section is read with a peak of memory about a quarter of what it was. The
+crossing-repair fix leaves the curated joins and score as they were.
 
-📊 Image fill (EXP-013): a fit pulled by a few false matches is no longer applied. On FemalePN cut
-4-5 the nuclear envelope lines up again (10 and 18 nm between the faces, as without the fill, in
-place of 31 and 36 nm). On the curated stack without graphs two such fills are refused, and both
-cuts come closer to the alignment the microtubules give (median 37 → 16 nm and 74 → 22 nm). No
-other filled cut changes on the four stacks.
+📊 Image fill (EXP-013): a fit pulled by a few false matches is no longer applied. At one cut a
+structure lines up across the faces again, as without the fill (the distance between the faces is a
+third to a half of what the fit gave). On the curated stack without graphs two such fills are
+refused, and both cuts come closer to the alignment the microtubules give (the median distance falls
+by more than half). No other filled cut changes on the test stacks.
 
 * **💾 File formats:**
   * *✨ New*: **MRC volumes** (`.mrc`, `.rec`), read without a library and slab by slab: byte order
@@ -630,9 +633,9 @@ other filled cut changes on the four stacks.
     one lattice are refused with a message.
   * *✨ New*: **ASCII Amira volumes are read slab by slab.** The first read scans the file once and
     records where each slice starts; every read after it parses only its own slices. Before, the
-    whole volume was parsed and held in memory. Scanning still takes as long as one whole read
-    (72 s for a 1.5 GB section); re-saving as binary stays much faster. Text in the data that is not
-    a number stops the run with the file named.
+    whole volume was parsed and held in memory. Scanning still takes as long as one whole read;
+    re-saving as binary stays much faster. Text in the data that is not a number stops the run with
+    the file named.
   * *✨ New*: **Avizo and big-endian binary graphs** are read (`# Avizo BINARY-LITTLE-ENDIAN`,
     and the plain `BINARY` banner, which means big-endian, of AmiraMesh and Avizo).
   * *✨ New*: **IMOD models** (`.mod`) as microtubule graphs: each contour of an open object is one
@@ -665,16 +668,15 @@ other filled cut changes on the four stacks.
     out with a note when that volume has its own Amira graph.
   * *🔧 Changed*: a graph more than one voxel outside its MRC or TIFF volume in X or Y, or more than
     a quarter of the thickness beyond a Z face, stops the run; points beyond a Z face by less are
-    kept with a note (the curated graphs run 2–11 slices past their trimmed volumes). An Amira graph
-    that fits its MRC only when moved by the MRC's header origin stops the run, with the origin
-    named.
+    kept with a note. An Amira graph that fits its MRC only when moved by the MRC's header origin
+    stops the run, with the origin named.
   * *⚠️ Known issues*: not checked: Amira's row order for TIFF (an Amira graph on a TIFF stack gets
     a note), contrast polarity, and the image steps on signed or float data with negative values.
     IMOD models are not converted between images; that is `imodtrans -i`'s job.
   * *⚠️ Known issues*: the same stack in another format can give a slightly different stitched
-    volume. IMOD stores points as 32-bit floats (0.002 Å here), and that alone flips one smoothing
-    choice of the image-fill warp at one curated gap; the Amira files with their points rounded the
-    same way flip it too. Joins and poses do not change.
+    volume. IMOD stores points as 32-bit floats, and that alone flips one smoothing choice of the
+    image-fill warp at one cut; the Amira files with their points rounded the same way flip it too.
+    Joins and poses do not change.
 * **⌨️ CLI:**
   * *🐛 Fixed*: an error message with square brackets (a folder named `[sec]`, say) lost them in
     the error box, and a `[/…]` in it raised a second error that hid the first; messages are now
@@ -716,7 +718,8 @@ other filled cut changes on the four stacks.
   * *🔧 Changed*: **faster matching, same numbers.** Duplicate ends, the search matcher's cost
     matrix, its crossing repair and its smoothness filter work on arrays with a k-d tree; the join
     decision fits its model on the candidate pairs (a few per end) in place of every pair of ends,
-    one Monopoles cut 13.8 → 2.1 s. Every sum is taken in the same order as before.
+    which makes a cut of a large stack about six times faster. Every sum is taken in the same order
+    as before.
   * *🔧 Changed*: **the rotation rescue and the stretch check warp as the run does.** Both judge a
     pose by warping with it and counting the pairs; they used the library's default warp settings
     (`warp_omega_max` 1.0, `warp_tangent_weight` 0, `cut_vertical_jog_rho` 2.0) while the run used
@@ -750,55 +753,54 @@ other filled cut changes on the four stacks.
     as many threads. `score.pose_errors` takes `Pose` objects.
   * *🗑️ Removed* (Python): `geometry.endpoints_xy` and `geometry.transform_endpoints`; use
     `FaceEnds.xy` and `FaceEnds.moved`.
-  * *🔧 Changed*: **one warp at a time.** The warp search and the join decision refit their warp
-    from the ends as the pose left them, onto the partners of the moment, so a new warp replaces the
-    one before it. Up to 1.10.0 each pass moved the already moved ends again: the paired ends crept
-    together with every pass, and the decision read a tighter offset spread than the data have
-    (with 25 such rounds the curated joins fell from 1,207 to 1,198).
+  * *🔧 Changed*: **one warp at a time.** The warp search and the join decision refit their warp from
+    the ends as the pose left them, onto the partners of the moment, so a new warp replaces the one
+    before it. Up to 1.10.0 each pass moved the already moved ends again: the paired ends crept
+    together with every pass, and the decision read a tighter offset spread than the data have (with
+    25 such rounds the curated joins found fell by under 1%).
   * *🔧 Changed*: the join decision repeats **until the joins repeat.** It stops when a decision
     returns joins that an earlier one returned, on fewer than four joins, on a refused warp, or
     after 25 decisions (`_JOIN_MAX_ROUNDS`, in place of the fixed two of `_JOIN_ROUNDS`). It took 2
-    to 5 decisions per gap on the four test stacks, and ended on repeating joins on 42 of the 44
-    gaps. The private `_decide_in_frame` takes the unwarped ends as a new argument.
+    to 5 decisions per gap on the test stacks, and ended on repeating joins at 95% of the gaps. The
+    private `_decide_in_frame` takes the unwarped ends as a new argument.
   * *🔧 Changed*: the **graph-only path** finds its joins as the image path does, with the warp
     search and the decision from the posed ends; it used to pair once, fit one warp and decide
     twice. The warp it stores for the export and the QC is now refitted on the decided joins. After
-    that warp, joined tips lie a median 0.01–0.30 ρ apart per gap on three stacks (the warp stored
-    before: 0.01–0.87 ρ), and it passes the warp guard on 19 of the 22 gaps of the four stacks
-    (before: 10). The section poses of this path do not change.
+    that warp, joined tips lie closer together (the largest per-gap median is about two thirds
+    smaller than with the warp stored before), and it passes the warp guard at 86% of the gaps of
+    the test stacks (before: 45%). The section poses of this path do not change.
   * *✨ New*: the number of decisions per gap and what ended them (`repeat`, `few joins`,
     `warp refused` or `limit`), as `confidence["join_rounds"]` and `confidence["join_stop"]`, as
     two columns of `interface_rows`, and as `rounds=` in the joints line of the log.
   * *🔧 Changed*: joins with images on the stacks without ground truth, so the changes are not
-    scored. FemalePN: the same 162. MaleMeiosis: 1,048 → 1,053 (7 new, 2 gone). Monopoles: 10,538 →
-    10,552 (28 new, 14 gone). Every interface is still accepted and chained. The section poses are
-    the same, with one exception: on Monopoles sec01→sec02, the interface whose rotation the rescue
-    takes from the microtubules, the rescue recovers a different stretch (1.016 × 0.937 → 1.029 ×
-    0.925), and the pose error against the hand-recorded pose falls from 829 to 539 Å. These figures
-    are from EXP-010, when the change was made; the later changes of this version move the stretch a
-    little further (EXP-015).
+    scored. On one stack the same joins; on the others changes of well under 1% (a few dozen joins
+    new and as many gone). Every interface is still accepted and chained. The section poses are the
+    same, with one exception: at one cut, whose rotation the rescue takes from the microtubules, the
+    rescue recovers a different stretch, and the pose error against the hand-recorded pose falls by
+    about a third. These figures are from EXP-010, when the change was made; the later changes of
+    this version move the stretch a little further (EXP-015).
   * *🔧 Changed*: the one-warp loop makes the microtubule stage take longer (measured before the
     speed-up of this version). Without images about twice as long, as it now runs the search loop
-    and more decisions (curated 15 → 30 s, MaleMeiosis 9 → 19 s, Monopoles 4.9 → 9.3 minutes). With images about 23% longer (curated 14 → 17 s, MaleMeiosis
-    10 → 12 s), which is a small part of a run with images. Peak memory was not measured.
+    and more decisions. With images about 23% longer, which is a small part of a run with images.
+    Peak memory was not measured.
   * *⚠️ Known issues*: no ground truth confirms the change. On the curated stack it finds no more
     curated joins. "Also made by the run with images" is agreement between two alignments, not a
-    score, and the joins that the run with images does not make rise on FemalePN (6 → 15) and
-    MaleMeiosis (9 → 11) while they fall on Monopoles (97 → 68).
-  * *⚠️ Known issues*: Monopoles sec10→sec11 without images has fewer joins than in 1.10.0 (994 →
-    975; with images 1,063). No safe warp exists on the joins of its second decision, so the loop
-    ends there; the log shows `rounds=2 (warp refused)`.
-  * *🐛 Fixed*: the search matcher's crossing repair (`uncross_pairs`) could give one moving tip
-    to two search pairs after swapping two crossed pairs, and leave another unpaired. It did so
-    for 5 of 3,829 search pairs on the curated stack with images and 11 of 8,104 without, and up to
-    56 on Monopoles; now none. The curated joins and score do not change. On the stacks without
-    ground truth 1 to 5 joins change per run, not scored (EXP-012).
-  * *🔧 Changed*: **the image-fill settings follow the pixel size.** The face resolution step is
-    the whole number that brings the face pixels closest to 92.8 Å, and the window, search radius,
+    score, and the joins that the run with images does not make rise on some stacks while they fall
+    on a large one.
+  * *⚠️ Known issues*: at one cut of a large stack, without images, there are about 2% fewer joins
+    than in 1.10.0. No safe warp exists on the joins of its second decision, so the loop ends there;
+    the log shows `rounds=2 (warp refused)`.
+  * *🐛 Fixed*: the search matcher's crossing repair (`uncross_pairs`) could give one moving tip to
+    two search pairs after swapping two crossed pairs, and leave another unpaired. It did so for
+    about 0.1% of the search pairs on the curated stack and more on a large stack; now none. The
+    curated joins and score do not change. On the stacks without ground truth a handful of joins
+    change per run, not scored (EXP-012).
+  * *🔧 Changed*: **the image-fill settings follow the pixel size.** The face resolution step is the
+    whole number that brings the face pixels closest to 92.8 Å, and the window, search radius,
     microtubule mask and projection depth are scaled to cover the same physical size on every stack;
-    the 16 x 16 cells stay. The 23.2 Å stacks keep the values of before (step 4, 10 slices, window
-    and search 64, mask 24), so their output does not change; the 25.72 Å stacks get 4, 9 slices,
-    58, 58 and 22. The log prints the settings.
+    the 16 x 16 cells stay. At 23.2 Å pixels, where the settings were tuned, they keep the values of
+    before (step 4, 10 slices, window and search 64, mask 24), so that output does not change; at 25
+    Å pixels they are 4, 9 slices, 59, 59 and 22. The log prints the settings.
   * *🐛 Fixed*: the image-fill log counted an interface with too few matches as filled. It now
     counts the interfaces filled and names the others: too few matches, refused by the guard, with
     disagreeing matches, no faces, or too small for the window.
@@ -807,55 +809,53 @@ other filled cut changes on the four stacks.
     used to get a wrong warp or stop the run. The block matcher places its cells only where a window
     and its search fit, for the coarse pose too. An uncalibrated volume (pixel size under 2.5 Å) gets
     the image-fill settings of before, with a note.
-  * *🐛 Fixed*: **the image fill applied a fit pulled by a few false matches.** The guard only
-    checks that a warp does not fold or twist; at FemalePN cut 4-5 it accepted a smoothed fit
-    through 5 false matches of 440–640 nm (of 91), which moved the inside of the nucleus by up to
-    300 nm and the nuclear envelope out of line. A fit the guard accepts is now not applied when
-    one of its image matches is a peak on the edge of the search region, or disagrees with its 8
-    nearest matches after the whole-face shift, rotation, scale and shear are taken out (the
-    normalised median test of particle image velocimetry, threshold 3, noise allowance 2 face
-    pixels at 92.8 Å, scaled with the face pixel). The log names it: "with disagreeing matches".
-    Matches whose windows nearly coincide count as one.
+  * *🐛 Fixed*: **the image fill applied a fit pulled by a few false matches.** The guard only checks
+    that a warp does not fold or twist; at one cut it accepted a smoothed fit through a handful of
+    false matches that each moved far in another direction, which put a structure of the section out
+    of line. A fit the guard accepts is now not applied when one of its image matches is a peak on
+    the edge of the search region, or disagrees with its 8 nearest matches after the whole-face
+    shift, rotation, scale and shear are taken out (the normalised median test of particle image
+    velocimetry, threshold 3, noise allowance 2 face pixels at 92.8 Å, scaled with the face pixel).
+    The log names it: "with disagreeing matches". Matches whose windows nearly coincide count as
+    one.
   * *🔧 Changed* (Python): `image_residual_warps` returns a `FillResult` (`warps`, `settings`,
     `outcomes`, `note`) in place of a list of warps, and takes `disagreement_threshold` (3.0;
     `None` turns the check off). New: `match.disagreeing_matches`, the outcome `DISAGREE` and
     `FillSettings.match_tolerance`, which the log's settings line shows.
-  * *⚠️ Known issues*: on the 25.72 Å stacks the guard accepts other cuts than before (FemalePN cut
-    2-3 in place of 1-2 and 2-3; Monopoles 1 cut of 10 in place of 3), and which cuts it accepts
-    changes with settings 10% apart. The check for disagreeing matches is weaker with few matches:
-    with 6 to 9 it can miss a false match now and then, and with 4 or 5, where the whole-face fit
-    is not taken out, it can refuse a good fill on a strongly curved field.
+  * *⚠️ Known issues*: at other pixel sizes the guard accepts other cuts than before, and which cuts
+    it accepts changes with settings 10% apart. The check for disagreeing matches is weaker with few
+    matches: with 6 to 9 it can miss a false match now and then, and with 4 or 5, where the
+    whole-face fit is not taken out, it can refuse a good fill on a strongly curved field.
 * **📦 General:**
   * *🔧 Changed*: ruff checks the code in CI next to flake8 and black (newer syntax, explicit
     `zip(strict=...)`, needless copies); type hints use `list[int]` and `int | None`. The tests run
     on Python 3.11 too, where `int | None` on a `stitch` option is now read as an optional `int`.
 * **📝 Docs:** EXP-010, which also holds what was measured and left out: more decision rounds with
-  stacked warps (worse with every round), a search cost on distance alone (one curated join lost on
-  each path, none gained), and a limit on the growth of the offset spread (good on the curated
-  stack, harmful without images on two others). New page `docs/stitch-workflow.html`: the workflow
-  step by step, with the settings of every step. EXP-011 (the formats on the curated stack). The
-  READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the formats. New
-  `docs/SDLC.md`: how pandorica is designed, built, checked and released, with diagrams. EXP-012
-  (the later additions on the four stacks). EXP-013 (false matches in the image fill). EXP-014 (the
-  speed-up on the four stacks at full resolution, with the output compared byte for byte). The
+  stacked warps (worse with every round), a search cost on distance alone (under 0.1% of the curated
+  joins lost on each path, none gained), and a limit on the growth of the offset spread (good on the
+  curated stack, harmful without images on two others). New page `docs/stitch-workflow.html`: the
+  workflow step by step, with the settings of every step. EXP-011 (the formats on the curated
+  stack). The READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the formats.
+  New `docs/SDLC.md`: how pandorica is designed, built, checked and released, with diagrams. EXP-012
+  (the later additions on the test stacks). EXP-013 (false matches in the image fill). EXP-014 (the
+  speed-up on the test stacks at full resolution, with the output compared byte for byte). The
   READMEs, `HOW_IT_WORKS.md`, the workflow page and the stitch map describe the cuts run side by
   side and the `workers` setting. EXP-015 (the rescue and stretch check with the run's warp).
   EXP-016 (the export written once). 426 new tests (336 → 762), 192 for the formats and 37 for the
-  export writing, with fixtures
-  made by IMOD's own programs (`tests/data/imod/make_fixtures.sh`), and tests that check the
-  speed-up against the code it replaced: bit for bit on macOS, the decisions exactly and the
-  numbers to a tolerance with OpenBLAS (`tests/rounding.py`).
+  export writing, with fixtures made by IMOD's own programs (`tests/data/imod/make_fixtures.sh`),
+  and tests that check the speed-up against the code it replaced: bit for bit on macOS, the
+  decisions exactly and the numbers to a tolerance with OpenBLAS (`tests/rounding.py`).
 
 </details>
 
 <details>
     <summary><b>1.10.0 (2026-12-09)</b></summary>
 
-📊 Curated stack, image path: 1,207 of the 1,226 curated joins found (1.9.0: 1,197; 10 gained, none
-lost), and false joins (wrong partner or no evidence) fall from 9 to 6. Recall 0.976 → 0.985, F1
-0.937 → 0.940; precision 0.900 → 0.899, because 6 more joins go to pieces the curator deleted
-(124 → 130). Graph-only path: 1,198 → 1,207 correct, F1 0.935 → 0.941. One of the eight release
-checks failed, on one Monopoles gap, by less than its noise (see the known issue; EXP-009).
+📊 Curated stack, image path: 98.4% of the curated joins found (1.9.0: 97.6%; some gained, none
+lost), and false joins (wrong partner or no evidence) fall by a third. Recall 0.976 → 0.985, F1
+0.937 → 0.940; precision 0.900 → 0.899, because a few more joins go to pieces the curator deleted
+(5% more). Graph-only path: correct joins up 0.8%, F1 0.935 → 0.941. One of the eight release checks
+failed, on one gap of a large stack, by less than its noise (see the known issue; EXP-009).
 
 * **🧵 Stitcher:**
   * *✨ New*: the join decision fits a **depth slope** on each gap. A microtubule that crosses the
@@ -868,21 +868,21 @@ checks failed, on one Monopoles gap, by less than its noise (see the known issue
     `depth_slope`) in `stitch_record.json`, as two columns of `interface_rows`, as
     `confidence["depth_slope"]` and in the joints line of the log. `export_stitched` and
     `write_stitch_record` take `interface_join_fit`.
-  * *🔧 Changed*: joins on the stacks without ground truth, so the changes are not scored.
-    FemalePN: slope 0 on all four gaps, the same 162 joins. MaleMeiosis: slopes 0.22–0.57, 1,041 →
-    1,048 joins (12 new, 5 gone). Monopoles: slopes 0.03–0.12, 10,538 → 10,538 (14 new, 14 gone).
-    Every interface is still chained, with the same acceptance flags.
+  * *🔧 Changed*: joins on the stacks without ground truth, so the changes are not scored. On one
+    stack the slope is 0 at every gap, so its joins are the same. On another the slopes are moderate
+    and the joins change by under 1%; on a large stack the slopes are small and as many joins are
+    new as are gone. Every interface is still chained, with the same acceptance flags.
   * *🔧 Changed*: one join decision takes about 7% longer; the peak memory of a run does not rise.
     The private `matcher._continuation_log_ratio` returns three values instead of two.
   * *⚠️ Known issues*: the depth slope is a fitted correction, not a property of the specimen and
-    not a general law: 0.96 on the first curated gap, 0.15–0.23 on the other three. It was chosen
-    and measured on the one curated stack, so the gain is not confirmed on any other. The fit
-    cannot go below 0, so a small positive slope on a gap with few joins may be noise.
+    not a general law: it differs strongly from gap to gap even on the curated stack. It was chosen
+    and measured on the one curated stack, so the gain is not confirmed on any other. The fit cannot
+    go below 0, so a small positive slope on a gap with few joins may be noise.
   * *⚠️ Known issues*: the check that the correction narrows the spread of the offset along the
-    fibre (on 1.9.0's own tilted joins) failed as written. The spread fell on 17 of the 18 gaps
-    with a slope above 0 and rose on one, Monopoles sec01→sec02 (slope 0.03): 84.0 → 85.9 Å, with
-    a 95% range of the change from −3.4 to +5.6 Å. The check had no allowance for noise and was
-    not changed; on Monopoles the correction is too small to show in it either way.
+    fibre (on 1.9.0's own tilted joins) failed as written. The spread fell at 94% of the gaps with a
+    slope above 0 and rose at one gap of a large stack (a very small slope) by about 2%, within the
+    noise: the 95% range of the change spans zero. The check had no allowance for noise and was not
+    changed; on that stack the correction is too small to show in it either way.
 * **📝 Docs:** EXP-009. A re-examination of EXP-008 found that the first joint of a path explains
   about 1% of the second, and confident joins nearby explain none of a join, so the best
   whole-stack decision is the set of per-gap decisions; EXP-008's recommendation to test a path
@@ -894,10 +894,10 @@ checks failed, on one Monopoles gap, by less than its noise (see the known issue
 <details>
     <summary><b>1.9.0 (2026-12-08)</b></summary>
 
-📊 Stitch output is byte-identical to 1.8.1 (curated stack, FemalePN, MaleMeiosis; curated F1
-0.937). Peak memory: FemalePN 6.95 → 2.39 GB and MaleMeiosis 2.18 → 1.12 GB at full resolution,
-curated stack 1.80 → 0.73 GB at downscale 2. Total time, one run per version: FemalePN −18%,
-MaleMeiosis −7%, curated stack +3% (EXP-007).
+📊 Stitch output is byte-identical to 1.8.1 on the test stacks measured (curated F1 0.937). Peak
+memory falls to about a third on one stack and to about half on another at full resolution, and to
+41% on the curated stack at downscale 2. Total time, one run per version: from 18% less to 3% more
+(EXP-007).
 
 * **📦 General:**
   * *🗑️ Removed*:
@@ -950,8 +950,8 @@ MaleMeiosis −7%, curated stack +3% (EXP-007).
 <details>
     <summary><b>1.8.1 (2026-12-07)</b></summary>
 
-📊 Stitching results are the same as in 1.8.0. Two stitches of the same data now write
-byte-identical files (checked on MaleMeiosis).
+📊 Stitching results are the same as in 1.8.0. Two stitches of the same data now write byte-identical
+files (checked on a test stack).
 
 * **💾 Amira I/O:**
   * *🐛 Bugfixes*: a written spatial graph lists its point fields in a fixed order in the header.
@@ -969,8 +969,8 @@ byte-identical files (checked on MaleMeiosis).
     <summary><b>1.8.0 (2026-12-07)</b></summary>
 
 📊 Curated joins, now measured with `pandorica score`: image-coarse path F1 0.937 (recall 0.976,
-precision 0.900, 1 wrong partner), as in 1.7.0; graph-only path F1 0.935 (1.7.0: 0.936), the same
-1,198 correct joins and 2 wrong partners plus one join to a piece the curator deleted.
+precision 0.900, under 0.1% wrong partners), as in 1.7.0; graph-only path F1 0.935 (1.7.0: 0.936),
+the same correct joins, under 0.2% wrong partners plus one join to a piece the curator deleted.
 
 ⚠️ Breaking: CLI flags, options and public functions are removed (listed below), and a pose must
 carry its 2×2 linear part. Scripts that use them need updating. `coarse_gt.json` entries must
@@ -1002,34 +1002,34 @@ written before 1.8.0.
   * *🐛 Bugfixes*:
     * The stitched graph joins the microtubule ends the join decision chose. The export turned each
       piece of a chain by whichever end lay nearest the next piece, so a short, slanted piece could
-      be attached by its far end and the line doubled back in Z (3 of 1,337 joins on the curated
-      stack's graph-only path, none on its image path). Pieces are now turned by the Z rule that
-      picks the face tips.
-    * The image coarse pose keeps the x/y stretch it fits. A clamp held the area change to
-      0.90–1.10 but kept the shift fitted for the unclamped stretch, which moved the pose by up to
-      3.5 µm; FemalePN sections really differ in area by 0.84–1.17. FemalePN sec12→sec13, which the
-      microtubule stage did not recover, now decides 47 joins (was 27), 37 of the 41 decided from
-      the hand-recorded pose (was 19). MaleMeiosis, Monopoles and the curated stack are unchanged
+      be attached by its far end and the line doubled back in Z (about 0.2% of the joins on the
+      curated stack's graph-only path, none on its image path). Pieces are now turned by the Z rule
+      that picks the face tips.
+    * The image coarse pose keeps the x/y stretch it fits. A clamp held the area change to 0.90–1.10
+      but kept the shift fitted for the unclamped stretch, which moved the pose by micrometres; real
+      sections can differ in area by more than the clamp allowed. A cut that the microtubule stage
+      did not recover now decides about 70% more joins, and about 90% of those decided from the
+      hand-recorded pose are among them (before: under half). The other test stacks are unchanged
       (curated F1 0.937). A stretch outside 0.75–1.33 (per axis or in area), far beyond any real
-      section, is refused: the rigid pose is kept and the interface flagged for review
-      (`stretch`). On the microtubule path the scale gate also checks it.
-    * The graph-only path connects all 10 Monopoles interfaces (was 4; the other 6 had 0–7 joins).
-      Its rotation seed turned the moving face in place, with no shift, and the matcher reaches only
-      2,500 Å, but Monopoles' section frames are offset by 1.5–4.9 µm. The seed is now tried in
-      place and with the two faces' centres of ends aligned, and the one that matches more ends is
-      kept. Monopoles now has 772–1,097 joins per interface, 64–80% matched; 10,044 of the 10,538
-      joins of the image path are shared. FemalePN sec12→sec13 goes from 0 to 24 joins. The image
-      path does not use this seed.
-    * The export carries the fine warp into the output frame by the section pose's full 2×2 part.
-      It used the pose's mean rotation and scale, so on a stretched pose the warp's correction
-      was off by that stretch (up to 17% on FemalePN). Graph and volume still agree.
+      section, is refused: the rigid pose is kept and the interface flagged for review (`stretch`).
+      On the microtubule path the scale gate also checks it.
+    * The graph-only path connects every cut of a large stack (before: 4 in 10; the others had
+      almost no joins). Its rotation seed turned the moving face in place, with no shift, and the
+      matcher reaches only 2,500 Å, but that stack's section frames are offset by far more. The seed
+      is now tried in place and with the two faces' centres of ends aligned, and the one that
+      matches more ends is kept. That stack now has most of its ends matched at every cut, and 95%
+      of the joins of the image path are shared. A cut of a sparse stack goes from no joins to some.
+      The image path does not use this seed.
+    * The export carries the fine warp into the output frame by the section pose's full 2×2 part. It
+      used the pose's mean rotation and scale, so on a stretched pose the warp's correction was off
+      by that stretch. Graph and volume still agree.
   * *🗑️ Removed*:
     * Options: `zblend` (the Z-blend is always on), `trim_to_mts` / `mt_pad_frac`,
       `qc_max_tangent_deg`, the pose-smoothness prior (`lambda_smooth`) and the affine pose solve
       (`allow_affine`, `init_poses`).
     * The shape-context (constellation) term of the search matcher, with `constellation_weight`,
       `constellation_k` and `constellation_r_max_rho`. Measured first (EXP-004): at its best weight,
-      0.3, it adds 3–4 of 1,226 curated joins; at 0.5, inside its suggested range, the image path
+      0.3, it adds 0.2–0.3% more curated joins; at 0.5, inside its suggested range, the image path
       gets worse.
     * Checks the default stitch never called: A–P polarity and its fusion, the dense-intensity
       QC, the image and microtubule cross-check (`reconcile_image_mt`), and the PCA coarse seed;
@@ -1044,10 +1044,9 @@ written before 1.8.0.
 * **🔬 napari plugin:**
   * *🐛 Bugfixes*: the Coarse GT Recorder stores each pose's rotation centre (`cx`, `cy`) in
     `coarse_gt.json` and shows a saved pose about it. It turned a saved pose about the centroid of
-    today's face ends, which since 1.6.0 are not the ends it was recorded with: up to 1,343 Å off
-    on a large rotation (FemalePN sec12→sec13), 2–242 Å elsewhere (EXP-005). A
-    `coarse_gt.json` that cannot be read is refused; it was read as empty, so the next save
-    overwrote every pose in it.
+    today's face ends, which since 1.6.0 are not the ends it was recorded with: far off on a large
+    rotation, by much less elsewhere (EXP-005). A `coarse_gt.json` that cannot be read is refused;
+    it was read as empty, so the next save overwrote every pose in it.
   * *🗑️ Removed*: the face-image checks of *Run stitch*, the *Z-blend warp* checkbox (always
     on), the WasSplit filter, and reading the `scale` key of `coarse_gt.json` (it holds `sx`, `sy`).
 * **⌨️ CLI:**
@@ -1062,23 +1061,24 @@ written before 1.8.0.
   experiment EXP-004 records the shape-context measurement, EXP-005 the check of the hand-recorded
   poses, EXP-006 the comparison of 1.8.0 with 1.7.0 on the ground truth.
 * **⚠️ Known issues** (none is new in 1.8.0):
-  * All four hand-recorded poses of FemalePN are off, by 900–3,200 Å, so the 1.7.0 entry
-    (sec11→sec12 is 1,861 Å from its hand-recorded pose) is not a stitch error. Those of
-    MaleMeiosis and Monopoles are right to within 160–640 Å.
-  * On the graph-only path the warp is often rejected as too twisty and the coarse alignment is
-    kept (8 of 10 Monopoles interfaces, 2 of 4 curated). It is fitted on the search matcher's pairs;
-    refitted on the decided joins it passes on 8 of 10 Monopoles interfaces. Joins are not affected.
-  * The graph-only path is weak on a sparse stack: FemalePN (50–115 ends per face) gets 7–33 joins
-    per interface, 14–46% matched, as in 1.7.0.
+  * The hand-recorded poses of one test stack are all off by a large distance, so the 1.7.0 entry
+    (one cut far from its hand-recorded pose) is not a stitch error. Those of other stacks are right
+    to within a small distance.
+  * On the graph-only path the warp is often rejected as too twisty and the coarse alignment is kept
+    (at 80% of the cuts of a large stack, 50% of the curated stack's). It is fitted on the search
+    matcher's pairs; refitted on the decided joins it passes at 80% of the cuts of the large stack.
+    Joins are not affected.
+  * The graph-only path is weak on a sparse stack, which gets few joins per cut and a low share of
+    ends matched (under half), as in 1.7.0.
 
 </details>
 
 <details>
     <summary><b>1.7.0 (2026-12-06)</b></summary>
 
-📊 The stitched volume now lies on the stitched microtubules: on four stacks 99% of microtubule points
-are within 0.08 px of the graph (1.6.1: up to 6.6 px, worst 21.6 px). Curated joins: F1 0.930 → 0.937,
-wrong-partner joins 6 → 1.
+📊 The stitched volume now lies on the stitched microtubules: on the test stacks 99% of microtubule
+points are within 0.08 px of the graph (1.6.1: up to 6.6 px, worst 21.6 px). Curated joins: F1 0.930
+→ 0.937, wrong-partner joins from 0.5% to under 0.1% of the curated joins.
 
 * **📦 General:**
   * *🔧 Changed*:
@@ -1101,15 +1101,18 @@ wrong-partner joins 6 → 1.
       `x + D(x) = y` exactly on the canvas grid for every slice, on CPU and GPU, uses less memory, and
       logs a warning if a folding warp does not converge.
     * Export: the graph now uses the volume's Z-blend weight and measures Z from each volume's
-      BoundingBox Z-origin (0–186 Å on the curated and MaleMeiosis stacks).
-    * The warp guard missed folds between close matches that disagree (1.6.1 accepted 3 folding warps
-      on Monopoles). It now also checks det J and curl at every match and on their Delaunay mesh.
-    * The image coarse stretch depended on the random seed: only 11–14% of its matches are right, and
-      300 fixed tries often drew no clean sample. The fit now draws as many as a 99.9% chance of a
-      clean sample needs (up to 30,000), so the stretch varies by at most 0.04 across seeds. Monopoles
-      pose error against the hand-recorded poses: median 501 → 422 Å, worst 1,176 → 831 Å.
+      BoundingBox Z-origin (which is not zero on some stacks).
+    * The warp guard missed folds between close matches that disagree (1.6.1 accepted a few folding
+      warps on a large stack). It now also checks det J and curl at every match and on their
+      Delaunay mesh.
+    * The image coarse stretch depended on the random seed: only a small share of its matches are
+      right, and 300 fixed tries often drew no clean sample. The fit now draws as many as a 99.9%
+      chance of a clean sample needs (up to 30,000), so the stretch varies by at most 0.04 across
+      seeds. On a large stack the pose error against the hand-recorded poses falls: median by 16%,
+      worst by 29%.
   * *⚠️ Known issues*:
-    * FemalePN sec11→sec12 is 1,861 Å from its hand-recorded pose (1.6.1: 939 Å).
+    * One cut of a test stack lies about twice as far from its hand-recorded pose as in 1.6.1 (see
+      1.8.0: the hand-recorded pose itself is off).
 * **🔬 napari plugin:**
   * *🐛 Bugfixes*:
     * Volumes are placed at their BoundingBox origin instead of Z = 0, so they overlay their own
@@ -1125,7 +1128,7 @@ wrong-partner joins 6 → 1.
 * **🧵 Stitcher:**
   * *🗑️ Removed*:
     * The export joint split (`split_chains_at_joints`, `chain_split_max_angle_deg`, the `WasSplit`
-      edge field). It cut 266 decided joins on four stacks, none of them wrong on the curated stack.
+      edge field). It cut decided joins on the test stacks, none of them wrong on the curated stack.
       Every decided join is now one continuous filament. The napari inspector still reads `WasSplit`
       from older files.
 
@@ -1134,8 +1137,9 @@ wrong-partner joins 6 → 1.
 <details>
     <summary><b>1.6.0 (2026-12-05)</b></summary>
 
-📊 First release measured against a curated ground truth (a 5-section Amira stitch, 1,226 joins after
-expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only path F1 0.574 → 0.936.
+📊 First release measured against a curated ground truth (an Amira stitch, its joins after expert
+review): F1 0.787 → 0.928, wrong-partner joins from 6.7% to 0.5% of the curated joins; graph-only
+path F1 0.574 → 0.936.
 
 * **📦 General:**
   * *🔧 Changed*:
@@ -1163,7 +1167,7 @@ expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only pat
   * *🐛 Bugfixes*:
     * The moving section's end directions were rotated twice before the tangent term and the QC
       tangent check. They now follow the pose's linear part and are renormalised.
-    * Dataset loading skips hidden files, such as the macOS `._` copies on external drives, which
+    * Dataset loading skips hidden files, such as the `._` copies macOS makes on some drives, which
       loaded as sections with no microtubules.
 
 </details>
@@ -1171,7 +1175,7 @@ expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only pat
 <details>
     <summary><b>1.5.0 (2026-06-09)</b></summary>
 
-📊 Stitched output identical to 1.4.0; warp phase 463.6 s → 332.0 s (−28%) on an 11-section stack.
+📊 Stitched output identical to 1.4.0; warp phase 28% faster on a large stack.
 
 * **🧵 Stitcher:**
   * *✨ New*:
@@ -1195,9 +1199,10 @@ expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only pat
 * **🧵 Stitcher:**
   * *✨ New*:
     * The rescue also recovers a failed interface's anisotropic stretch, when it is above 5% and
-      improves the match. Worst interface: 37% → 83% matched, and its warp is now accepted.
+      improves the match. The worst cut's matched share more than doubles, and its warp is now
+      accepted.
     * Gentle tangent-continuity term in the fine warp (`--warp-tangent-weight`, default 0.4). One
-      interface's mean tangent break fell from 10.6° to 4.4°; it never newly rejects a warp.
+      cut's mean tangent break fell by about 60%; it never newly rejects a warp.
     * Near-vertical pairs whose displacement is a local outlier are cut (`--cut-vertical-jog-rho`,
       default 2ρ).
 
@@ -1209,7 +1214,7 @@ expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only pat
 * **🧵 Stitcher:**
   * *🐛 Bugfixes*:
     * Microtubules chain across an interface whose warp is rejected, as long as its matches are good
-      (`InterfaceQC.chainable`). Worst interface: 0 → 759 connected filaments.
+      (`InterfaceQC.chainable`). At the worst cut: from none to many connected filaments.
 * **🔬 napari plugin:**
   * *✨ New*:
     * Warp / Match Inspector widget, fed by `pandorica stitch --save-inspect` (`stitch_inspect.npz`:
@@ -1224,7 +1229,8 @@ expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only pat
   * *🐛 Bugfixes*:
     * An overfit image-coarse stretch no longer throws a section's far corner off. The committed
       affine is clamped to a physical band, and a microtubule scale gate (`gate_coarse_scale`) drops
-      a scale that hurts the match. One real interface: 49% → 76% matched, corner error ~5,200 Å → 0.
+      a scale that hurts the match. At one real cut the matched share rose by half and the corner
+      error went to 0.
 
 </details>
 
@@ -1233,8 +1239,8 @@ expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only pat
 
 * **🧵 Stitcher:**
   * *🔧 Changed*:
-    * The fine warp bootstraps its matches (match → warp → match again). Two weak interfaces rose
-      from 35% → 49% and 42% → 63% matched. The rescue reads the first, single-pass match.
+    * The fine warp bootstraps its matches (match → warp → match again). Two weak cuts rose by 40%
+      and 50% in their matched share. The rescue reads the first, single-pass match.
   * *🐛 Bugfixes*:
     * Microtubule-only exports no longer collapse into one plane: each section's thickness comes from
       its microtubules' Z-extent.
@@ -1250,7 +1256,8 @@ expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only pat
       (translation, rotation, anisotropic scale) for both volume and graph, and the microtubules fit
       only the residual warp. The microtubule pose solve remains for stacks without volumes.
     * Block-match windows scale with the face size, and the image-fill search radius rose from 16 to
-      64 px. On a real stack: 26–43% → 60–68% matched, image fill on 4 of 4 interfaces (was ~0).
+      64 px. On a real stack the matched share rose from under half to about two thirds, and the
+      image fill works at every cut (before: at almost none).
   * *✨ New*:
     * Anisotropic affine pose: the full 2 × 2 linear part (`L00`–`L11`) is carried end to end.
     * `register_warps_to_coarse` and `stitch_sections(coarse_poses=...)`.
@@ -1265,8 +1272,8 @@ expert review): F1 0.787 → 0.928, wrong-partner joins 82 → 6; graph-only pat
 
 * **🧵 Stitcher:**
   * *🔧 Changed*:
-    * The coarse rotation search runs its seeds in parallel, with identical results: 33.2 → 7.3 s per
-      interface, full microtubule solve 391 → 134 s.
+    * The coarse rotation search runs its seeds in parallel, with identical results: about 4.5 times
+      faster per cut, and the full microtubule solve about 3 times faster.
   * *✨ New*:
     * Live per-interface progress (`progress` callback; the CLI prints `[coarse]` and `[register]
       interface k/n`).

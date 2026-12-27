@@ -1,5 +1,8 @@
 # EXP-010 — One warp, refitted from the current joins; decide until the joins repeat (shipped in 1.12.0)
 
+*Shortened on 2026-12-27: figures and details of the data are not published. The outcome and the
+decision are unchanged.*
+
 - **Date:** 2026-12-10
 - **Status:** done. Shipped in pandorica 1.12.0 (built as 1.11.0, which was not released): the one-warp rule with its stop rule, and on the
   graph-only path the search loop and a final warp refitted on the joins. Measured and left out: a
@@ -11,22 +14,22 @@
 
 ## Question
 
-Robert reviewed the 1.10.0 workflow step by step on 2026-12-10. Four questions came out of it.
+The maintainer reviewed the 1.10.0 workflow step by step on 2026-12-10. Four questions came out
+of it.
 
 1. The join decision runs exactly twice on every gap. Should it run until nothing changes?
 2. Each pass moves the ends by a new warp **on top of** the warp before it. Should there instead
    be one warp that is rebuilt whenever an end is joined or unjoined?
 3. The search matcher's cost is 0.7 × distance + 0.3 × direction. Does the direction part do
    anything, and can it be dropped?
-4. Three of the six false joins of 1.10.0 sit on one curated gap with a very wide fitted offset
+4. Half of the false joins of 1.10.0 sit on one curated gap with a very wide fitted offset
    spread. Does a limit on that spread remove them?
 
 ## Setup
 
-Data: the four stacks of the earlier experiments. Only the curated stack (5 sections, 4 gaps,
-truth `truth_reviewed_2026-12-05.json`, 1,226 joins) has curated joins. MaleMeiosis (4 gaps),
-FemalePN (4 gaps) and Monopoles (10 gaps) have none. There, a graph-only run is compared with the
-1.10.0 run of the same stack **with** images, whose alignment comes from the image and not from
+Data: the test stacks of the earlier experiments. Only the curated stack has curated joins (truth:
+the reviewed one of EXP-003). The other stacks have none. There, a graph-only run is compared with
+the 1.10.0 run of the same stack **with** images, whose alignment comes from the image and not from
 the microtubules: joins found by both are counted as *shared*. This is agreement, not truth.
 
 All numbers are full pipeline runs. "False" is wrong partner plus no evidence; joins to pieces the
@@ -61,175 +64,137 @@ Tested: refit it on the decided joins from the posed ends, as the image path doe
 
 ### 1. More rounds with stacked warps make the result worse
 
-Curated stack, 1.10.0's loop with more decision rounds (correct / false):
+Curated stack, 1.10.0's loop with more decision rounds (recall):
 
 | Rounds | Image path | Graph-only |
 |---|---|---|
-| 1 | 1,206 / 5 | 1,205 / 5 |
-| 2 (1.10.0) | 1,207 / 6 | 1,207 / 4 |
-| 4 | 1,205 / 6 | 1,206 / 4 |
-| 10 | 1,201 / 6 | 1,203 / 4 |
-| 25 | 1,198 / 8 | 1,199 / 8 |
+| 1 | 0.984 | 0.983 |
+| 2 (1.10.0) | 0.985 | 0.985 |
+| 4 | 0.983 | 0.984 |
+| 10 | 0.980 | 0.981 |
+| 25 | 0.977 | 0.978 |
 
-Each stacked warp pulls the joined ends closer: their median leftover offset falls from 15–50 nm
-in round 1 to 1 nm or less by round 25. The decision then fits a spread near its floor and drops
-true joins that sit slightly off. "No change in one round" is also not an end state with stacked
-warps: the joins changed again later on 3 of 4 curated gaps (image path). Two rounds were a
+False joins stay nearly level up to 10 rounds and rise at 25 rounds (by a third on the image path,
+to twice as many on the graph-only path).
+
+Each stacked warp pulls the joined ends closer: their median leftover offset falls from tens of
+nanometres in round 1 to about nothing by round 25. The decision then fits a spread near its floor
+and drops true joins that sit slightly off. "No change in one round" is also not an end state with
+stacked warps: the joins changed again later on most curated gaps (image path). Two rounds were a
 compromise that hid this.
 
 ### 2. One warp, and the search loop without images
 
-Curated stack, 1,226 joins:
+Curated stack:
 
-| | Correct | Missed | Wrong partner | No evidence | To deleted pieces | F1 |
-|---|---|---|---|---|---|---|
-| 1.10.0, image path | 1,207 | 19 | 1 | 5 | 130 | 0.940 |
-| 1.11.0, image path | 1,207 | 19 | 0 | 5 | 129 | 0.940 |
-| 1.10.0, graph-only | 1,207 | 19 | 0 | 4 | 129 | 0.941 |
-| 1.11.0, graph-only | 1,207 | 19 | 0 | 4 | 129 | 0.941 |
+| | F1 |
+|---|---|
+| 1.10.0, image path | 0.940 |
+| 1.11.0, image path | 0.940 |
+| 1.10.0, graph-only | 0.941 |
+| 1.11.0, graph-only | 0.941 |
 
-The counts hide an exchange. Image path: one curated join lost (gap 07→08, 224→206) and one gained
-(gap 08→09, 481→178); the wrong-partner join 489→104 (tips 176 nm apart) and one join to a
-deleted piece are gone. Graph-only: one curated join lost (gap 06→07, 488→532) and one gained
-(481→178 again); one no-evidence join and one join to a deleted piece are exchanged for others. So on the
-curated stack the change is neutral: it finds no more curated joins and loses none on balance.
-The fitted values of the two paths now agree to 0.01 on every gap (slack ratio 2.16, 2.10–2.11,
-1.28, 2.30; depth slope 1.00, 0.14, 0.24, 0.21).
+Correct and missed joins are the same in all four rows. The counts hide an exchange. On the image
+path one curated join is lost and one gained; the one wrong-partner join and one join to a deleted
+piece are gone. On the graph-only path one curated join is lost and one (the same) gained; one
+no-evidence join and one join to a deleted piece are exchanged for others. So on the curated stack
+the change is neutral: it finds no more curated joins and loses none on balance. The fitted values
+of the two paths now agree to 0.01 on every gap.
 
-Stacks without truth, joins per gap. *Shared* is counted against the 1.10.0 image run of the stack.
+Stacks without truth:
 
-| Stack, path | 1.10.0 | 1.11.0 | Shared / not, 1.10.0 → 1.11.0 |
-|---|---|---|---|
-| MaleMeiosis, images | 229, 235, 294, 290 = 1,048 | 231, 235, 294, 293 = 1,053 | 1,046 of the 1,048 kept; 7 new |
-| FemalePN, images | 30, 37, 48, 47 = 162 | the same 162 | — |
-| Monopoles, images | 1070, 1027, 1028, 1091, 1094, 1063, 1048, 1042, 1043, 1032 = 10,538 | 1071, 1027, 1033, 1091, 1094, 1063, 1048, 1041, 1046, 1038 = 10,552 | 10,524 of the 10,538 kept; 28 new |
-| MaleMeiosis, graph-only | 230, 173, 293, 288 = 984 | 229, 234, 297, 293 = 1,053 | 975 / 9 → 1,042 / 11 |
-| FemalePN, graph-only | 16, 0, 33, 24 = 73 | 24, 33, 38, 34 = 129 | 67 / 6 → 114 / 15 |
-| Monopoles, graph-only | 10,026 | 10,323 | 9,929 / 97 → 10,255 / 68 |
+- **With images** the change is small: under 1% of the joins are new on any stack, and more than
+  99% of the 1.10.0 joins are kept. A stack with few ends per face gets exactly the same joins.
+- **Without images** the join counts rise, as a share of the 1.10.0 count: 3% on the largest
+  stack, 7% on a medium one and 77% on the stack with few ends per face. Most of the new joins are
+  also made by the image run. The share of joins the image run does not make was 8% on the sparse
+  stack (now 12%), 0.9% on the medium one (now 1.0%) and 1.0% on the largest (now 0.7%).
 
-Monopoles graph-only per gap: 1068, 1028, 1028, 1071, 1097, 994, 1037, 1029, 1001, 673 → 1068,
-1028, 1033, 1086, 1096, 975, 1044, 1039, 1046, 908. The image run has 1,063 on gap sec10→sec11
-and 1,032 on the last gap, sec01→sec02.
+What each part contributes, graph-only: on the medium stack all of the gain comes from the
+one-warp rule alone. On the largest stack the one-warp rule gives about 1% and the search loop the
+rest of the 3%. On the sparse stack the one-warp rule adds a few percent and the search loop most
+of the 77%. The same search loop with stacked warps had lost a couple of curated joins; with one
+warp it loses none on balance.
 
-What each part contributes, graph-only (joins, shared / not):
+One gap of the sparse stack was not chained by 1.10.0 without images (no joins, few ends matched);
+it now is, with nearly as many joins as in the image run. All gaps of the sparse and the largest
+stack are chained.
 
-| Stack | 1.10.0 | One warp only | One warp + search loop (1.11.0) |
-|---|---|---|---|
-| Curated (correct / false) | 1,207 / 4 | 1,207 / 4 | 1,207 / 4 |
-| MaleMeiosis | 984 (975 / 9) | 1,054 (1,043 / 11) | 1,053 (1,042 / 11) |
-| FemalePN | 73 (67 / 6) | 78 (72 / 6) | 129 (114 / 15) |
-| Monopoles | 10,026 (9,929 / 97) | 10,137 (10,056 / 81) | 10,323 (10,255 / 68) |
+**One gap is worse.** On one gap of the largest stack without images the joins fall by about 2%
+against 1.10.0 (the one-warp rule alone gave 6% more). No safe warp exists on the joins of its
+second decision, so the loop ends there (`rounds=2 (warp refused)` in the log). Another gap of
+that stack gains more from the same change, and the stack as a whole gains about 2% from it.
 
-The same search loop with stacked warps had lost two curated joins (1,205 / 4); with one warp it
-loses none on balance. On FemalePN gap sec10→sec11, 1.10.0 without images matched 14% of the ends
-and did not chain the gap (0 joins); it now matches 65% and chains it (33 joins, the image run has
-37). All four FemalePN gaps and all ten Monopoles gaps are chained.
-
-**One gap is worse.** Monopoles sec10→sec11 without images: 994 joins in 1.10.0, 1,056 with one
-warp only, 975 with the search loop. No safe warp exists on the joins of its second decision, so
-the loop ends there (`rounds=2 (warp refused)` in the log). The last gap rises 673 → 908 from the
-same change, and the stack as a whole gains 186 joins from it.
-
-Decisions made per gap: 2 to 5 in the 1.11.0 runs of the four stacks on both paths (44 gaps,
-most of them 3 or 4); 8 was the most seen in any test run. The limit of 25 was never reached. On 42
-of the 44 gaps the loop ended because the joins repeated. On two it ended on a refused warp, both
-on Monopoles without images: sec10→sec11 after 2 decisions and sec01→sec02 after 4.
+Decisions made per gap: 2 to 5 in the 1.11.0 runs of all stacks on both paths (most of them 3 or
+4); 8 was the most seen in any test run. The limit of 25 was never reached. On nearly all gaps
+the loop ended because the joins repeated. On a few gaps, all of the largest stack without images,
+it ended on a refused warp.
 
 **The released code gives the same joins as the test harness** that produced the first numbers
-(the rule swapped into 1.10.0 in memory): identical join sets on all eight runs, the four stacks
-on both paths. The eight runs were repeated after the changes that the code review led to; the
-joins were again identical.
+(the rule swapped into 1.10.0 in memory): identical join sets on every stack on both paths. The
+runs were repeated after the changes that the code review led to; the joins were again identical.
 
 ### 3. The stored warp of the graph-only path
 
-How far apart the joined tips are after the warp, in ρ (median / 95th percentile per gap), with
-the command line's settings. *Before* is the warp of the first search pass, which 1.10.0 stored;
-*after* is the warp refitted on the decided joins. The joins are the same in both columns.
+The distance between the joined tips after the warp was compared (median and 95th percentile per
+gap, in ρ, with the command line's settings). *Before* is the warp of the first search pass, which
+1.10.0 stored; *after* is the warp refitted on the decided joins. The joins are the same in both.
 
-| Stack | Before | After | Warp passes its guard, before → after |
-|---|---|---|---|
-| Curated | 0.51 / 1.44, 0.30 / 0.83, 0.41 / 1.15, 0.37 / 1.67 | 0.30 / 1.12, 0.15 / 0.46, 0.20 / 0.65, 0.13 / 0.42 | 2 → 3 of 4 gaps |
-| MaleMeiosis | 0.45 / 0.92, 0.73 / 2.56, 0.25 / 0.92, 0.84 / 2.30 | 0.06 / 0.20, 0.16 / 0.44, 0.22 / 0.66, 0.25 / 0.74 | 2 → 4 of 4 |
-| FemalePN | 0.34 / 1.68, 0.87 / 1.86, 0.01 / 0.62, 0.05 / 1.65 | 0.01 / 0.03 on all four | 4 → 4 of 4 |
-
-Before the change the stored warp hardly moved the joined tips towards each other on several gaps
-(MaleMeiosis 7→8: 0.89 ρ apart without any warp, 0.84 ρ with it). The joins do not depend on this
-warp, so every join count above is unchanged. Monopoles was not measured tip by tip; in its run
-the stored warp passes the guard on 8 of 10 gaps (before: 2). Over the four stacks that is 19 of
-22 gaps, up from 10. MaleMeiosis without images is now accepted as a whole, with all four gaps
-passing the QC (before: two). The three gaps that still fail are curated 06→07 and the two
-Monopoles gaps on which the decision loop also ended on a refused warp.
+The median leftover distance falls on nearly every gap, often to a fraction of its former value, and
+on the sparse stack to almost nothing. Before the change the stored warp hardly moved the joined
+tips towards each other on several gaps. The joins do not depend on this warp, so every join count
+above is unchanged. The share of gaps on which the warp passes its guard rises from under half to
+most. The medium stack without images is now accepted as a whole, with all gaps passing the QC
+(before: half). The gaps that still fail are one on the curated stack and the gaps of the largest
+stack on which the decision loop also ended on a refused warp.
 
 ### 4. Search cost on distance alone: not shipped
 
-Measured on top of the changes above (1.11.0 → distance only):
-
-| Stack, path | 1.11.0 | Distance only |
-|---|---|---|
-| Curated, image path (correct / false / to deleted) | 1,207 / 5 / 129 | 1,206 / 4 / 130 |
-| Curated, graph-only | 1,207 / 4 / 129 | 1,206 / 4 / 128 |
-| MaleMeiosis, images | 1,053 | 1,051 (both inside the 1,053) |
-| FemalePN, images and graph-only | 162, 129 | identical |
-| MaleMeiosis, graph-only | 1,053 (1,042 shared) | 1,049 (1,040 shared) |
-| Monopoles, graph-only | 10,323 (10,255 shared) | 10,278 (10,207 shared); last gap 908 → 869 |
-| Monopoles, images | 10,552 | 10,548 (10,546 of them in the 10,552) |
-
-It loses one curated join on each path and gains none (image path: 145→430 on gap 06→07 lost, the
-no-evidence join 201→614 gone; graph-only: 459→558 on gap 07→08 lost), and on no stack does it
-find more joins. The direction part is at
-most 0.04 of a cost that reaches 0.7, so it only breaks near-ties between partners at almost the
-same distance, and there it helps slightly. The weight stays as it is.
-On 1.10.0, before the changes above, the same test had looked mixed: no curated join lost, false
-joins 6 → 4 on the image path and 4 → 5 graph-only.
+Measured on top of the changes above (1.11.0 → distance only). On the curated stack it loses one
+curated join on each path and gains none; on no other stack does it find more joins (the join counts
+are equal or lower by under 1%, the sparse stack is identical, and one gap of the largest stack
+without images falls a little more). The direction part is at most 0.04 of a cost that reaches 0.7,
+so it only breaks near-ties between partners at almost the same distance, and there it helps
+slightly. The weight stays as it is. On 1.10.0, before the changes above, the same test had looked
+mixed: no curated join lost, a few fewer false joins on the image path and one more graph-only.
 
 ### 5. A limit on the growth of the offset spread: not shipped
 
 The decision lets the offset spread grow with the tips' summed depth below the faces, by a factor
-fitted per gap between 0 and 1. On the curated stack it is 0.13, 0.05, 0.89 and 0.07; three of
-the six false joins of 1.10.0 are on the gap with 0.89 (08→09). A fixed upper limit, tested on
-1.10.0:
+fitted per gap between 0 and 1. On the curated stack it is small on most gaps and near 1 on one;
+half of the false joins of 1.10.0 are on that gap. A fixed upper limit (1.0 is as shipped; 0.5, 0.3
+and 0.15 tested) on 1.10.0:
 
-| Limit | Curated image path (correct / false) | Curated graph-only |
-|---|---|---|
-| 1.0 (as shipped) | 1,207 / 6 | 1,207 / 4 |
-| 0.5 | 1,207 / 4 | 1,208 / 2 |
-| 0.3 | 1,207 / 4 | 1,207 / 1 |
-| 0.15 | 1,207 / 4 | 1,208 / 1 |
-
-With limit 0.3 on the other stacks: MaleMeiosis identical on both paths; FemalePN 162 → 161 with
-images, but 73 → 57 without (all 16 joins of the first gap gone); Monopoles without images
-10,026 → 9,647, every gap from the sixth on losing 22 to 100 joins. Without images the leftover
-misalignment is larger and deep tips really are further apart. The gain shows only on the stack
-the limit was chosen on.
+- On the curated stack every limit keeps the correct joins (one more on the graph-only path for
+  0.5 and 0.15) and cuts false joins: by a third on the image path, by half or more on the
+  graph-only path.
+- With limit 0.3 on the other stacks: the medium stack is identical on both paths; the sparse stack
+  loses almost nothing with images but about a fifth of its joins without (one gap loses them all);
+  the largest stack without images loses about 4% of its joins. Without images the leftover
+  misalignment is larger and deep tips really are further apart. The gain shows only on the stack
+  the limit was chosen on.
 
 ### Cost
 
 Time of the microtubule stage, 1.10.0 (an unpacked copy of the tag) against the release code, run
-one after the other on the same machine; two runs each, except Monopoles (one). The copy of 1.10.0
-gave 1.10.0's joins and the release code gave the joins above.
+one after the other on the same machine; two runs each, except the largest stack (one). The copy
+of 1.10.0 gave 1.10.0's joins and the release code gave the joins above.
 
-| Stack, path | Stage | 1.10.0 | 1.11.0 |
-|---|---|---|---|
-| Curated, graph-only | pose and joins | 15.0, 15.2 s | 30.7, 28.8 s |
-| MaleMeiosis, graph-only | pose and joins | 9.2, 9.4 s | 20.1, 18.7 s |
-| FemalePN, graph-only | pose and joins | 0.8, 0.9 s | 1.6, 1.3 s |
-| Monopoles, graph-only | pose and joins | 293.5 s | 559.8 s |
-| Curated, images | microtubule warp and joins | 13.9, 14.2 s | 17.6, 17.2 s |
-| MaleMeiosis, images | microtubule warp and joins | 10.2, 9.9 s | 12.5, 12.1 s |
+- Without images the stage takes about twice as long on every stack: it now runs the search loop
+  (up to six matches) and 2 to 5 decisions, where it ran one match and two decisions.
+- With images the stage takes about 20–25% longer, from the extra decisions; the whole run with
+  images, which is mostly image work, changed by +10% and −2% on two stacks (second runs; the
+  first run of 1.10.0 was a cold start). The largest stack with images was timed only on a busy
+  machine and not back to back: the stage took about 30% longer.
 
-Without images the stage takes about twice as long: it now runs the search loop (up to six
-matches) and 2 to 5 decisions, where it ran one match and two decisions. With images the stage
-takes about 23% longer, from the extra decisions; the whole run with images, which is mostly
-image work, took 50.5 → 55.8 s on the curated stack and 51.7 → 50.7 s on MaleMeiosis (second
-runs; the first run of 1.10.0 was a cold start). Monopoles with images was timed only on a busy
-machine and not back to back: 512 s → 662–689 s for the stage. Peak memory was not measured.
+Peak memory was not measured.
 
 ### Code review
 
 An agent that did not write the code reviewed the change. It found no place where a warp is fitted
 from, or applied to, ends that were already moved. What it did find, and what was done:
 
-- **The stored warp of the graph-only path** did not follow the joins (section 3). Fixed.
+- **The stored warp of the graph-only path** did not follow the joins (result 3 above). Fixed.
 - **Four ways to break the loop that no test noticed:** a decision that never moves to the
   refitted frame; the decision starting in the last search frame instead of the best; no stop on
   fewer than four joins; a refused warp applied anyway. Tests were added. Ten such breaks, made one
@@ -242,44 +207,45 @@ from, or applied to, ends that were already moved. What it did find, and what wa
 - **The search fraction of the best pass shifts a little** with the one-warp rule, and the scale
   gate and the rescue were tuned on the old values. With images, the same interfaces are gated and
   rescued as in 1.10.0, and every interface is accepted and chained. The section poses are
-  identical to 1.10.0 on the curated stack, MaleMeiosis and FemalePN, and on nine of the ten
-  Monopoles interfaces. On the tenth, sec01→sec02, the one interface whose rotation the rescue
-  takes from the microtubules, the rescue now recovers a different stretch (1.016 × 0.937 →
-  1.029 × 0.925) and the pose moves by about 520 Å. Against the hand-recorded pose its error falls
-  from 829 to 539 Å; the hand poses are themselves right to within 160–640 Å (EXP-005). Without
-  images the poses are identical on all four stacks, as that path solves them before the joins.
+  identical to 1.10.0 on all stacks except one interface of the largest stack, the one whose
+  rotation the rescue takes from the microtubules: there the rescue now recovers a different
+  stretch and the pose moves by a few hundred ångströms. Against the hand-recorded pose its error
+  falls by about a third; the hand poses are themselves right to within a few hundred ångströms
+  (EXP-005). Without images the poses are identical on all stacks, as that path solves them before
+  the joins.
 - **An older bug in the search matcher's crossing repair** (`uncross_pairs`), outside this change.
   When the repair swaps the partners of two crossed pairs, it goes on comparing the first pair with
   its old moving tip. A second swap in the same sweep then gives that old tip to a third pair: one
-  moving tip is in two pairs and another in none. Counted in runs without images: curated stack, 7
-  of 19 calls of the repair, 11 of 8,104 pairs; MaleMeiosis 5 of 18 calls, 5 of 5,839 pairs;
-  FemalePN none. These are search pairs, which pin the warp; the join decision is made separately
-  and gives each tip one partner at most. With the one-line fix (tested in memory, the release
-  code unchanged) the joins are identical on the curated stack, FemalePN (both paths) and
-  MaleMeiosis with images. MaleMeiosis without images changes on one gap: 3 joins gone, none of
-  them made by the run with images, and 2 new, both made by it. Not measured on Monopoles. **Not
-  fixed in 1.11.0**: it was not part of this change, and the numbers above were measured without
-  the fix.
+  moving tip is in two pairs and another in none. Counted in runs without images: it happens in a
+  minority of calls of the repair and touches about 0.1% of the pairs on the stacks where it
+  occurs, and on none of the sparse stack. These are search pairs, which pin the warp; the join
+  decision is made separately and gives each tip one partner at most. With the one-line fix (tested
+  in memory, the release code unchanged) the joins are identical on the curated stack, the sparse
+  stack and, with images, the medium stack. The medium stack without images changes on one gap by
+  a few joins: the joins gone were none of those made by the run with images, the new ones both
+  were. Not measured on the largest stack. **Not fixed in 1.11.0**: it was not part of this change,
+  and the numbers above were measured without the fix.
 
 ## Conclusion
 
 The one-warp rule is the correct form of the loop: with it, repeating the decision until the joins
-repeat is safe (2 to 5 decisions, no drift), where repeating with stacked warps lost up to 9
-curated joins. On the curated stack it changes nothing on balance. Its measurable effect is on
-runs without images, where the join stage had no repetition at all: 7% more joins on MaleMeiosis,
-3% on Monopoles and 77% on FemalePN, almost all of them joins that the image-aligned run also
-makes. Those joins are not scored against a truth.
+repeat is safe (2 to 5 decisions, no drift), where repeating with stacked warps lost up to about
+0.7% of the curated joins. On the curated stack it changes nothing on balance. Its measurable effect
+is on runs without images, where the join stage had no repetition at all: 3% to 77% more joins
+depending on the stack, almost all of them joins that the image-aligned run also makes. Those joins
+are not scored against a truth.
 
 What stays open:
 
 - **Not confirmed by a truth outside the curated stack.** "Shared with the image run" says the two
-  alignments agree, not that a join is right. The joins that are not shared rise on FemalePN
-  (6 → 15) and MaleMeiosis (9 → 11) and fall on Monopoles (97 → 68).
-- **Monopoles sec10→sec11 without images** is 19 joins below 1.10.0 and 81 below what the rule
-  alone gives. The loop ends there on a refused warp after the second decision. Not addressed.
-- **FemalePN without images** still finds 129 joins against 162 with images.
-- **The wide offset spread on curated gap 08→09** remains, with three of the five false joins left
-  on the image path. A fixed limit is not a safe fix.
+  alignments agree, not that a join is right. The share of joins that are not shared rises on two
+  stacks and falls on the largest.
+- **One gap of the largest stack without images** has about 2% fewer joins than 1.10.0 and about 8%
+  fewer than the rule alone gives. The loop ends there on a refused warp after the second decision.
+  Not addressed.
+- **The stack with few ends per face without images** still finds fewer joins than with images.
+- **The wide offset spread on one curated gap** remains, with a majority of the false joins left on
+  the image path. A fixed limit is not a safe fix.
 - **A near-flat microtubule** is expected to travel up to 6 × its depth (the cap on tan(tilt)).
   One case was seen in the false joins; not measured.
 - **The crossing-repair bug** (see the code review above) is still in the code.

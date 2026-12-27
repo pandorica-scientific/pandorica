@@ -4,42 +4,43 @@ Date: 2026-12-13. Version: 1.14.0 (assumed; Robert decides the number). Owner: R
 Updated after the design review and the build: the calls are listed as rulings in
 `.superpowers/sdd/2026-12-13-density-cleanup/progress.md`.
 
+Edited on 2026-12-27: figures and details of the data are not published; the design is unchanged.
+
 ## Why
 
-Robert judged all 93 review cases of 1.13.0 against 1.12.0 (napari viewer, 2026-12-13): 81 right,
-12 wrong (first reported as 80 and 13: a counting error). Two of his findings drive this change:
+Robert judged all review cases of 1.13.0 against 1.12.0 (napari viewer, 2026-12-13): about 87%
+were right, about 13% wrong. Two of his findings drive this change:
 
-* The short-track rule of the clean-up (a chain under 250 Å is removed) removed a real piece in 7
-  of its 17 cases (plus one 40 Å piece in the start rule). Removing a real piece loses data; a
-  short junk track costs little.
+* The short-track rule of the clean-up (a chain under 250 Å is removed) removed a real piece in
+  about two fifths of its cases (plus one tiny piece in the start rule). Removing a real piece
+  loses data; a short junk track costs little.
 * A join across one missing section ("gap join") is a straight step between the two ends. Robert:
   "along the new drawn connection … take a 3D cut along that line and refine the position based on
-  MT density to fit MT better in the center, as sometimes it can be just a bit off." One of the 24
-  gap joins was wrong (curated case 8).
+  MT density to fit MT better in the center, as sometimes it can be just a bit off." One gap join
+  on the checked stack was wrong.
 
 He asked for the ideas to be measured first. The measurement
 (`docs/experiments/EXP-018-density-cleanup.md`, scratch scripts in
-`scratch-workspace/density-1.13.0/`) found, on the four test stacks:
+`scratch-workspace/density-1.13.0/`) found, on the test stacks:
 
-* **Re-centring works.** On 157 microtubules traced through sections k, k+1, k+2 with k+1 hidden,
-  the straight step lies a median 61 Å from the true centre; re-centred within ±100 Å by the
-  density, 27 Å. The same on every stack. A curve that leaves each end along its own direction is
-  no better than the straight step. On lines already on a traced microtubule re-centring makes
-  them slightly worse (18 → 31 Å), so it is applied only to the untraced step.
-* **Density cannot refuse a gap join.** The wrong curated join scores 0.21 (re-centred median),
-  near lines 600 Å off any microtubule (0.20); but FemalePN case 1, judged right, scores 0.14.
-  A refusal at 0.3 would drop 4 of the 8 FemalePN joins judged right to catch the 1 wrong one.
-  So low density is a review flag.
-* **Short pieces: the neighbour matters, not the density.** All 7 short pieces Robert called junk
-  that lie within 150 Å of another track sit on that track's density; all 8 he called real lie
-  241 Å or more from any track. Density separates the remaining 14 only weakly.
-  *Correction (design review):* 1 of the 8 real pieces (MaleMeiosis 578, 40 Å) and 2 of the 7
-  near junk pieces (MaleMeiosis 581, curated 531) belong to the start rule, which does not change.
-  Of the 17 short pieces the end rule judged, the new rule should keep the 7 real ones, remove
-  the 5 near junk ones, and keep 5 junk pieces that lie far from any track (MaleMeiosis 537, 544,
-  559; curated 532, 533): 12 of 17 right in place of 10 of 17. (Measured in EXP-018: 13 of 17.
-  MaleMeiosis 537 is removed after all: it lies 127 Å from the short junk chain 544, which is
-  still there when the shorter 537 is decided.)
+* **Re-centring works.** On microtubules traced through sections k, k+1, k+2 with k+1 hidden, the
+  straight step lies a median of about 60 Å from the true centre; re-centred within ±100 Å by the
+  density, less than half of that. The same on every stack. A curve that leaves each end along its
+  own direction is no better than the straight step. On lines already on a traced microtubule
+  re-centring makes them slightly worse, so it is applied only to the untraced step.
+* **Density cannot refuse a gap join.** The wrong join of the checked stack scores about the same
+  (re-centred median) as lines 600 Å off any microtubule, and a join judged right on another
+  stack scores lower than both. A refusal at 0.3 would drop about half of the joins judged right
+  on that stack to catch the wrong one. So low density is a review flag.
+* **Short pieces: the neighbour matters, not the density.** Every short piece Robert called junk
+  that lies within 150 Å of another track sits on that track's density; every one he called real
+  lies farther than 150 Å from any track. Density separates the remaining ones only weakly.
+  *Correction (design review):* one of the real pieces and two of the near junk pieces belong to
+  the start rule, which does not change. Of the short pieces the end rule judged, the new rule
+  should keep the real ones, remove the near junk ones, and keep the junk pieces that lie far
+  from any track: about 70% right in place of about 60%. (Measured in EXP-018: about 75%. One
+  far junk piece is removed after all: it lies close to a shorter junk chain, which is still
+  there when the piece is decided.)
 
 Robert chose all three (2026-12-13): re-centre the gap joins, flag the ones with no visible
 microtubule, and remove a short track only when another track lies within 150 Å. Then build,
@@ -52,8 +53,9 @@ review, fix and update the docs, with no commit (he commits).
 2. **Flag** every kept gap join whose step shows no visible microtubule (re-centred median score
    under 0.3): kept straight, marked in the graph and the record, for review in Amira. The flag is
    a weak screen, not a test of the partner (measured): lines 600 Å from any microtubule reach
-   0.3 re-centred in 43 of 158 cases, real microtubule chords fall under it in 27 of 240, and the
-   three simulated wrong partners score 0.40–0.47, so they would be drawn, not flagged.
+   0.3 re-centred in about a quarter of the cases, real microtubule chords fall under it in about
+   a tenth, and the simulated wrong partners score clearly above 0.3, so they would be drawn,
+   not flagged.
 3. **Short chains:** a chain under 250 Å is removed only when another kept chain comes within
    150 Å of it; an isolated short chain stays.
 4. Every change is visible: Amira fields, `stitch_record.json`, `stitch_log.txt`.
@@ -62,9 +64,9 @@ review, fix and update the docs, with no commit (he commits).
 
 * No change to which gap joins are made: the flag never removes a join (anti-goal below).
 * No re-centring of traced stretches or of joins between neighbouring sections.
-* No change to the start rule (pieces under 100 Å). Robert's one contrary verdict (MaleMeiosis
-  case 19, a 40 Å piece) is unconfirmed: asked, no answer yet.
-* No smoothing of the kink at a join (Robert's note on Monopoles case 1): a separate request.
+* No change to the start rule (pieces under 100 Å). Robert's one contrary verdict (on a very
+  short piece) is unconfirmed: asked, no answer yet.
+* No smoothing of the kink at a join (Robert's note on one join): a separate request.
 * No density step without a written volume (graph-only export, no section volumes) or at
   `--downscale` above 1 (not measured there): then goals 1–2 are skipped and the reason logged;
   goal 3 needs no density. With IMOD output and an MRC volume the step runs; IMOD models have no
@@ -74,12 +76,11 @@ review, fix and update the docs, with no commit (he commits).
 
 ## Anti-goals
 
-* Losing or changing joins. Topology (which ends are joined) must equal 1.13.0's on all four
-  stacks; only the path between the two ends of a gap join and the set of removed short chains
-  may differ. `pandorica score` reads the interfaces' joins, from which the joins of removed
-  chains are taken out: a short chain that is now kept and spans a cut brings its join back. So
-  the curated score stays the same only when no kept short chain spans a cut; validation checks
-  `removed_joins`.
+* Losing or changing joins. Topology (which ends are joined) must equal 1.13.0's on all test stacks;
+  only the path between the two ends of a gap join and the set of removed short chains may differ.
+  `pandorica score` reads the interfaces' joins, from which the joins of removed chains are taken
+  out: a short chain that is now kept and spans a cut brings its join back. So the checked stack's
+  score stays the same only when no kept short chain spans a cut; validation checks `removed_joins`.
 * Moving traced points. Traced rows stay exactly as in 1.13.0 (the density step runs after the
   smoothing and only adds rows). Expected differences in the chain labels at every re-centred
   join: `ChainLength` grows by the inserted points, `NJoints` by one (the inserted points lie in
@@ -94,7 +95,7 @@ review, fix and update the docs, with no commit (he commits).
 * `export_stitched` without refine settings behaves as before (golden tests unchanged).
 * With `--no-refine-tracks` the output equals 1.13.0's.
 * Deterministic: the same input gives the same output (fixed random seed for template windows).
-* Memory: the stitched volume is 2–15 GB; read only small crops (memory-mapped).
+* Memory: the stitched volume is large; read only small crops (memory-mapped).
 
 ## Approaches considered
 
@@ -198,9 +199,9 @@ in the chain labels (`NJoints`, `AtJoint`); this is true to where the points lie
   sections written) and pass it to `refine_merged(..., density=probe)`; otherwise pass `None` and
   the reason ("no volume written", "downscale N: measured at full resolution only").
 * Record (`_refine_record`) and log (`_refine_log`): the new report parts; log lines such as
-  `joins across a missing section: 14 re-centred (median shift 98 Å), 1 with no visible
-  microtubule (RefineJoin 3), 0 not measured` and `short chains: 9 removed next to a track,
-  12 kept`.
+  `joins across a missing section: 20 re-centred (median shift 100 Å), 2 with no visible
+  microtubule (RefineJoin 3), 0 not measured` and `short chains: 10 removed next to a track,
+  10 kept`.
 
 ### Settings (`refine/settings.py`, written to the record)
 
@@ -231,26 +232,28 @@ matching the scratch numbers.
 * Existing tests: the 1.13.0 short-chain test changes with the rule (an isolated short chain
   now stays); all others unchanged.
 
-## Validation on the four stacks
+## Validation on the test stacks
 
 Run 1.14.0 as 1.13.0 was run (same settings), against 1.13.0:
 
-* joins identical (topology); `pandorica score` on the curated stack identical;
-* of the 17 labelled short pieces of the end rule: the 7 real kept, the 5 junk near a track
-  removed, the 5 junk far from any track kept (as expected; see the correction above), with the
+* joins identical (topology); `pandorica score` on the checked stack identical;
+* of the labelled short pieces of the end rule: the real ones kept, the junk near a track
+  removed, the junk far from any track kept (as expected; see the correction above), with the
   distances the new rule measures;
 * the hidden-section check rerun with the product code (pinned path): distance to the true
   centre of the straight step and of the path, the end angle of the path, slabs at the limit;
-* every gap join either re-centred or flagged or not measured; curated case 8 flagged; Monopoles
-  gap joins re-centred; median shift reported;
-* run time added by the density steps (target: under 2 minutes on Monopoles).
+* every gap join either re-centred or flagged or not measured; the wrong gap join of the checked
+  stack flagged; the gap joins of a large stack re-centred; median shift reported;
+* run time added by the density steps (target: a small share of the run time of a large
+  stack).
 
 Written up as EXP-018 (measurement and validation).
 
 ## Risks
 
-* `--downscale 2` or more gives 46–51 Å voxels: the method was measured only at 23–26 Å. The flag
-  threshold may not hold. The log states the voxel size; EXP-018 notes the limit.
+* `--downscale 2` or more gives voxels about twice as coarse: the method was measured only at full
+  resolution. The flag threshold may not hold. The log states the voxel size; EXP-018 notes the
+  limit.
 * Inserted rows with `PieceId −1` may surprise tools that read `PieceId` (scratch review tools in
   napari_general and `scratch-workspace`). Product code must accept them (checked by tests).
 * Templates from a stack with few long traced pieces fall back or skip; logged.

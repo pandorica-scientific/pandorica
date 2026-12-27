@@ -8,7 +8,7 @@
 Thresholds of the track clean-up.
 
 The values come from the 1.13.0 design; the removal and join rules were checked
-there against hand-reviewed pairs from the four test stacks. They are written to
+there against hand-reviewed pairs from the test stacks. They are written to
 ``stitch_record.json`` rather than offered as command-line options. Lengths and distances
 are in Å, angles in degrees.
 """
@@ -42,8 +42,8 @@ class RefineSettings:
     # A join across one missing section: at most 5000 Å apart, facing within 40°, at most
     # 600 Å sideways, each end within 1000 Å of its section face, and no row traced in the
     # skipped section within 300 Å of the straight step (there the section is not missing:
-    # on the test stacks the gap joins confirmed by review pass 658 Å or more from any such
-    # row, two against it 165 and 205 Å).
+    # on the test stacks the gap joins confirmed by review pass more than twice as far from any
+    # such row, those judged wrong nearer than this limit).
     gap_gap_A: float = 5000.0
     gap_facing_deg: float = 40.0
     gap_sideways_A: float = 600.0
@@ -74,9 +74,9 @@ class RefineSettings:
     seam_smooth_A: float = 1000.0
 
     # A chain under end_min_length_A is removed only when a kept chain comes within 150 Å of
-    # it (both resampled every overlap_step_A); an isolated short chain stays. On Robert's 21
-    # reviewed short pieces (1.14.0 design) the 7 within 150 Å of a track were all junk and
-    # the 8 real ones lay 241 Å or more from any track.
+    # it (both resampled every overlap_step_A); an isolated short chain stays. In the
+    # review of short pieces (1.14.0 design) all those within 150 Å of a track were junk and the
+    # real ones lay well beyond it.
     end_short_near_A: float = 150.0
 
     # Density at a join across one missing section, read from the stitched volume the export
@@ -86,9 +86,9 @@ class RefineSettings:
     # slabs may move up to 100 Å off the step, by at most 3 voxels from one slab to the next,
     # paying 0.02 of score per voxel of change. Median score along that path of at least 0.3:
     # the join is drawn along the path; under 0.3: kept straight and flagged as showing no
-    # visible microtubule. Measured on the four test stacks (EXP-018): the path lies a median
-    # 27 Å from the true centre where the straight step lies 61 Å; lines 600 Å off any
-    # microtubule score about 0.20, the one wrong gap join 0.21.
+    # visible microtubule. Measured on the test stacks (EXP-018): the path lies less
+    # than half as far from the true centre as the straight step; lines 600 Å off any
+    # microtubule score about 0.20.
     gap_density_min: float = 0.3
     density_slab_step_A: float = 100.0
     density_slab_half_A: float = 100.0

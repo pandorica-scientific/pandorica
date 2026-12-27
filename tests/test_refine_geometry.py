@@ -197,8 +197,8 @@ def test_lies_on_false_at_20_degrees():
 
 
 @pytest.mark.parametrize("offset, overlap", [(95.0, True), (107.0, False)])
-def test_lies_on_robert_margin(offset, overlap):
-    # Robert's labelled pairs: median 95 Å was an overlap, 107 Å was kept.
+def test_lies_on_at_the_median_limit(offset, overlap):
+    # The limit on the median is 100 Å: 95 Å is an overlap, 107 Å is not.
     long = _line([0, 0, 0], [5000, 0, 0])
     short = _line([1500, 0, offset], [3500, 0, offset])
     assert g.lies_on(short, long, S) is overlap

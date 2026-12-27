@@ -3,6 +3,8 @@
 **Status:** approved by Robert and built (2026-12-14). Option B of three (A colour only, B colour and
 meaning, C B plus tidying); Robert chose B.
 
+Edited on 2026-12-27: figures and details of the data are not published; the design is unchanged.
+
 ## Why
 
 The terminal output of `pandorica stitch` has every important fact, but in big blocks of plain
@@ -24,9 +26,9 @@ the "overall accepted" line stay as they are.
 
 ## Must not happen
 
-- Colouring agree % by a fixed threshold. On FemalePN every cut had 23–32 % agree and all four
-  rotations were right; on Monopoles sec01 → sec02 had 27 % and its rotation was wrong. Agree is
-  shown dim, without a verdict colour.
+- Colouring agree % by a fixed threshold. On one test stack every cut had a low agree share and
+  all its rotations were right; on another, one cut had a similar share and its rotation was
+  wrong. Agree is shown dim, without a verdict colour.
 - Any change to what the run computes or writes: the volume, graphs, record, report page and
   `stitch_log.txt` stay the same (the log's times apart).
 
@@ -45,13 +47,13 @@ other terminal lines now.
 | ✓ | green | joined otherwise |
 
 Matched %: green from 50 %, yellow from 30 % to 49 %, red under 30 % (30 % is the stitcher's own
-join gate). Every joined cut on the four test stacks matched 60–90 %; the 50 % line is a judgment
-call, as no test cut fell between 30 % and 60 %.
+join gate). Every joined cut on the test stacks matched far above that gate; the 50 % line is a
+judgment call, as no test cut fell between 30 % and 60 %.
 
 The words follow the report page: "joined" and "not joined" (now "connected" and "not
 connected"). "warp applied" is dropped from ✓ lines; the note names what differs instead, for
 example "image rotation unsure; the microtubules confirmed it" or "the image rotation
-(−131.5°) was wrong; the microtubules set −0.7°".
+(−130°) was wrong; the microtubules set −1°".
 
 **Pose lines (rotation and shift from the images).** These print as each cut is measured, before
 the microtubules check them, so they get no verdict colour. Agree % is dim. A pose the image step
@@ -74,7 +76,7 @@ this seam", which the Result panel repeats).
 
 **Result panel.** After a finished run, before the "done" panel. Built by the same function as
 the page's verdict (`_verdict` in `pandorica/stitch/report/view.py`), so the two never disagree:
-the headline ("All 10 cuts joined."), each thing to check with its mark and where to look, the
+the headline ("All 5 cuts joined."), each thing to check with its mark and where to look, the
 things the run checked itself as one dim line each, and the path of `stitch_report.html`. Green
 border when there is nothing to check, yellow otherwise. A failed or stopped run shows its error
 panel as now, with no Result panel.
@@ -90,11 +92,11 @@ log file does not change.
 
 ## Checks
 
-- `stitch_log.txt` without its times: the same before and after on the curated stack; the outputs
+- `stitch_log.txt` without its times: the same before and after on the checked stack; the outputs
   the same bytes.
 - Tests: the matched % colours at 29/30/49/50 %; each mark; the explanation lines never in the
   log; the Result panel says what the page's verdict says; the plain-text fallback.
-- Look at the terminal on the curated stack, FemalePN (unsure rotations, a refused join) and
-  Monopoles (a rotation rescue).
+- Look at the terminal on the checked stack and on test stacks with unsure rotations, a refused
+  join and a rotation rescue.
 - Docs: the terminal sample in `docs/stitch-workflow.html`, the terminal lines in
   `docs/stitch-map.html`, one CHANGELOG line under 1.15.0.

@@ -1,52 +1,48 @@
 # EXP-013 — False matches in the image fill (shipped in 1.12.0)
 
+*Shortened on 2026-12-27: figures and details of the data are not published. The outcome and the
+decision are unchanged.*
+
 - **Date:** 2026-12-11
 - **Status:** done. Shipped in pandorica 1.12.0 (built as 1.11.0, which was not released): a fit the guard accepts is not applied when
   one of its image matches disagrees with its neighbours or is a peak on the edge of the search
   region (`match.disagreeing_matches`; outcome "with disagreeing matches").
-- **Data kind:** real: the curated stack (23.2 Å, with and without graphs), MaleMeiosis
-  (23.2 Å), FemalePN and Monopoles (25.72 Å).
-- **Code:** branch `release/1.11.0`, base `61f15b4`. Scripts (local, not in git):
-  `scratch-workspace/fill-guard/` (`capture.py`, `stats.py`, `outliers.py`, `variant.py`,
-  `run.sh`, `compare.py`, `compare_to_mt.py`) and `scratch-workspace/exp012/` (`show_cut.py`,
-  `envelope_check.py`); outputs on the external drive under
-  `pandorica_data/scratch-workspace/fill-guard/`.
+- **Data kind:** real: test stacks, one of them checked by hand (with and without graphs).
+- **Code:** branch `release/1.11.0`, base `61f15b4`. The scripts are local and not in git.
 
 ## Question
 
-EXP-012 found that the image fill, with its settings now following the pixel size, fills
-FemalePN cut 4-5, which the fixed settings did not, and moves many of its patches far. Does that
-fill correct the cut or damage it? If it damages it, why does the guard accept it, and how can
-the fill refuse it without changing the cuts it fills well?
+EXP-012 found that the image fill, with its settings now following the pixel size, fills one cut
+that the fixed settings did not, and moves many of its patches far. Does that fill correct the cut
+or damage it? If it damages it, why does the guard accept it, and how can the fill refuse it
+without changing the cuts it fills well?
 
 ## Setup
 
 - **Movement:** each side of the cut matched between the build with the fill and the build
   without it. The search covers 40 stitched pixels (about 200 nm) a side, so no move is cut off;
   EXP-012's check stopped near 120 nm.
-- **Independent check:** the one clear feature next to the moved region, the nuclear envelope at
-  the bottom of the nucleus. On two stretches (200 and 140 pixel columns), the darkest row of the
-  face below and of the face above; the offset is the median distance between them.
-- **Cause:** the fill's matches saved per interface on the four stacks by wrapping
-  `block_match` in a run stopped before the export.
-- **Acceptance:** the four stacks rerun with images (CPU export, downscale 2) and compared with
-  EXP-012; the curated stack without graphs run with the base and the new code.
+- **Independent check:** the one clear image feature next to the moved region, a long edge. On two
+  stretches, the darkest row of the face below and of the face above; the offset is the median
+  distance between them.
+- **Cause:** the fill's matches saved per interface on the test stacks by wrapping `block_match` in
+  a run stopped before the export.
+- **Acceptance:** the test stacks rerun with images (CPU export, downscale 2) and compared with
+  EXP-012; the checked stack without graphs run with the base and the new code.
 
 ## Result
 
-**The fill damages FemalePN cut 4-5.**
-- Movement: median 18 nm, 90th percentile 193 nm, largest 297 nm. A fifth of the 381 patches move
-  120 nm or more, all inside the nucleus, where the texture is even and fine.
-- Nuclear envelope: without the fill the faces are 10 and 18 nm apart on the two stretches, with
-  it 31 and 36 nm. Both stretches move the same way. The nucleus outline is near its widest at
-  this cut, so the envelope passes almost straight through it, and a real offset of that size
-  across the cut is unlikely.
+**The fill damages the cut.**
+- Movement: many of the patches move far, all in a region where the texture is even and fine.
+- Independent check: with the fill the two faces lie two to three times as far apart on the two
+  stretches as without it. Both stretches move the same way. The edge passes almost straight
+  through the cut, so a real offset of that size across it is unlikely.
 
-**Cause: five false matches.** 86 of the cut's 91 matches move 37 nm or less. Five move 440–640
-nm, each in a different direction; their peakiness is 4.01–4.15 against a threshold of 4; two
-lie on the edge of the search region and three inside the nucleus. The guard checks only that the
-warp does not fold or twist, and it accepted a smoothed fit through them. Every cut the guard
-refuses on the four stacks (14) has such matches too.
+**Cause: a few false matches.** Almost all matches of the cut (more than nine in ten) move little. A
+handful move many times as far, each in a different direction; their peakiness is just above the
+threshold of 4; some lie on the edge of the search region and the rest inside the textured region.
+The guard checks only that the warp does not fold or twist, and it accepted a smoothed fit through
+them. Every cut the guard refuses on the test stacks has such matches too.
 
 **The check.** Each match is compared with its 8 nearest matches, after a whole-face affine fit
 (shift, rotation, scale, shear) is taken out. This is the normalised median test of particle image
@@ -54,36 +50,29 @@ velocimetry (Westerweel and Scarano, 2005), with threshold 3 and 2 face pixels o
 92.8 Å, scaled with the face pixel. A peak on the edge of the search region also counts. Matches
 whose windows nearly coincide count as one.
 
-On the saved matches the false matches at FemalePN cut 4-5 score 16–22. The highest score on the
-six other filled cuts is 1.87. With up to 3.4° of rotation or 6% of scale added to their matches
-nothing is flagged, while the plain test (no affine step) flagged curated 08->09 at 3.2° and
-Monopoles sec12->sec13 at 1.2°.
+On the saved matches the false matches score many times the threshold. The highest score on the
+other filled cuts is well below it. With up to 3.4° of rotation or 6% of scale added to their
+matches nothing is flagged, while the plain test (no affine step) flagged two real cuts at smaller
+rotations.
 
 **What changes (acceptance):**
 
-| Run | Fill | Output against EXP-012 |
-|---|---|---|
-| Curated | 3/4, as before | identical (volume, graph, joins); F1 0.940 |
-| MaleMeiosis | 1/4, as before | identical |
-| Monopoles | 1/10, as before | identical |
-| FemalePN | 2/4 → 1/4 (cut 4-5 with disagreeing matches) | only sections 4-5 (slices 133–217) differ; graph points there by up to 48 nm (the fill is held at zero on the microtubules); joins identical; envelope 10 and 18 nm again |
-| Curated without graphs | 2/4 → 0/4 (cuts 3-4 and 4-5 with disagreeing matches) | see below |
+| Run | Output against EXP-012 |
+|---|---|
+| Checked stack, with graphs | identical (volume, graph, joins); F1 0.940 |
+| Two other stacks | identical |
+| One stack with the larger pixel size | one fewer cut filled (the one above, with disagreeing matches); only the region of that cut differs; joins identical; the edge offset is as small as without the fill |
+| Checked stack without graphs | two cuts that the base filled are now refused (with disagreeing matches) |
 
-On the curated stack without graphs, the base filled cuts 3-4 and 4-5. Each fit went through two
-matches of 360–570 nm at peakiness 4.00–4.06, among matches with a median of 14–25 nm. Compared
-with the build guided by microtubules, those fills move the cuts away from it:
-
-| Cut | Base (filled), median / 90th percentile | New (refused), median / 90th percentile |
-|---|---|---|
-| 3-4 | 37 / 250 nm | 16 / 51 nm |
-| 4-5 | 74 / 186 nm | 22 / 79 nm |
-
-Cuts 1-2 and 2-3 are the same in both.
+On the checked stack without graphs, each of the two refused fits went through two matches that
+moved far at peakiness just above 4, among matches that moved little. Compared with the build guided
+by microtubules, the base's fills moved those cuts away from it; the refused cuts lie closer to it,
+with a median distance two to three times smaller. The other filled cuts are the same in both.
 
 ## Conclusion
 
 The guard alone let a few false matches decide a fill. The check stops that on the cuts where it
-happened, changes no other filled cut on the four stacks, and leaves guard refusals as they were.
+happened, changes no other filled cut on the test stacks, and leaves guard refusals as they were.
 
 Known limits:
 - With 6 to 9 matches the affine step can absorb a false match now and then. In the code

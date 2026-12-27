@@ -16,7 +16,7 @@ body:
     attributes: {label: Hypothesis and what would falsify it}
   - type: input
     id: baseline
-    attributes: {label: Baseline, placeholder: "v1.5.0 on the FemalePN stack"}
+    attributes: {label: Baseline, placeholder: "v1.20.0 on an artificial cut"}
   - type: dropdown
     id: data
     attributes: {label: Data, options: [simulated, real, mixed]}

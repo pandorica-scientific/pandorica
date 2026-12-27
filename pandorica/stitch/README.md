@@ -101,23 +101,20 @@ Rules (each refusal names the file and, where one exists, the fix):
   are in Å and stay as they are; the checks on loading use each axis's own spacing. A shared
   case's bundle keeps the volume's own planes (the replay resamples them again) and leaves the
   stitched-volume parts of such a section out.
-* **Contrast** (`contrast.py`). Before anything is placed, each face gets the
-  asymmetry `(q99 + q01 − 2 q50) / (q99 − q01)` of its nonzero grey values: negative where dense
-  matter is dark (a survey of the test stacks and shared cases counted 109 sections, 218 faces:
-  210 have a dark tail, −0.37 to −0.16, 8 are too uniform to measure, asymmetry 0, and none
-  leans bright). The sign
-  most sections have is the stack's (a tie: dark). A section whose faces all have the other
-  sign is read mirrored only when the rotation sweep finds more support at its cuts with it
-  mirrored; a warning says so. Mirrored, a value `v` reads `c − v` (`Section.contrast_pivot`),
-  the exact undo of an inversion made the same way (no value clipped; padding 0 again): `c` is
-  one of `contrast.MIRRORS` (0, 1, 255, 1023, 4095, 16383, 32767, 65535, at least the section's
-  largest face value unless 0; an integer type's own `min + max`; for half precision only
-  those it holds exactly, 0 to 1023), the one that puts the
-  section's median face grey value nearest the other sections' (`mirror_constant`). So 12-bit
-  values in a 16-bit file inverted as `4095 − v` keep their level. `stitch_record.json` names
-  the section with `c` (`"contrast_flipped"`). A shared case's
-  bundle keeps its planes as the file holds them (the replay finds the flip again) and its
-  stitched-volume parts as the stitch read them.
+* **Contrast** (`contrast.py`). Before anything is placed, each face gets the asymmetry `(q99 + q01
+  − 2 q50) / (q99 − q01)` of its nonzero grey values: negative where dense matter is dark (so it was
+  in every real face surveyed that was not too uniform to measure). The sign most sections have is
+  the stack's (a tie: dark). A section whose faces all have the other sign is read mirrored only
+  when the rotation sweep finds more support at its cuts with it mirrored; a warning says so.
+  Mirrored, a value `v` reads `c − v` (`Section.contrast_pivot`), the exact undo of an inversion
+  made the same way (no value clipped; padding 0 again): `c` is one of `contrast.MIRRORS` (0, 1,
+  255, 1023, 4095, 16383, 32767, 65535, at least the section's largest face value unless 0; an
+  integer type's own `min + max`; for half precision only those it holds exactly, 0 to 1023), the
+  one that puts the section's median face grey value nearest the other sections'
+  (`mirror_constant`). So 12-bit values in a 16-bit file inverted as `4095 − v` keep their level.
+  `stitch_record.json` names the section with `c` (`"contrast_flipped"`). A shared case's bundle
+  keeps its planes as the file holds them (the replay finds the flip again) and its stitched-volume
+  parts as the stitch read them.
 * **A model must be drawn on its paired volume.** An IMOD model is refused when its Z convention is
   the old one (flag bit 10), when it was saved flipped, when its `MINX` record shows another pixel
   size (>1%), rotation (>0.01°) or subvolume offset (>0.01 voxel), and next to an Amira volume. The
@@ -217,7 +214,7 @@ open correctly either way.
 Limits: Amira's row order for TIFF is not checked (an Amira graph on a TIFF stack gets a note);
 a stack whose sections are all inverted is not noticed (the contrast check compares each section
 with the majority); floating-point data with negative values was checked on one altered demo
-copy (EXP-022), signed integer data was not. Measured on the curated stack in EXP-011; the
+copy (EXP-022), signed integer data was not. Measured in EXP-011; the
 binary graph, the ASCII slabs and `--force-pixel-size` in EXP-012.
 
 ## Method
@@ -333,9 +330,12 @@ under 64 pixels, or without faces, is placed by the ends alone.
   max(joins, 0) / JOINS_LIMIT + max(z, 0) / PICTURES_LIMIT ≥ 1        JOINS_LIMIT = 61, PICTURES_LIMIT = 22
   ```
 
-  Each limit is twice the highest value on faces that cannot match (EXP-026): for the joins 2,485
-  pairs (whole faces with one of them mirrored, small dense windows of them, made faces), for the
-  pictures the 101 mirrored pairs. This is `Placement.score`; `Placement.placed` says whether it reaches 1.
+  Each limit is twice the highest value on faces that cannot match (EXP-026): for the joins whole
+  faces with one of them mirrored, small dense windows of them, and made faces; for the pictures
+  the mirrored faces. This is `Placement.score`; `Placement.placed` says whether it reaches 1. On an
+  artificial cut (`tests/cut_maker.py`; 200 microtubules cross, noisy pictures) the score is 21.2
+  with everything, 0.57 with 8 microtubules alone, 0.62 with the pictures alone, 1.25 with these
+  two together, and 0.17 with the upper section mirrored.
 
 A cut that is **not placed** keeps the rotation and shift of its best candidate, without a stretch.
 It gets no joins, no warp and no image fill.
@@ -365,6 +365,21 @@ log odds =  ln t₄(offset; σ(depth), slack) + ln halfnormal(turn; τ)         
 * The joins are the one-to-one set of pairs with the largest summed log odds
   (`linear_sum_assignment`), only pairs above 0, so an end stays unmatched unless joining it is more
   likely than not.
+
+Five pairs of the same artificial cut (200 Å missing, a turned, stretched and bent upper section, 60
+unrelated ends a face), with the log odds split into the offset with the density of ends, the turn,
+and the depth. *Offset* is what is left after the seam step and the field:
+
+| Pair | Apart as placed | Offset | Turn | Offset, density | Turn | Depth | Log odds | Best alternative | Lead |
+|---|---|---|---|---|---|---|---|---|---|
+| ordinary | 230 Å | 72 Å | 3° | 3.7 | 2.2 | 1.2 | 7.1 | 0 | 7.1, sure |
+| leaning 68° | 2,014 Å | 9 Å | 3° | 4.6 | 2.2 | −0.2 | 6.6 | 0 | 6.6, sure |
+| near, but turning | 91 Å | 106 Å | 17° | 1.8 | −0.6 | 1.2 | 2.3 | 0 | 2.3, level 3 |
+| with a rival | 160 Å | 153 Å | 5° | 0.4 | 1.7 | 1.2 | 3.4 | 2.2 | 1.2, level 2 |
+| a real end, its best candidate | 387 Å | 445 Å | 12° | −5.3 | 0.7 | 1.2 | −3.3 | – | no join |
+
+The program finds `g` = 193 Å and `b` = 1.01 there, and all 200 right pairs: 196 sure, 4 possible, none
+wrong.
 
 **Sure and possible.** A join's **lead** is its log odds less those of the best alternative: another
 partner of either end, or no join (0).
@@ -646,9 +661,9 @@ group `Joins`; `PossibleJoin` is the number the report and the record use. The l
   record), but no empty slices are put in, so a slanted microtubule makes a small step at each cut
   and the stitched volume is thinner than the specimen was.
 * **A level is a rank, not a probability.**
-* **Crossing joins are not looked for.** Two sure joins of parallel neighbours could swap partners;
-  found so far: 90 crossing pairs among 44,915 sure joins, 43 of them between nearly parallel
-  microtubules; not judged by eye.
+* **Crossing joins are not looked for.** Two sure joins of parallel neighbours could swap partners; none
+  that do were found (EXP-026). Joins that cross only when seen from above are no fault: microtubules
+  at different heights do. A whole bundle joined one microtubule further along would not be noticed.
 * **The warp of the sure joins has no fold guard** (step 5).
 * **One section without a graph makes the whole run image-only**, and one without a volume leaves
   out the pictures, the image fill and the stitched volume for all.
@@ -657,20 +672,19 @@ group `Joins`; `PossibleJoin` is the number the report and the record use. The l
 
 Measured with version 1.20.0 (EXP-026):
 
-| Test | Sure joins | With the possible joins |
+| Stacks whose joins a person checked one by one | Sure joins | With the possible joins |
 |---|---|---|
-| Curated stack: five sections, an expert-reviewed Amira Serial Section Aligner stitch, 1,226 joins | recall 0.944, precision 0.923, wrong partner 0 | recall 0.980, precision 0.910, wrong partner 2 |
-| *C. elegans* stack: five sections, few microtubules, joins judged one by one, 179 joins | right 141, wrong 0 | right 165, wrong 3 |
+| many microtubules cross | recall 0.94, precision 0.92, no wrong partner | recall 0.98, precision 0.91, a wrong partner in under 1% |
+| few microtubules cross | recall 0.79, none wrong | recall 0.92, 2% wrong |
 
-What lowers the precision on the curated stack is 96 sure joins at ends for which the truth names no
+What lowers the precision on the first stack is sure joins at ends for which the truth names no
 partner: they are not known to be wrong.
 
 | Placement | Result |
 |---|---|
-| real cuts of eight stacks placed | 99 of 101 |
-| the same without images | 91 of 101 |
-| exchanged or turned-over pairs of faces, which cannot match, placed | 0 of 146 |
-| fitted missing height `g`, 94 cuts with a field | median 145 Å, nine cuts in ten from −10 to 332 Å, largest 453 Å |
+| real cuts placed | 98% |
+| the same without images | 90% |
+| exchanged or turned-over pairs of faces, which cannot match, placed | none |
 
 The scores of earlier versions are in `CHANGELOG.md`.
 
@@ -791,9 +805,8 @@ captured, budgeted and replayed: [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md) (*Sharing 
   (`possible_ends`), 4 what the density step reads (`density`). The manifest counts them under
   `full_boxes`.
 * **Cost.** The volume, the graphs and the record are the same bytes with and without `--share`
-  (EXP-021). Bundle sizes on the four test stacks: 0.8, 1.8, 0.8 and 7.0 GB;
-  extra time: about a third (FemalePN 241 → 314 s, Monopoles 524 → 706 s); all four
-  bundles replay to the same bytes.
+  (EXP-021). A bundle has one to several gigabytes, and the run takes about a third longer. The
+  bundles of our test stacks replay to the same bytes.
 
 **`pandorica replay BUNDLE OUTPUT [--json]`** reruns a bundle with its own settings and prints a
 `replay` panel: the verdict (`same as the bundle`, or what differs), the check file, the report and
@@ -848,20 +861,19 @@ pandorica bench ~/cases               # writes ~/cases/bench_<version>_<date>_<t
 pandorica bench ~/cases --against ~/cases/bench_<earlier version>_<date>_<time>
 ```
 
-**The stitched-box builder** (`share/stitched.py`):
-`StitchedView(geometry, source).render(lo, hi, lenient=False)` gives any box of the stitched volume
-from full-resolution section boxes (a bundle's `full` arrays, `bundle_source`, or real volumes,
-`volume_source`) through the export's own per-slice step (`_warp_window`, shared with
-`_warp_volume_zblend`). A box around an end takes about 0.5–0.7 s on the curated stack; on the largest
-test stack (4,096-pixel sections) the first box in a section takes about 5 s and the next ones near
-it under 1 s, because the builder keeps the inverse warp of every slice it works out, up to
+**The stitched-box builder** (`share/stitched.py`): `StitchedView(geometry, source).render(lo, hi,
+lenient=False)` gives any box of the stitched volume from full-resolution section boxes (a bundle's
+`full` arrays, `bundle_source`, or real volumes, `volume_source`) through the export's own per-slice
+step (`_warp_window`, shared with `_warp_volume_zblend`). A box around an end takes under a second;
+on very large sections the first box in a section takes a few seconds and the next ones near it
+under 1 s, because the builder keeps the inverse warp of every slice it works out, up to
 `FIELD_CACHE_BYTES` (256 MiB) a section, and always every `KEEP_EVERY`-th (16th). It is exact on the
 machine and linear-algebra library that made the bundle: against a volume written on the processor
 (`--no-use-gpu`) 0 of 8.76 million voxels differ (macOS, Accelerate); against one written on the
 graphics processor, voxels differ by at most one grey level (the card truncates where the processor
 rounds). With OpenBLAS the tests check at most one grey level in at most 0.1 % of voxels. Strict, a
-voxel the source lacks raises `MissingBundleData`; `lenient=True` fills it with 0
-and returns a coverage mask.
+voxel the source lacks raises `MissingBundleData`; `lenient=True` fills it with 0 and returns a
+coverage mask.
 
 ## Module map
 

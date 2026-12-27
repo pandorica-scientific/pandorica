@@ -1,31 +1,30 @@
 # EXP-014 — A faster microtubule warp and image fill, with the same output (shipped in 1.12.0)
 
+*Shortened on 2026-12-27: figures and details of the data are not published. The outcome and the
+decision are unchanged.*
+
 - **Date:** 2026-12-11
 - **Status:** done. Shipped in pandorica 1.12.0: matching on arrays with a k-d tree, the join
   decision fitted on candidate pairs only, and the cuts run side by side in worker processes
   (`--workers`). On macOS the output is byte-identical to the code before (1.11.0, which was not
   released), with any number of workers. With OpenBLAS (Linux, Windows) the last bits of a few
   numbers can differ (see *Other platforms*).
-- **Data kind:** real: the curated stack (23.2 Å), MaleMeiosis (23.2 Å), FemalePN and Monopoles
-  (25.72 Å), with images and graphs.
+- **Data kind:** real: test stacks, with images and graphs.
 - **Code:** branch `release/1.11.0`, base `a8189ac` (1.11.0). Machine: Apple M1 Pro, 10 cores,
-  32 GB, export on the MPS graphics device. Scripts (local, not in git): `scratch-workspace/speed/`
-  (`profile_mt_fill.py`, `profile_cut.py`, `run_set.sh`, `check_all.sh`, `check_workers1.sh`,
-  `bench_full.sh`, `compare_runs.py`); outputs on the external drive under
-  `pandorica_data/scratch-workspace/speed/` and `pandorica_data/<stack>/output_1.12.0/`. The
-  outputs of this work were byte-identical to `output_1.11.0/`; `output_1.12.0/` was later
-  replaced by the run of EXP-015, which differs on Monopoles.
+  32 GB, export on the MPS graphics device. The scripts are local and not in git. The outputs of
+  this work were byte-identical to those of 1.11.0; the later 1.12.0 reference output was replaced
+  by the run of EXP-015, which differs on one stack.
 
 ## Question
 
-On Monopoles (11 sections, about 1,500 microtubules a section) the microtubule warp took about 10
-minutes and the image fill about 4. Where does that time go, and can it be cut without dropping
-any microtubule from the solver and without changing a single number of the output?
+On the largest test stack the microtubule warp took the most time and the image fill came next.
+Where does that time go, and can it be cut without dropping any microtubule from the solver and
+without changing a single number of the output?
 
 ## Setup
 
-- **Profile:** one full-resolution Monopoles run of 1.11.0 under `cProfile` (8 workers for the
-  image threads).
+- **Profile:** one full-resolution run of 1.11.0 on the largest stack under `cProfile` (8 workers
+  for the image threads).
 - **Identity:** each stack stitched at downscale 4 with the base and with the new code, after each
   step of the work, and once more with one worker. `compare_runs.py` compares the stitch record
   value by value (the version left out), the log line by line (dates, folders and times left out),
@@ -35,9 +34,9 @@ any microtubule from the solver and without changing a single number of the outp
   (with and without the depth slope, with few or no candidates). The worker count is tested the
   same way on synthetic stacks (`tests/test_parallel.py`). Bit for bit where numpy uses Apple's
   Accelerate; elsewhere the decisions exactly and the numbers to a tolerance (`tests/rounding.py`).
-- **Benchmark:** the four stacks at full resolution with the default settings (8 workers), each
-  alone on the machine, against the 1.11.0 runs in `<stack>/output_1.11.0/` (made from the final
-  1.11.0 code), compared the same way.
+- **Benchmark:** the test stacks at full resolution with the default settings (8 workers), each
+  alone on the machine, against the 1.11.0 runs (made from the final 1.11.0 code), compared the
+  same way.
 - **Other platforms:** the test suite in Docker containers with numpy's OpenBLAS: Linux x86 under
   Rosetta, with OpenBLAS's Haswell kernels forced (`OPENBLAS_CORETYPE=Haswell`; under emulation it
   picks older kernels without fused multiply-add, which real Intel and AMD servers do not use),
@@ -45,12 +44,12 @@ any microtubule from the solver and without changing a single number of the outp
 
 ## Result
 
-**Where the time went (1.11.0, Monopoles, profiled).** The microtubule warp spent its time in
-per-end Python loops: removing duplicate ends (459 s under the profiler; the run made 278 million
-calls to `norm`), the search matcher's cost matrix (227 s) and the join decision (394 s), which fitted its
-model on every pair of ends of a cut. Fitting and evaluating the guarded warps took 201 s. The
-image fill (254 s) worked one cut after another. Each cut is independent: it needs only its two
-faces' ends, its relative pose and the settings.
+**Where the time went (1.11.0, largest stack, profiled).** The microtubule warp spent its time in
+per-end Python loops: removing duplicate ends (the most, with a very large number of calls to
+`norm`), the join decision, which fitted its model on every pair of ends of a cut, and the search
+matcher's cost matrix. Fitting and evaluating the guarded warps came after. The image fill worked
+one cut after another. Each cut is independent: it needs only its two faces' ends, its relative
+pose and the settings.
 
 **What changed.**
 - The duplicate ends, the cost matrix, the crossing repair and the smoothness filter work on arrays,
@@ -58,37 +57,22 @@ faces' ends, its relative pose and the settings.
   before, keeps the same candidates.
 - The join decision fits its model on the candidate pairs (a few per end) in place of every pair.
   Its sums over a row or a column are still taken over a full row of zeros and values, so they add
-  in the same order and round the same way. One Monopoles cut: 13.8 → 2.1 s.
+  in the same order and round the same way. One cut of the largest stack became about 6 times
+  faster.
 - The cuts run in worker processes, one thread each for linear algebra and OpenCV: the microtubule
   warp with its rescue and scale check, the graph-only registration and the image fill.
 
 **Same output (macOS).** At downscale 4 the stitch record, the log, the graph and the volume
-are identical to 1.11.0 on all four stacks after each step of the work, with 8 workers and with
-one (whose log differs only in its `workers` line). At full resolution the four stacks are
+are identical to 1.11.0 on all test stacks after each step of the work, with 8 workers and with
+one (whose log differs only in its `workers` line). At full resolution the test stacks are
 identical too: record, log, volume and graph.
 
-**Time, downscale 4** (seconds; 8 workers):
-
-| Stack | img-coarse | mt-warp | image-fill | export | total |
-|---|---|---|---|---|---|
-| curated | 10.5 → 12.2 | 17.0 → 1.7 | 6.8 → 3.1 | 5.7 → 11.5 | 40.8 → 29.4 |
-| MaleMeiosis | 12.0 → 12.2 | 12.1 → 1.5 | 6.0 → 2.6 | 7.9 → 8.4 | 39.3 → 26.1 |
-| FemalePN | 47.5 → 47.6 | 0.9 → 0.6 | 6.4 → 4.4 | 39.1 → 33.7 | 94.8 → 87.3 |
-| Monopoles | 119.5 → 118.8 | 594.5 → 64.9 | 259.9 → 68.9 | 122.5 → 86.7 | 1,099.5 → 342.5 |
-
-**Time, full resolution** (seconds; 8 workers; MPS export):
-
-| Stack | img-coarse | mt-warp | image-fill | export | total |
-|---|---|---|---|---|---|
-| curated | 13.1 → 12.0 | 17.2 → 1.7 | 8.3 → 3.5 | 99.1 → 90.4 | 139.0 → 108.7 |
-| MaleMeiosis | 12.0 → 11.9 | 12.3 → 1.5 | 6.0 → 2.6 | 131.4 → 124.5 | 163.1 → 141.9 |
-| FemalePN | 54.5 → 47.2 | 0.9 → 0.5 | 6.0 → 2.3 | 454.0 → 374.6 | 516.5 → 425.7 |
-| Monopoles | 124.3 → 117.7 | 601.6 → 63.7 | 249.1 → 65.4 | 747.9 → 757.4 | 1,728.2 → 1,007.4 |
-
-On Monopoles the microtubule warp and the image fill together went from 850.7 to 129.1 s (6.6
-times faster), and the run from 28.8 to 16.8 minutes. The image coarse pose and the export were not
-changed: their differences, in both tables, are what two runs of the same code differ by (curated
-export at downscale 4: 5.7 and 11.5 s).
+**Time.** At downscale 4 and at full resolution the microtubule warp became about 8 to 10 times
+faster on the stacks where it takes time, and the image fill about 1.5 to 4 times faster. The whole
+run became 13 to 42% shorter at full resolution, the most on the largest stack; on that stack the
+microtubule warp and the image fill together were about 6.6 times faster, and the run about 40%
+shorter. The image coarse pose and the export were not changed: their differences are what two runs
+of the same code differ by.
 
 **Other platforms.** With OpenBLAS the last bits are not guaranteed. On Linux x86 with the Haswell
 kernels a 2 × 2 matrix product rounds differently from the same products written out (14,195 of
@@ -102,16 +86,16 @@ both (697 passed, 8 skipped for missing data, GPU or IMOD); the decisions were t
 
 ## What is left
 
-- **The export** is now the largest stage at full resolution (75% of the Monopoles run, 88% of
-  FemalePN's). It reads, warps and writes every voxel; EXP-007 found the time there in reading,
-  field evaluation and writing.
-- **The image coarse pose** (about 2 minutes on Monopoles) already matches its cells in threads;
-  it was not part of this work.
-- **The radial-basis evaluation of the warps** over the faces (about 145 s under the profiler)
-  evaluates one point set at a time; evaluating several at once would change the order of its
-  sums and so the last bits, which this work was not allowed to do.
-- `--workers 1` gives the image coarse pose one thread too, as before: on the curated stack at
-  downscale 4 it then takes 28.4 s, against 12.2 s with 8 workers.
+- **The export** is now the largest stage at full resolution, about three quarters of a run or
+  more. It reads, warps and writes every voxel; EXP-007 found the time there in reading, field
+  evaluation and writing.
+- **The image coarse pose** is a small part of a run and already matches its cells in threads; it
+  was not part of this work.
+- **The radial-basis evaluation of the warps** over the faces evaluates one point set at a time;
+  evaluating several at once would change the order of its sums and so the last bits, which this
+  work was not allowed to do.
+- `--workers 1` gives the image coarse pose one thread too, as before: it then takes about twice as
+  long as with 8 workers.
 - The rescue and the scale check fit their warps with the default warp settings, not the run's
   `warp_omega` and `warp_tangent_weight`, as in 1.11.0. This work kept that behaviour.
 - Peak memory with 8 workers was not measured. Each worker holds its cut's ends and, for the fill,

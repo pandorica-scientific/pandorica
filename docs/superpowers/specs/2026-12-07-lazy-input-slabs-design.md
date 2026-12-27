@@ -1,6 +1,8 @@
 # Lazy input slabs (1.9.0, item 1 of 3)
 
 - **Date:** 2026-12-07
+- Edited on 2026-12-27: figures and details of the data are not published; the design is
+  unchanged.
 - **Release:** 1.9.0. Order agreed with Robert: lazy input slabs, then multi-section join
   decision, then flagged interfaces. Canvas efficiency is skipped (the disk half is impossible
   with a dense Amira `.am`; the warp-time half stays possible later, in the same export loop).
@@ -38,11 +40,11 @@ really saves, and show it does not change the predictions.
 
 - Any change to the stitch result: poses, joins, warps, the stitched volume or the stitched
   graph.
-- A slower stitch on the usual data (binary volumes on the external drive).
+- A slower stitch on the usual data (binary volumes).
 
 ## Non-goals
 
-- ASCII volumes: still loaded whole, as today (all 26 volumes on the drive are binary). They
+- ASCII volumes: still loaded whole, as today (all volumes of the test stacks are binary). They
   go through the same interface, so callers do not care.
 - The napari plugin's volume loading.
 - Canvas size (skipped item).
@@ -77,13 +79,12 @@ really saves, and show it does not change the predictions.
 1. **Repeatability first.** Run 1.8.1 twice on the same input and confirm the outputs are
    byte-identical. The default warp device is auto (MPS on this Mac); if the GPU warp is not
    bit-repeatable, compare on CPU (`--no-use-gpu`) and compare the GPU volume with a tolerance.
-2. **No change to predictions.** On FemalePN at full resolution and on the curated stack:
-   `stitch_record.json`, the stitched graph and the stitched volume checksum match 1.8.1;
-   `pandorica score` on the curated truth stays at F1 0.937 (image path).
-3. **What it saves.** Peak resident memory sampled through each run, with the stage
-   (coarse, image-fill, export) read from the log timestamps, and wall time; 1.8.1 against the
-   new code on the same machine (32 GB Mac), outputs on the external drive.
-   Written up as an experiment note (EXP-007) whatever the result.
+2. **No change to predictions.** On a test stack at full resolution and on the checked stack:
+   `stitch_record.json`, the stitched graph and the stitched volume checksum match 1.8.1; `pandorica
+   score` on the checked stack stays at F1 0.937 (image path).
+3. **What it saves.** Peak resident memory sampled through each run, with the stage (coarse,
+   image-fill, export) read from the log timestamps, and wall time; 1.8.1 against the new code on
+   the same machine (32 GB Mac). Written up as an experiment note (EXP-007) whatever the result.
 4. Unit tests: the lazy volume equals the whole-array read for every index and slice form,
    with and without downscale, for `byte`, `sbyte` and `float`; ASCII falls back to a whole
    read.
@@ -93,8 +94,8 @@ really saves, and show it does not change the predictions.
 Robert (2026-12-07): "test 2 as 4 and then implement if all pass" — read as: try the warp-time
 half of the canvas item under the same two conditions, and keep it only if both pass.
 
-- Today every section is warped over the whole canvas `Hc × Wc`; on the 1.6.0 outputs a
-  section fills 82% (Monopoles), 73% (curated), 72% (FemalePN) and 48% (MaleMeiosis) of it.
+- Today every section is warped over the whole canvas `Hc × Wc`; on the 1.6.0 outputs of
+  the test stacks a section fills only part of it, on some stacks less than half.
 - Change: per section, warp only the canvas window that can receive a non-zero voxel, and write
   zeros elsewhere. The window is the section's posed frame (corners through its canvas pose),
   widened by the largest node displacement of its bottom and top fields (the inverse field is

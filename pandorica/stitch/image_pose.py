@@ -52,15 +52,14 @@ _MIN_CELLS = 12  # and at least this many correspondences, for a stable fit
 
 # Anisotropic/shear refine (image_only_poses): once the angle is locked, a small-window
 # block-match + affine RANSAC recovers a per-interface (sx, sy)/shear the rigid fit cannot.
-# On real EM faces:
-# the fit returns ~identity on isotropic data (0.07% spurious aniso over a 10-section
-# chain) and recovers a planted aniso to <0.5% with a small window; a large window biases
-# the magnitude ~+5pp (within-window deformation). So we use a SMALL window here and commit
+# On real EM faces the fit returns ~identity on isotropic data (0.07% spurious aniso over a
+# chain of sections) and recovers a planted aniso to <0.5% with a small window; a large window
+# biases the magnitude ~+5pp (within-window deformation). So we use a SMALL window here and commit
 # the affine only when the residual stretch clears a gate (else keep the validated rigid).
 _AFFINE_HALF = 20  # small match window: minimises within-window-deformation aniso bias
 _ANISO_GATE = 0.02  # commit aniso/shear only if max(sx,sy)/min(sx,sy)-1 exceeds this
-# The fitted affine is committed as it is, not clamped: real sections differ in area by up
-# to 17% (FemalePN, measured alike by this fit and by the microtubule joins). A stretch far
+# The fitted affine is committed as it is, not clamped: real sections can differ in area by
+# more than a tenth (measured alike by this fit and by the microtubule joins). A stretch far
 # beyond that (outside _STRETCH_BAND per axis or in area) is an overfit: the rigid pose is kept
 # and the interface is flagged.
 _STRETCH_BAND = (0.75, 1.33)
@@ -210,9 +209,9 @@ def _ransac_affine(
     The number of samples adapts: after each new best model it is set to the standard
     RANSAC count ``log(1 − success) / log(1 − w³)``, where ``w`` is the sampling
     probability of the best model's inliers, and ``iters`` caps it. On real EM faces
-    only 11–14 % of these block matches are right, so a sample is all-inlier ~0.2 % of
-    the time; a fixed 300 tries often found none and the fitted stretch then depended
-    on the seed (0.85–1.15 on one Monopoles interface).
+    as few as one in eight of these block matches may be right, so a sample is all-inlier
+    ~0.2 % of the time; a fixed 300 tries often found none and the fitted stretch then
+    depended on the seed.
 
     :return: ``(A, t, inlier_mask)``.
     """

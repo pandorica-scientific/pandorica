@@ -38,7 +38,7 @@ def _sec(i, px):
     )
 
 
-def _flat_faces(n, size=512, px=102.88):
+def _flat_faces(n, size=512, px=104.0):
     """``n`` flat faces of ``size`` pixels: a 2048-pixel image at projection downscale 4."""
     return [(np.zeros((size, size), np.float32), np.zeros((size, size), np.float32), px)] * n
 
@@ -51,7 +51,7 @@ def _no_matches():
     "px, want",  # (proj_downscale, n_slices, half, search, mask_radius_px)
     [
         (23.2, (4, 10, 64, 64, 24)),
-        (25.72, (4, 9, 58, 58, 22)),
+        (26.0, (4, 9, 57, 57, 21)),
         (4.0, (23, 58, 65, 65, 24)),
         (1000.0, (1, 1, 8, 8, 2)),  # very coarse pixels: the lower bounds
         (None, (4, 10, 64, 64, 24)),
@@ -64,20 +64,20 @@ def test_fill_settings_follow_the_pixel_size(px, want):
 
 
 def test_fill_settings_keep_explicit_values():
-    s = iw.fill_settings(25.72, half=64, mask_radius_px=0)
-    assert (s.half, s.search, s.mask_radius_px) == (64, 58, 0)
+    s = iw.fill_settings(26.0, half=64, mask_radius_px=0)
+    assert (s.half, s.search, s.mask_radius_px) == (64, 57, 0)
 
 
 def test_fill_settings_describe_names_the_values():
-    text = iw.fill_settings(25.72).describe()
-    for part in ("102.9 Å", "downscale 4", "25.72 Å", "9 slices", "58", "22", "16 x 16"):
+    text = iw.fill_settings(26.0).describe()
+    for part in ("104.0 Å", "downscale 4", "26 Å", "9 slices", "57", "21", "16 x 16"):
         assert part in text, part
 
 
 @pytest.mark.parametrize(
     "sizes, want, note",
     [
-        ((25.72, 26.5), 25.72, "26.5"),  # sections that differ: the first, the other noted
+        ((26.0, 27.0), 26.0, "27"),  # sections that differ: the first, the other noted
         ((23.2, 23.25), 23.2, None),  # agreeing sections: no note
         ((1.0, 1.0), None, "no calibrated pixel size"),  # placeholders only
         ((23.2, 1.0), 23.2, "s1"),  # a placeholder is skipped and named
@@ -111,11 +111,11 @@ def test_image_fill_uses_the_scaled_settings(monkeypatch):
     monkeypatch.setattr(iw, "_faces", faces)
     monkeypatch.setattr(iw, "_mt_mask", mask)
     monkeypatch.setattr(iw, "block_match", match)
-    ds = Dataset(folder=".", sections=[_sec(0, 25.72), _sec(1, 25.72)])
+    ds = Dataset(folder=".", sections=[_sec(0, 26.0), _sec(1, 26.0)])
     res = iw.image_residual_warps(ds, [IDENTITY] * 2)
-    assert seen["faces"] == (9, 4) and seen["mask"] == 22
-    assert (seen["half"], seen["search"], seen["grid"]) == (58, 58, 16)
-    assert res.settings.half == 58 and len(res.warps) == 1
+    assert seen["faces"] == (9, 4) and seen["mask"] == 21
+    assert (seen["half"], seen["search"], seen["grid"]) == (57, 57, 16)
+    assert res.settings.half == 57 and len(res.warps) == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -343,9 +343,9 @@ def test_disagreeing_matches_collinear_uniform_shift():
 
 def test_fill_settings_match_tolerance():
     assert iw.fill_settings(23.2).match_tolerance == 2.0
-    assert iw.fill_settings(25.72).match_tolerance == pytest.approx(2 * 92.8 / 102.88)
+    assert iw.fill_settings(26.0).match_tolerance == pytest.approx(2 * 92.8 / 104.0)
     assert iw.fill_settings(None).match_tolerance == 2.0
-    assert "match tolerance 1.8 pixels" in iw.fill_settings(25.72).describe()
+    assert "match tolerance 1.8 pixels" in iw.fill_settings(26.0).describe()
 
 
 # --------------------------------------------------------------------------- #
@@ -392,7 +392,7 @@ def test_image_fill_drops_disagreeing_matches_before_the_fit(monkeypatch):
     assert calls == [{**want, "threshold": 3.0}]
     src, _, _ = _matches_with_a_false_one()
     first = fits[0][0]
-    pxf = 102.88  # the face pixels of _flat_faces
+    pxf = 104.0  # the face pixels of _flat_faces
     assert np.any(np.all(np.isclose(first, src[13] * pxf), axis=1))
     assert len(first) == 35 and not np.any(np.all(np.isclose(first, src[14] * pxf), axis=1))
     assert res.details[0].kept == 35 and res.details[0].dropped == 1
@@ -417,7 +417,7 @@ def test_image_fill_takes_rho_from_the_matches(monkeypatch):
     kept = np.delete(src, 14, axis=0)
     from pandorica.stitch.geometry import median_nn_spacing
 
-    assert fits[0][1]["rho"] == pytest.approx(median_nn_spacing(kept) * 102.88)
+    assert fits[0][1]["rho"] == pytest.approx(median_nn_spacing(kept) * 104.0)
 
 
 def test_match_rho_ignores_near_copies():

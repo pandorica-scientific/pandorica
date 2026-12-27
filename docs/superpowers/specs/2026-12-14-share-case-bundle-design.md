@@ -1,8 +1,10 @@
 # Sharing a case: `pandorica stitch --share`, replay and bench — design
 
+Edited on 2026-12-27: figures and details of the data are not published; the design is unchanged.
+
 Robert asked on 2026-12-13 and 2026-12-14 whether the run's output (the log, the record, the
 page; `--dev` only mirrors the log to the terminal) lets us find what went wrong in a user's run
-and improve the stitcher, given that users cannot send 7–13 GB of volumes per case. The answer
+and improve the stitcher, given that users cannot send gigabytes of volumes per case. The answer
 was: it shows *where* a run went wrong, not *why*, and it cannot be rerun. He then approved
 building, as **1.15.0**, on the branch `release/1.14.0` (1.14.1 is not merged yet):
 
@@ -13,9 +15,9 @@ building, as **1.15.0**, on the branch `release/1.14.0` (1.14.1 is not merged ye
   form;
 - everything proposed to make a bundle useful: a recorder of what the run reads, the bundle
   writer, a stand-in volume that serves only what the bundle holds, a builder of stitched-volume
-  boxes from section boxes, a check on our four stacks, and a bench runner;
+  boxes from section boxes, a check on our test stacks, and a bench runner;
 - the extra data he agreed to: boxes of ±1000 Å around every unconnected end near a seam (the
-  crop his seam inspector shows), so a bundle can be marked the way he marked FemalePN.
+  crop his seam inspector shows), so a bundle can be marked the way he marked a test stack.
 
 His words, kept: "Just --share would be enough"; the terms "smaller just a main part about
 sharing data and that this not constitute to software ownership"; "This will be display in
@@ -28,7 +30,7 @@ documentation, commit and push same branch".
 - Every improvement so far (EXP-009 to EXP-019) came from rerunning the stitch on the inputs
   and comparing with a truth. A user's log cannot be rerun.
 - Users cannot send their volumes. But the stitch reads little of them: the image steps read the
-  two faces of each cut at half or quarter resolution, the joins depend on the graphs (1.5–34 MB),
+  two faces of each cut at half or quarter resolution, the joins depend on the graphs (megabytes),
   and judging a join needs only the image near each end.
 - A case we can rerun becomes a regression test, the way the curated stack is today.
 
@@ -51,7 +53,7 @@ documentation, commit and push same branch".
 ## Non-goals
 
 - Sending anything. The user uploads the zip by hand, through the form.
-- Whole faces at full resolution (1.3–3.4 GB more; Robert chose no). Microtubules the tracing
+- Whole faces at full resolution (several gigabytes more; Robert chose no). Microtubules the tracing
   missed on both sides of a cut stay out of reach.
 - Writing the stitched volume in a replay: the bundle cannot hold it.
 - Asking for consent without a terminal (a cluster job script, a pipeline): that run goes on
@@ -75,9 +77,9 @@ documentation, commit and push same branch".
    the seam pictures and the density boxes are today). Extra cost: writing the zip. The
    byte-identical rerun proves the bundle complete.
 2. **A separate command after the run** (`pandorica share OUT`). Leaves the stitch untouched but
-   reads the volumes a second time (about 30,000 scattered boxes on Monopoles, about 6 minutes on
-   a spinning disk at 11 ms a read), cannot know what the run read, and the consent belongs to the
-   run.
+   reads the volumes a second time (tens of thousands of scattered boxes on a large stack, minutes
+   on a spinning disk at 11 ms a read), cannot know what the run read, and the consent belongs to
+   the run.
 3. **Work out the pieces in advance** from the graphs and poses, without a recorder. Same reads
    as 1, but completeness rests on a prediction; a later change that reads a new region breaks
    the rerun silently until the check catches it.
@@ -132,7 +134,7 @@ has no annotation, so it is not a command-line option (`_is_exposable`).
   The first paragraph was corrected in the final review, before release: the preview said
   "small parts of your images near each cut" and "Your full volumes are not included", but a
   bundle holds a quarter-resolution copy of every section, the slices the image steps read and
-  full-resolution boxes that on a dense real stack came to 6.9 GB of a 13 GB volume. Version 1
+  full-resolution boxes that on a dense real stack came to about half of the volume. Version 1
   had never been shown to anyone, so it stays version 1. The `--share` help and the bundle's
   `README.txt` list the same pieces.
 - Below the panel: `  Agree and save the bundle? Type y or yes, or n or no: `. The answer is
@@ -159,12 +161,12 @@ link.
 
 ```
 bundle   <out>/pandorica_case_2026-12-14_0912.zip
-size     312 MB
+size     300 MB
 upload   the upload form is open in your browser
 ```
 
 The size is in whole megabytes below 1 GB and in gigabytes with one decimal from 1 GB up
-(`size     7.7 GB`).
+(`size     7.5 GB`).
 
 The browser is opened by `pandorica.share.browser.open_form(url) -> bool` only on a desktop:
 macOS and Windows unless the session is over SSH (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`
@@ -311,7 +313,7 @@ lenient=False) -> ndarray` gives a box of the stitched volume:
 
 - It uses the export's own code, not a copy: the per-slice part of `_warp_volume_zblend`
   (`stitch.py:300-356`) moves into a function the export and the builder both call, taking an
-  output window. The export's output stays byte-identical (checked on the four stacks).
+  output window. The export's output stays byte-identical (checked on the test stacks).
 - The inverse field of each slice is found as the export finds it, warm-started from the
   section's previous slice (`_SliceInverse`, `stitch.py:248-297`): the builder runs the slices of
   a section from its first in order, caching what it needs.
@@ -371,17 +373,17 @@ there is committed.
 
 ## Sizes
 
-Measured on our stacks before the build (uncompressed, uint8; scripts in
+Measured on our test stacks before the build (uncompressed, uint8; scripts in
 `scratch-workspace/bundle-sizing/`); the build measures them again (EXP-021).
 
-| Piece | FemalePN (4 cuts, 6.8 GB) | Monopoles (10 cuts, 13 GB) |
-|---|---|---|
-| `read_d2` + `read_d4` (what the image steps read) | about 185 MB | about 460 MB |
-| `quarter` (whole sections) | about 100 MB | about 200 MB |
-| `full`: every end, ±500 Å | about 20 MB | about 0.7 GB |
-| `full`: unconnected seam ends, inspector crops (361 and 6,106 ends; measured with ±1000 Å in depth, the inspector's ±1500 Å adds more) | about 0.2 GB | about 1.8 GB or more |
-| graphs, run copies, geometry, density blocks | about 20 MB | about 100 MB |
-| **total** | **about 0.5 GB** | **about 3 GB** |
+| Piece | Share of a bundle |
+|---|---|
+| `read_d2` + `read_d4` (what the image steps read) | about a third on a small stack, about a seventh on a large one |
+| `quarter` (whole sections) | about a fifth on a small stack, about a fifteenth on a large one |
+| `full`: every end, ±500 Å | a few percent on a small stack, about a quarter on a large dense one |
+| `full`: unconnected seam ends, inspector crops (measured with ±1000 Å in depth, the inspector's ±1500 Å adds more) | the largest piece: about two fifths on a small stack, more than half on a large one |
+| graphs, run copies, geometry, density blocks | a few percent |
+| **total** | **about 7% of the volume on a small sparse stack, about a quarter on a large dense one** |
 
 ## Validation
 
@@ -389,9 +391,9 @@ Measured on our stacks before the build (uncompressed, uint8; scripts in
 - An end-to-end test on a small synthetic stack: stitch with `--share` (consent passed in code),
   replay the bundle, graphs and record identical; a bundle with one plane removed fails with
   `MissingBundleData` naming it.
-- The builder against the CPU export, to the bit, on the synthetic stack and on boxes of
-  FemalePN.
-- On the four stacks (curated, MaleMeiosis, FemalePN, Monopoles), recorded as EXP-021:
+- The builder against the CPU export, to the bit, on the synthetic stack and on boxes of a
+  test stack.
+- On the test stacks, recorded as EXP-021:
   1. without `--share`: volume, graphs and record byte-identical to `output_1.14.0` (the record
      apart from `image_fill`, which 1.14.1 added), as in EXP-020;
   2. with `--share`: the same outputs byte-identical to the run without it;

@@ -5,7 +5,7 @@
 # See LICENSE for details.
 
 """
-Smoke test of the real dataset: skipped without the C.elegans dataset (``PANDORICA_TEST_DATA``).
+Smoke test of the real dataset: skipped without the dataset (``PANDORICA_TEST_DATA``).
 """
 
 import pytest

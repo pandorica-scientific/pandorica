@@ -20,7 +20,7 @@ from pandorica.stitch.report.journal import RunJournal
 from pandorica.stitch.report.resources import ResourceMonitor
 from pandorica.stitch.report.seams import SeamKeeper
 
-NAMES = ["sec09", "sec10", "sec11", "sec12", "sec13"]
+NAMES = ["sec01", "sec02", "sec03", "sec04", "sec05"]
 
 
 def _cut(k, sure=30, possible=4, placed=True):
@@ -51,7 +51,7 @@ def _image_cut(k, flagged=False):
 def _journal(cuts=None, mode="MT-based", names=NAMES):
     j = RunJournal(terminal=lambda line: None)
     j.facts.update(
-        stack="C.elegans_FemalePN",
+        stack="demo_stack",
         mode=mode,
         sections=[{"name": n, "mts": 100, "describe": "Amira"} for n in names],
         cuts=cuts if cuts is not None else [_cut(k) for k in range(len(names) - 1)],
@@ -130,7 +130,7 @@ def test_a_finished_run_shows_its_verdict_and_counts():
     assert "1 thing to check. 2 more the run checked itself." in html
     assert "4 joins across a skipped section show no microtubule in the image" in html
     assert "Match (needs 0.30)" in html
-    assert "sec09 #9 → sec11 #72" in html
+    assert "sec01 #9 → sec03 #72" in html
     assert "The run took" in html and "Page last updated at" in html
     assert 'http-equiv="refresh"' not in html
     assert "Microtubules per section" in html
@@ -145,19 +145,19 @@ def test_a_cut_not_placed_comes_first_and_is_never_called_placed():
     v = view.build_view(j, seams=_keeper(NAMES[:4]), record=rec)
     assert v["verdict"]["headline"] == "2 of 3 cuts joined."
     first, second, *_ = v["verdict"]["to_check"]
-    assert first["what"] == "sec11 → sec12: the section could not be placed"
+    assert first["what"] == "sec03 → sec04: the section could not be placed"
     assert first["where"] == (
         "Neither the microtubule ends nor the images, where there are any, show where it lies. "
         "Its position, and that of every section above it, is a guess, and no microtubule is "
         "joined across the cut."
     )
-    assert second["what"] == "sec09 → sec10: few sure joins"
+    assert second["what"] == "sec01 → sec02: few sure joins"
     assert v["cuts"][2]["state"]["text"] == "NOT PLACED"
     assert v["cuts"][2]["rotation"] == "+1.5° (a guess)"
     # Every place that names this cut says it was not placed, and none that it was.
     text = _text(render.render_page(v))
-    assert text.count("sec11 → sec12") == 2  # the verdict and the table of the cuts
-    for said in re.findall(r"sec11 → sec12.{0,60}", text):
+    assert text.count("sec03 → sec04") == 2  # the verdict and the table of the cuts
+    for said in re.findall(r"sec03 → sec04.{0,60}", text):
         assert "could not be placed" in said or "NOT PLACED" in said
     assert "aligned" not in text
 
@@ -167,7 +167,7 @@ def test_a_cut_with_few_sure_joins_is_to_check_with_its_numbers():
     v = view.build_view(_journal(cuts=cuts, names=NAMES[:3]))["verdict"]
     assert v["headline"] == "All 2 cuts joined."
     (item,) = v["to_check"]
-    assert item["what"] == "sec10 → sec11: few sure joins"
+    assert item["what"] == "sec02 → sec03: few sure joins"
     assert item["where"] == "5 sure joins and 12 possible. Look at this seam."
     assert "fewer than 8" in item["why"]
 
@@ -177,7 +177,7 @@ def test_a_placed_cut_without_a_sure_join_is_to_check():
     v = view.build_view(_journal(cuts=cuts, names=NAMES[:3]))
     assert v["verdict"]["headline"] == "1 of 2 cuts joined."
     (item,) = v["verdict"]["to_check"]
-    assert item["what"] == "sec10 → sec11: no sure join"
+    assert item["what"] == "sec02 → sec03: no sure join"
     assert item["where"].startswith("1 possible join, and no microtubule is joined across the cut.")
     assert v["cuts"][1]["state"]["text"] == "not joined"
 
@@ -292,7 +292,7 @@ def test_an_image_only_run_says_cuts_aligned_from_the_images():
     j.facts["image_fill"] = {"outcomes": ["filled", "too few matches"]}
     html = _text(_page(j, seams=_keeper(NAMES[:3])))
     assert "2 cuts aligned from the images." in html
-    assert "sec10 → sec11: the rotation comes from the images alone" in html
+    assert "sec02 → sec03: the rotation comes from the images alone" in html
     assert "at the other 1 the volume follows the rotation and shift (1 too few matches)" in html
     assert "Microtubules per section" not in html  # no graph to count in an image-only run
     assert "joins" not in html and "NOT PLACED" not in html

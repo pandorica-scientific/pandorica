@@ -24,9 +24,9 @@ step. This module looks at the volume there:
   ends on the traced ends: the first and last slabs, half a slab step from them, may be off
   the step by at most half the jump limit (rounded up).
 
-The method was measured on the four test stacks (EXP-018): with a section hidden, the path
-lies nearer the traced microtubule than the straight step does. It was measured at full
-resolution only (voxels of 23–26 Å).
+The method was measured on the test stacks (EXP-018): with a section hidden, the path lies
+nearer the traced microtubule than the straight step does. It was measured at full resolution
+only.
 
 Every box of the volume the step reads is known before the volume exists
 (:func:`density_crops`): the template windows are drawn with a fixed seed from the traced

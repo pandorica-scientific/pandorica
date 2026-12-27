@@ -1,11 +1,13 @@
 # Whole-stack join decision — design
 
 - **Date:** 2026-12-07
+- Edited on 2026-12-27: figures and details of the data are not published; the design is
+  unchanged.
 - **Release:** 1.9.0, item 3 of the roadmap ("loop-closure / multi-gap MT constraints"), reframed
   by Robert as a join-decision change.
 - **Branch:** `release/1.9.0` (item 4, lazy input slabs, is committed there as `cd55004`).
 - **Recon:** `scratch-workspace/item3/NOTES.md`, scripts and captured data in
-  `scratch-workspace/item3/`, in the repository folder and on the external drive.
+  `scratch-workspace/item3/`.
 
 ## Intent
 
@@ -18,7 +20,7 @@ it does not use today:
    one tip.
 2. **Neighbouring connections.** A join that makes it look as if neighbouring microtubules moved
    differently across the gap, or that breaks up a bundle, is suspect. Robert used this cue
-   himself in the review of 2026-12-05 ("joins that would deform neighbours are wrong").
+   himself in an earlier review: joins that would deform neighbours are wrong.
 
 Robert has no concrete example of a mix-up in pandorica's output. The measure of success is
 therefore a comparison: stitch before and after, and let Robert judge every join that changed on a
@@ -57,11 +59,11 @@ Per interface (top face of section `k` against bottom face of section `k + 1`), 
 - `stitch_sections` (`pipeline/stitcher.py`) re-runs single interfaces after the rotation rescue
   and the scale gate.
 
-Measured on the curated stack (reviewed truth, 1,332 decided joins):
-- 1,197 joins are correct and 1 has the wrong partner.
-- Swaps between two decided joins are never close calls (the smallest margin is 1.1 in log units).
-- 47 joins are close calls (margin under 2). In all of them the runner-up is an end that was left
-  unjoined, a median 1,283 Å from the chosen partner.
+Measured on the checked stack (reviewed truth):
+- About 90% of the decided joins are correct and one has the wrong partner.
+- Swaps between two decided joins are never close calls.
+- A few percent of the joins are close calls (margin under 2 in log units). In all of them the
+  runner-up is an end that was left unjoined, well apart from the chosen partner.
 
 ## Goals
 
@@ -83,18 +85,18 @@ Measured on the curated stack (reviewed truth, 1,332 decided joins):
 - **No option: one decision.** If the comparison shows the whole-stack decision is as good as
   today's or better, it replaces today's final choice of joins and becomes the only way (Robert,
   2026-12-07). The old choice stays only as an internal building block (see *Where it runs*).
-- **The comparison and the review page.** Stitch before and after on the curated stack (scored
-  against the reviewed truth), FemalePN, MaleMeiosis and Monopoles. Put every changed join on a
-  blind, shareable review page.
+- **The comparison and the review page.** Stitch before and after on the checked stack (scored
+  against the reviewed truth) and on other test stacks. Put every changed join on a blind,
+  shareable review page.
 
 ## Non-goals
 
 - Changing the alignment: the image coarse pose, the stage 1 warp search, and the frames stage 2
   decides in.
-- Hard angle or "kink" rules. On curated, 71% of the correct joins bend more than 30° at the
-  joint itself, and 25% more than 60°. The true gap is wider than the tips suggest, and tips bend
-  at the very end. Robert asked about this; it is answered in the recon notes. Smoothness enters
-  only as the fitted path term.
+- Hard angle or "kink" rules. On the checked stack most of the correct joins bend more than 30° at
+  the joint itself, and some more than 60°. The true gap is wider than the tips suggest, and tips
+  bend at the very end. Robert asked about this; it is answered in the recon notes. Smoothness
+  enters only as the fitted path term.
 - A term for bundle persistence across sections (four or more joins at once). The path and
   neighbour terms together cover part of it. Revisit only if the review shows bundle mix-ups that
   survive.
@@ -110,7 +112,7 @@ Measured on the curated stack (reviewed truth, 1,332 decided joins):
 - Changed joins that Robert judges worse more often than better. If that happens, the change does
   not ship, and the result is written up as an experiment either way.
 
-**Ship rule:** the whole-stack decision ships if the curated F1 is at least 0.937 and Robert's
+**Ship rule:** the whole-stack decision ships if the checked-stack F1 is at least 0.937 and Robert's
 review finds it right at least as often as today's decision.
 
 ## Approaches
@@ -126,17 +128,17 @@ interface at a time). It was dropped once it was clear that per-gap passes canno
 neighbour terms exactly.
 
 **Feasibility, measured** with SciPy 1.18.1 `optimize.milp` (HiGHS). The pair terms were stand-ins;
-the per-candidate scores are today's real `LR`.
+the per-candidate scores are today's real `LR`. Candidates are the pairs with `LR > −3`.
 
-| Stack | Candidates (`LR > −3`) | Pair terms | Exact solve |
-|---|---|---|---|
-| Curated, pair terms off | 2,018 | — | 0.13 s; **identical to today's 1,332 joins** |
-| Curated | 2,018 | 2,684 | 0.2–0.3 s |
-| About 3,000 ends per face (6 overlaid copies, 4 gaps) | 17,993 | 71,494 | 33–47 s |
-| 100 sections (curated cycled, chains through all 99 gaps) | 50,056 | 77,020 | 79 s |
+- On the checked stack with the pair terms off, the exact solve takes a fraction of a second and
+  gives **the same joins as today**. With the stand-in pair terms it still takes well under a
+  second.
+- Larger stacks were built from the checked stack: six overlaid copies with several gaps, and a
+  100-section stack with chains through all 99 gaps. Their candidates and pair terms were tens of
+  times as many, and the solve took from tens of seconds to about a minute and a half.
 
-Robert's largest dataset so far is 100 sections of 8k × 16k pixels with 30,000 microtubules in
-all, so about a minute is expected for the solve.
+A real stack can be much larger than the checked one, so a solve of about a minute or two is
+expected for the largest.
 
 ## Design
 
@@ -169,8 +171,8 @@ The rescue and scale gate's internal re-runs keep using the per-interface decisi
 ### Candidates
 
 Every pair with today's `LR > −3` is a candidate. That is wider than today's `LR > 0`, so the path
-and neighbour terms can rescue a weakly scored true join. On curated this gives 2,018 candidates
-for 1,332 joins. Each end is joined at most once.
+and neighbour terms can rescue a weakly scored true join. On the checked stack this gives about
+one and a half times as many candidates as joins. Each end is joined at most once.
 
 ### Path term (two joins through one piece)
 
@@ -196,8 +198,7 @@ builder's call.
 
 **Applies to:** candidate joins `a → b` and `c → d` at the same gap, with `a` and `c` within the
 neighbour radius on the reference face and `b` and `d` within it on the moving face. The radius is
-1,000 Å by default (about two typical end spacings on curated); a fixed value is acceptable, and it
-is recorded in the log.
+1,000 Å by default; a fixed value is acceptable, and it is recorded in the log.
 
 **Measurement:** the difference of their offsets, `|(Q_b − P_a) − (Q_d − P_c)|`. Neighbours that
 moved together across the gap give a small difference. A join to a neighbour's partner gives about
@@ -215,8 +216,8 @@ path term.
   joins' numbers of neighbour terms. A join's neighbour evidence then adds up to about one
   observation however dense the region. Without this, a join in a bundle with 5–10 neighbours
   would collect 5–10 terms, and the term's real weight would depend on density.
-- A join with no neighbour within the radius (common in sparse stacks such as FemalePN) gets no
-  neighbour term and keeps today's score.
+- A join with no neighbour within the radius (common in sparse stacks) gets no neighbour term and
+  keeps today's score.
 
 **Watch item:** if a whole bundle is off by one microtubule, every join agrees with its
 neighbours. Neither the shared shift nor this term can see that. Look for it in the review.
@@ -253,12 +254,12 @@ are today's, and the one-to-one choice is the same.
 
 ### Comparison and review page
 
-**Runs:** before (a frozen copy of `release/1.9.0` at `cd55004`, run as for EXP-007) and after on curated (`--downscale 2`, scored with `pandorica score`
-against `truth_reviewed_2026-12-05.json`), FemalePN, MaleMeiosis and Monopoles. On curated, also
-two ablation runs (path term only, neighbour term only), so that EXP-008 can tell their effects
-apart. Join decisions do
-not need the export, so the comparison may run without writing volumes. The page uses each stack's
-input volumes directly.
+**Runs:** before (a frozen copy of `release/1.9.0` at `cd55004`, run as for EXP-007) and after on
+the checked stack (`--downscale 2`, scored with `pandorica score` against the reviewed truth) and
+on other test stacks. On the checked stack, also two ablation runs (path term only,
+neighbour term only), so that EXP-008 can tell their effects apart. Join decisions do not need
+the export, so the comparison may run without writing volumes. The page uses each stack's input
+volumes directly.
 
 **A case** is one connected group of differing joins. Ends are linked when either decision
 joins them, and a group counts as a case if its joins differ between the two runs, including a
@@ -286,7 +287,7 @@ files, within 64 MB in all.
 page. Publish a results page that shows, for each case, which option was which, his answer and
 the score breakdown. Count, per stack, how often the stack decision was right, the per-interface
 decision was right, both were wrong, or Robert couldn't tell. Together with the
-curated score and the timings, this goes into EXP-008. The ship rule above decides from it.
+checked-stack score and the timings, this goes into EXP-008. The ship rule above decides from it.
 
 ## Verification
 
@@ -298,13 +299,13 @@ curated score and the timings, this goes into EXP-008. The ship rule above decid
 - **Path rescue.** A short piece whose own direction is ambiguous; the path term picks the smooth
   continuation.
 - **Time limit.** A forced tiny limit returns the best answer found and logs the gap.
-- **Terms off.** With both new terms switched off, curated, FemalePN and MaleMeiosis outputs are
+- **Terms off.** With both new terms switched off, the outputs of the test stacks are
   byte-identical to `cd55004`.
 - **Fallback.** A solver that raises leaves each gap's own choice and a warning in the log.
 - **Density normalisation.** A join in a made-up bundle with many neighbours gets no more total
   neighbour weight than one with a single neighbour.
-- **Speed.** The time of the whole-stack step is reported for all four stacks, and for a synthetic
-  100-section stack as in the feasibility test.
+- **Speed.** The time of the whole-stack step is reported for the test stacks, and for a
+  synthetic 100-section stack as in the feasibility test.
 
 ## Calls made after the builder check (2026-12-07)
 
@@ -319,7 +320,8 @@ curated score and the timings, this goes into EXP-008. The ship rule above decid
 4. Review cases are connected groups of changed joins, not single ends.
 5. The page stays blind. Which option was which, and the score breakdowns, appear only on a
    results page after Robert has finished.
-6. Separate switches for the path and neighbour terms, with two ablation runs on curated.
+6. Separate switches for the path and neighbour terms, with two ablation runs on the checked
+   stack.
 7. No user option (Robert): if it passes the ship rule, the whole-stack decision is the only one.
    The old per-gap choice remains only inside the alignment, as the terms-off test, and as a loud
    fallback if the solver raises.
