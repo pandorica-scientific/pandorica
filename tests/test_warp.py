@@ -82,7 +82,7 @@ def _fine_min_det_j(w, lo, hi, step=0.02):
 
 
 def test_refuses_a_fold_between_close_conflicting_correspondences():
-    # Monopoles sec09->sec10 (1.6.1): two matched ends 0.2 rho apart asked for displacements
+    # Seen on real data (1.6.1): two matched ends 0.2 rho apart asked for displacements
     # ~2 rho apart; the exact spline twisted between them and folded (det J -5.8), while the
     # 48 x 48 certificate, ~2 rho per cell, reported +0.76. The guard must see the fold
     # and smooth it away (or refuse), never accept it.

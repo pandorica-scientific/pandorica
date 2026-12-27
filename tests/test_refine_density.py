@@ -99,7 +99,7 @@ def test_shifts_keep_the_search_and_jump_limits(probe, templates):
     assert np.all(np.abs(r.offsets_A[[0, -1]]) <= end + 1e-9)
 
 
-@pytest.mark.parametrize("voxel_A, search", [(25.7, 4), (23.2, 4), (46.4, 2), (92.8, 1)])
+@pytest.mark.parametrize("voxel_A, search", [(26.0, 4), (23.2, 4), (46.4, 2), (92.8, 1)])
 def test_the_search_reach_is_the_search_distance_in_voxels(voxel_A, search):
     p = dn.Probe(ArrayVolume(np.zeros((4, 4, 4))), (0.0, 0.0, 0.0), voxel_A, S)
     assert p.search_vox == search

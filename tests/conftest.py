@@ -8,7 +8,7 @@
 Shared pytest fixtures: the real dataset's spatial graphs (``section_graphs``) and the case
 bundle's demo stack and runs (from ``tests/share_helpers.py``).
 
-Tests must run green without the C.elegans dataset (CI has no data): a test that needs it is
+Tests must run green without the real dataset (CI has no data): a test that needs it is
 marked ``@pytest.mark.data`` and skipped when it is absent. Only the dataset's spatial graphs
 are read; its multi-GB ``.rec`` volumes are never opened in tests.
 """
@@ -28,8 +28,8 @@ from tests.share_helpers import plain_case, share_demo, shared_case  # noqa: F40
 # --------------------------------------------------------------------------- #
 # Dataset discovery
 # --------------------------------------------------------------------------- #
-# sec09–13 dual-axis plastic-ET spatial graphs. Point PANDORICA_TEST_DATA at the
-# C.elegans_FemalePN folder. CI leaves it unset → data-marked tests skip cleanly.
+# Point PANDORICA_TEST_DATA at the folder of a real stack (its spatial graphs are read). CI
+# leaves it unset → data-marked tests skip cleanly.
 DATA_DIR = os.environ.get("PANDORICA_TEST_DATA", "")
 
 
@@ -37,7 +37,7 @@ def pytest_configure(config):
     """Register custom markers so unknown-marker warnings don't fail CI."""
     config.addinivalue_line(
         "markers",
-        "data: test requires the C.elegans_FemalePN dataset (skipped if absent)",
+        "data: test requires a real dataset (skipped if absent)",
     )
 
 
@@ -79,7 +79,7 @@ def _data_available() -> bool:
 
 
 def _spatial_graph_paths():
-    """Sorted sec09–13 spatial-graph .am paths (volumes are NOT touched)."""
+    """Sorted spatial-graph .am paths (volumes are NOT touched)."""
     return sorted(glob(join(DATA_DIR, "*_spatialGraph.am")))
 
 
@@ -89,7 +89,7 @@ def _spatial_graph_paths():
 @pytest.fixture(scope="session")
 def section_graphs() -> "dict[str, np.ndarray]":
     """
-    Load the sec09–13 spatial graphs as ``{section_name: [N, 4]}`` arrays of
+    Load the dataset's spatial graphs as ``{section_name: [N, 4]}`` arrays of
     ``[id, x, y, z]``. Skips the whole test if the dataset is unavailable.
 
     Loads graphs only — ``ImportDataFromAmira`` is called with the spatial-graph

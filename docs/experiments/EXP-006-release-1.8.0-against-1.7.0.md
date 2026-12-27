@@ -1,5 +1,8 @@
 # EXP-006 — Does 1.8.0 score better than 1.7.0 on the ground truth?
 
+*Shortened on 2026-12-27: figures and details of the data are not published. The outcome and the
+decision are unchanged.*
+
 - **Date:** 2026-12-07
 - **Status:** done
 - **Data kind:** real
@@ -15,59 +18,50 @@ stay the same, or get worse?
 
 Two kinds of ground truth:
 
-- **Joins:** the curated five-section stack (1,226 joins after expert review), scored with
-  `pandorica score` against `truth_reviewed_2026-12-05.json`. 1.8.0 was run with
-  `pandorica stitch` (image path: the stack with its volumes, `--downscale 2`; graph-only path: the
-  same graphs without volumes). The 1.7.0 numbers are those of EXP-004 at weight 0, the 1.7.0
-  default.
-- **Poses:** the hand-recorded poses of MaleMeiosis (4 interfaces) and Monopoles (10), which are
-  right to within 160–640 Å (EXP-005), read about their stored centre. Both versions were run as
-  `pandorica stitch` runs them (image coarse poses, then `stitch_sections` with its defaults; and
-  the graph-only path), without the export. Pose error: RMS over the moving face's ends between
-  the stitch's relative pose and the hand-recorded one. The hand poses of FemalePN are off by
-  900–3,200 Å, so FemalePN is compared with the joins decided from the hand pose instead
-  (EXP-005's reference run, before any 1.8.0 fix).
+- **Joins:** the curated stack (joins after expert review), scored with `pandorica score` against
+  the reviewed truth. 1.8.0 was run with `pandorica stitch` (image path: the stack with its volumes,
+  `--downscale 2`; graph-only path: the same graphs without volumes). The 1.7.0 numbers are those of
+  EXP-004 at weight 0, the 1.7.0 default.
+- **Poses:** the hand-recorded poses of two test stacks, which are right to within a few hundred
+  ångströms (EXP-005), read about their stored centre. Both versions were run as `pandorica stitch`
+  runs them (image coarse poses, then `stitch_sections` with its defaults; and the graph-only path),
+  without the export. Pose error: RMS over the moving face's ends between the stitch's relative pose
+  and the hand-recorded one. The hand poses of the stack with few ends per face are off (EXP-005),
+  so that stack is compared with the joins decided from the hand pose instead (EXP-005's reference
+  run, before any 1.8.0 fix).
 
 ## Result
 
 **Curated joins.**
 
-| Path | 1.7.0 | 1.8.0 |
+| Path | 1.7.0 F1 | 1.8.0 F1 |
 |---|---|---|
-| Image | 1,197 correct, 1 wrong partner, F1 0.937 | 1,197 correct, 1 wrong partner, F1 0.937 |
-| Graph-only | 1,198 correct, 2 wrong partners, F1 0.936 | 1,198 correct, 2 wrong partners, F1 0.935 |
+| Image | 0.937 | 0.937 |
+| Graph-only | 0.936 | 0.935 |
 
-The graph-only path decides one more join, at interface 07→08, to a piece the curator deleted;
-the score counts it as not correct.
+Correct joins and wrong partners are the same in both versions on both paths. The graph-only path
+decides one more join, to a piece the curator deleted; the score counts it as not correct.
 
-**Pose error against the hand-recorded poses, median (range), Å.**
+**Pose error against the hand-recorded poses, median.**
 
-| Stack, path | 1.7.0 | 1.8.0 |
-|---|---|---|
-| MaleMeiosis, image | 308 (225–658) | 308 (225–658), same joins |
-| MaleMeiosis, graph-only | 1,051 (577–1,165) | 514 (193–1,112) |
-| Monopoles, image | 419 (218–831) | 419 (218–831), same joins |
-| Monopoles, graph-only | 3,226 (677–4,134), 6 interfaces with 0–7 joins | 630 (186–1,735), all connected |
+- Image path, both stacks: identical to 1.7.0, with the same joins.
+- Graph-only path, the stack with offset section frames: the median error falls by about 80% and
+  every interface now connects (1.7.0: most interfaces had almost no joins).
+- Graph-only path, the other stack: the median error halves.
 
-**FemalePN, joins shared with the run from the hand pose.**
-
-| Interface | Image path 1.7.0 | Image path 1.8.0 | Graph-only 1.7.0 | Graph-only 1.8.0 |
-|---|---|---|---|---|
-| sec09→sec10 (27) | 27 of 29 | 27 of 30 | 15 of 16 | 15 of 16 |
-| sec10→sec11 (35) | 31 of 37 | 30 of 37 | 4 of 7 | 4 of 7 |
-| sec11→sec12 (49) | 44 of 48 | 44 of 48 | 30 of 32 | 31 of 33 |
-| sec12→sec13 (41) | 19 of 27 | 37 of 47 | 0 of 0 | 17 of 24 |
+**The stack with few ends per face, joins shared with the run from the hand pose.** On most of its
+interfaces both versions share about the same joins on both paths. On the interface that was
+wrong in 1.7.0 (EXP-005), the image path now shares about 90% of the reference joins instead of
+under half, and the graph-only path, which found none, now finds a good part of them.
 
 ## Conclusion
 
 - **On the curated joins, 1.8.0 scores the same as 1.7.0**: image path F1 0.937, graph-only F1
   0.935 against 0.936, from one join to a deleted piece. Correct joins and wrong partners are
   unchanged on both paths.
-- **The image path is unchanged wherever 1.7.0 was right** (MaleMeiosis and Monopoles: same poses,
-  same joins) **and better where it was wrong** (FemalePN sec12→sec13: 37 of the 41 reference joins
-  instead of 19).
-- **The graph-only path is much better on stacks whose section frames are offset**: Monopoles'
-  median pose error falls from 3,226 to 630 Å and all 10 interfaces connect; MaleMeiosis' from
-  1,051 to 514 Å.
-- **Still weak:** the graph-only path on FemalePN (50–115 ends per face): 7–33 joins per interface
-  and 14–46% matched, in both versions. Only one curated stack has join ground truth.
+- **The image path is unchanged wherever 1.7.0 was right** (same poses, same joins) **and better
+  where it was wrong** (the interface of EXP-005).
+- **The graph-only path is much better on stacks whose section frames are offset**: the median pose
+  error falls by about 80% on one stack and by about half on another.
+- **Still weak:** the graph-only path on the stack with few ends per face: few joins per interface
+  and under half the ends matched, in both versions. Only one curated stack has join ground truth.

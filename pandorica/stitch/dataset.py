@@ -97,7 +97,7 @@ def _derive_names(stems: list[str]) -> list[str]:
 
     Prefers a ``secNN`` token when every section has one (e.g. ``sec09``); otherwise
     strips the longest common prefix + suffix so only the distinguishing part
-    remains (e.g. ``…_metaphase02_4`` → ``4``). Falls back to index-suffixing if
+    remains (e.g. ``…_cell02_4`` → ``4``). Falls back to index-suffixing if
     anything still collides — so interface labels (and ``coarse_gt.json`` keys) are
     never ambiguous.
     """

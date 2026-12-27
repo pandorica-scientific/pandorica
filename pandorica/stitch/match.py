@@ -22,8 +22,8 @@ _METHODS = {"ncc": ("clahe", "ncc"), "grad": ("grad", "ncc"), "mi": (None, "mi")
 
 # A cell is matched only if its moving window's spread is at least this share of the face's own
 # pixel noise (:func:`face_noise`), so faces in 8-bit, 16-bit or floating-point grey values are
-# judged alike. On the 8-bit test stacks and shared cases (noise 11-21 grey levels) it is 3-6
-# grey levels, and no window there is that flat.
+# judged alike. On the 8-bit stacks it was checked on it is a few grey levels, and no window
+# there is that flat.
 _MIN_TEXTURE = 0.3
 _NOISE_SAMPLE = 7  # every 7th data pixel is enough for the median
 

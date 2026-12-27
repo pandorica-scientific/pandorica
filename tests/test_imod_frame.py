@@ -123,8 +123,8 @@ def _check_written(tmp_path, rows):
     "rows",
     [
         [[0, -5.0, 100.0, -5.0], [0, 500.0, 100.0, 40.0]],  # index -0.5 .. 50
-        # graphs traced past a trimmed volume's faces (curated data: 2-11 slices of ~80) are
-        # cut on loading, not noted here
+        # graphs traced past a trimmed volume's faces are cut on loading, not
+        # noted here
         [[0, 100.0, 100.0, 50.0], [0, 110.0, 100.0, 140.0]],  # z index 14 of 12 slices
     ],
     ids=["just-outside", "z-overshoot"],

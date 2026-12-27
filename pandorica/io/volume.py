@@ -109,7 +109,7 @@ def open_volume_file(path: str, downscale: int = 1):
 
 
 # A graph may run past its volume's top and bottom faces: tracing often continues into the
-# section beyond a trimmed volume (the curated stacks do so by 2-11 slices of about 80). In X
+# section beyond a trimmed volume (on real stacks by well under this share of the slices). In X
 # and Y the volume bounds the graph.
 Z_BEYOND_FRACTION = 0.25
 

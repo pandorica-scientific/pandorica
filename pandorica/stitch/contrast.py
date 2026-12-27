@@ -9,10 +9,9 @@ flipped.
 
 The evidence is the grey values of the faces the image step reads anyway. A face's histogram
 has a long tail on the dense side: a dark tail (negative asymmetry) where dense is dark. Over
-the four test stacks and the four shared cases (109 sections, 218 faces) 210 faces have a dark
-tail (asymmetry -0.37 to -0.16) and the other 8 are too uniform to lean either way; none has a
-bright one, which the demo's inverted section has (+0.14). It depends on no microtubule
-profile, which a flattened microtubule changes.
+the real stacks checked, nearly every face has a dark tail and the few others are too uniform to
+lean either way; none has a bright one, which the demo's inverted section has (+0.14). It depends
+on no microtubule profile, which a flattened microtubule changes.
 
 1. Each face's asymmetry: ``(q99 + q01 - 2 q50) / (q99 - q01)`` of its nonzero values (0 is
    no data). A section whose faces all lean one way has that sign.

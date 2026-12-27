@@ -528,9 +528,9 @@ def _remove_short(
     entry as ``near_A``. Within ``s.end_short_near_A`` the chain is removed
     (``report.short``); otherwise it stays (``report.short_kept``): a short track on its own
     is most often the stub of a real microtubule. So does a chain with an end that is not
-    ``free``, whatever is near it: that may be the microtubule it belongs to. On Robert's
-    review of 1.13.0 the real short pieces lay 241 Å or more from any track and the junk ones
-    next to a track within 150 Å of it; junk pieces far from any track stay too.
+    ``free``, whatever is near it: that may be the microtubule it belongs to. In the
+    review of 1.13.0 the real short pieces lay well beyond that distance from any track and the
+    junk ones next to a track within it; junk pieces far from any track stay too.
     """
     lengths = {cid: track_length(chains.points(cid)) for cid in chains.of}
     short = sorted((lengths[c], c) for c in chains.of if lengths[c] < s.end_min_length_A)

@@ -24,11 +24,10 @@ because the workers operate only on the small **downsampled** face images, never
 on volume-sized arrays.
 
 **Settings follow the pixel size** (:func:`fill_settings`): the defaults were tuned on
-the curated stack, whose fill faces have 92.8 Å pixels (23.2 Å volumes projected at
-downscale 4). Another stack gets the whole downscale that brings its face pixels closest
-to 92.8 Å, and the window, search radius, microtubule mask, projection depth and match
-tolerance are scaled by what remains, so they cover the same physical size on every stack;
-the number of cells stays 16 per side.
+fill faces of 92.8 Å pixels (23.2 Å volumes projected at downscale 4). Another stack gets the
+whole downscale that brings its face pixels closest to 92.8 Å, and the window, search radius,
+microtubule mask, projection depth and match tolerance are scaled by what remains, so they cover
+the same physical size on every stack; the number of cells stays 16 per side.
 
 **Caveat:** the two faces are different physical cut surfaces, so image matches
 are reliable only for large continuing features; featureless / ambiguous patches
@@ -60,8 +59,8 @@ smoothing ladder; a smoother rung smooths them like the matches, so there the fi
 joined pair apart. Where it pulls one further than the join decision finds right joins apart in
 19 of 20 cases (:func:`_pin_radius`, from the cut's own fitted offsets), the pair is held exactly
 at both ends and the fill refitted, until no pair is beyond (:func:`_hold_far_joins`). Holding
-every pin exactly instead made the faces agree worse at 7 seams of the shared cases (EXP-023);
-holding only the pairs pulled that far changes a few pairs a cut (EXP-024).
+every pin exactly instead made the faces agree worse at some seams (EXP-023); holding only the
+pairs pulled that far changes a few pairs a cut (EXP-024).
 """
 
 from collections.abc import Sequence
@@ -115,8 +114,8 @@ __all__ = [
     "stack_pixel_size",
 ]
 
-# The settings the image fill was tuned with, on the curated stack: fill faces of 92.8 Å
-# pixels (23.2 Å volumes at projection downscale 4), a projection of 10 slices of 23.2 Å.
+# The settings the image fill was tuned with: fill faces of 92.8 Å pixels (23.2 Å volumes at
+# projection downscale 4), a projection of 10 slices of 23.2 Å.
 _REF_FACE_PX_A = 4 * 23.2
 _REF_SLAB_A = 232.0
 _REF_HALF = 64
@@ -151,13 +150,12 @@ _CHECK_FIELD_STEP = 4
 # no information: _NULL_FILLS fills fitted to the same matches with every displacement turned by
 # its own random angle ("scrambled"); a scrambled fill the guard refuses, or that cannot be
 # scored, is not applied and counts as 0. Their mean is the cut's centre.
-# Measured on 75 filled cuts of 7 stacks, 19 scrambled fills each (the design note
-# docs/superpowers/specs/2026-12-20-user-case-fixes-design.md): inside a cut the scrambled fills'
-# scores spread 1.23 with 64 px tiles, 1.06 blocked to 128 px (0.93 to 256 px, which keeps 59
-# real fills of 75 against 66: too strict); the centre moves from cut to cut, -4.5 to +2.3, so no
-# one bar fits every cut. With this rule 2.3% of scrambled fills pass both tests (6.0% the second
-# alone) and 66 of the 75 real fills are kept. _CHECK_Z is the risk accepted for each test, 1 in
-# 20: a choice, not a measurement.
+# Measured for 1.16.0 on the filled cuts of several real stacks, 19 scrambled fills each: inside a
+# cut the scrambled fills' scores spread 1.23 with 64 px tiles, 1.06 blocked to 128 px (0.93 to
+# 256 px, which keeps 79% of the real fills against 88%: too strict); the centre moves from cut to
+# cut by several times that spread, so no one bar fits every cut. With this rule 2.3% of scrambled
+# fills pass both tests (6.0% the second alone) and 88% of the real fills are kept. _CHECK_Z is the
+# risk accepted for each test, 1 in 20: a choice, not a measurement.
 _CHECK_TILES = (64, 128)
 _CHECK_RESAMPLES = 500
 _CHECK_Z = 1.645
@@ -225,7 +223,7 @@ class NullSpread:
     """How far the scores of the scrambled fills spread inside one cut, pooled over a run's
     cuts: ``sd`` with ``df`` degrees of freedom. The keep rule takes it to be 1 (the blocked noise
     is the noise of one score); a run whose spread is outside what chance gives around 1 is
-    flagged, as data unlike the 7 stacks it was measured on."""
+    flagged, as data unlike the stacks it was measured on."""
 
     variance: float
     df: int
@@ -1300,8 +1298,8 @@ def image_residual_warps(
         section is not placed is not filled. ``None`` holds the fill at zero at every
         microtubule end of both faces.
     :param search: block-match search radius (face px). The MT-free residual the fill
-        must catch — where the MT spline only extrapolates — is large (30-120 px on real
-        data: the corners/vesicles that visibly jump); a small window finds almost no
+        must catch — where the MT spline only extrapolates — is large on real
+        data (the corners/vesicles that visibly jump); a small window finds almost no
         matches there, so the fill is ~identity and the jumps persist. 64 face pixels of
         92.8 Å (scaled to other face pixels) covers the bulk of that residual; the
         diffeomorphism guard rejects a fit that folds or twists, and the test for

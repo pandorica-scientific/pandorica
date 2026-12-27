@@ -27,9 +27,9 @@ two faces, and the **pictures** of the two faces.
    that makes it better.
 
 The cut is **placed** when ``joins / JOINS_LIMIT + z / PICTURES_LIMIT`` reaches 1. Each limit is
-twice the highest value seen on faces that cannot match (EXP-026): for the joins 2,485 pairs, whole
-faces with one of them mirrored, small dense windows of them, and made faces; for the pictures the
-101 mirrored pairs. Below that no placement is to be trusted, and the caller must say so.
+twice the highest value seen on faces that cannot match (EXP-026): for the joins whole faces with
+one of them mirrored, small dense windows of them, and made faces; for the pictures the mirrored
+faces. Below that no placement is to be trusted, and the caller must say so.
 """
 
 from collections.abc import Sequence

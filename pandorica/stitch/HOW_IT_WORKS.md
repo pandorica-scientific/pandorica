@@ -11,6 +11,11 @@ paths, citations) lives in [`README.md`](README.md) next door.
 In a hurry? Read [the summary](#summary-in-one-paragraph), then
 [Reading the result](#reading-the-result).
 
+The worked examples use an **artificial cut**: 200 microtubules that cross it, 60 more ends on each
+side that lead nowhere, a section that is turned, stretched and bent, and 200 Å missing in between.
+It comes from the program's own test code, so the right answer is known. No picture and no number
+here describes anybody's sample.
+
 ---
 
 ## The problem in one picture
@@ -113,6 +118,9 @@ leans right steps to the right:
         step to the left     no step      step to the right
 ```
 
+An example: a microtubule that leans by 60° travels 1.7 Å sideways for every Å of height. With 200 Å
+missing (20 nm), its two ends lie 350 Å apart, more than the microtubule is wide (250 Å).
+
 This is what makes it treacherous. The step looks like a sideways shift of the section, or like
 a local bend, but it is neither. If the tool took it for a shift, it would slide the whole
 section away from its true place. If it took it for a bend, it would pull right partners apart and
@@ -120,8 +128,16 @@ wrong ones together.
 
 So the tool takes the step out **before** it compares anything. It carries every end along
 its own microtubule to the middle of the missing layer, and asks there which ends meet. How high
-the missing layer is, it works out for each cut. On our stacks it is about 15 nm on the typical cut
-and up to 45 nm; on some cuts nothing is missing at all.
+the missing layer is, it works out for each cut: from nothing at all to a few tens of nanometres. In
+the artificial cut 200 Å are missing, and it finds 193 Å.
+
+What the three corrections do to the two ends of a right pair in the artificial cut:
+
+| After | The two ends lie apart by (middle value) |
+|---|---|
+| placing the section | 358 Å |
+| adding the missing height | 161 Å |
+| bending | 59 Å |
 
 ---
 
@@ -258,10 +274,26 @@ alone cannot tell a missing layer from a shift of the whole section. The images 
 - *the images*: how much better the two faces agree here than at 30 wrong places of the same two
   faces.
 
-Each score has a limit. To find it, we showed the tool faces that cannot match, for example because
-one of the two was mirrored: the limit is twice the highest score any of them reached. The section
-is **placed** when one witness reaches its limit alone, or when both together do (say, 60% of the
-one and 40% of the other). Else it is **not placed**.
+Each score has a limit: 61 for the ends and 22 for the images. To find them, we showed the tool faces
+that cannot match, for example because one of the two was mirrored: each limit is twice the highest
+score any of them reached. The section is **placed** when the two shares together reach 1:
+
+```
+   ends / 61  +  images / 22  ≥  1
+```
+
+The artificial cut, with less and less to go on (here its images are poor on purpose):
+
+| What the tool gets | Ends | Images | Together | |
+|---|---|---|---|---|
+| all ends and the images | 20.5 | 0.7 | 21.2 | placed |
+| 12 microtubules, no images | 1.2 | – | 1.2 | placed |
+| 8 microtubules, no images | 0.6 | – | 0.6 | not placed |
+| the images, no ends | – | 0.6 | 0.6 | not placed |
+| 8 microtubules and the images | 0.6 | 0.7 | 1.3 | placed |
+| all ends and images, upper section mirrored | 0 | 0.2 | 0.2 | not placed |
+
+Eight microtubules alone are not enough, and neither are these images. Together they are.
 
 ```
    ends say yes  +  images say yes   →   placed
@@ -304,18 +336,56 @@ flowchart TB
 
 None of these is a fixed threshold made for one dataset. How far apart right partners lie, how much
 they turn, and how often an end at a given depth goes on at all is **learned on every cut** from its
-own ends. Each end gets at most one partner.
+own ends: the tool starts with a rough guess, gives every pair a chance of being right, measures the
+right pairs again with those chances, and repeats this 15 times.
 
-**Sure and possible.** For every join the tool compares it with the best other explanation. That is
-another partner for one of the two ends, or no join at all. How far the join is ahead decides its
-group:
+**Evidence in points.** Every answer becomes points for or against "one microtubule", and the points
+are added up. One point multiplies the odds by 2.7, so 3 points are 20 to 1. (A point is one unit of
+the natural logarithm of the odds.) Below 0 the pair is not joined. Five pairs of the artificial cut:
+
+| Pair | Apart, face to face | Apart, height added and bent | Turn | Distance and crowding | Direction | Depth | Sum |
+|---|---|---|---|---|---|---|---|
+| an ordinary pair | 230 Å | 72 Å | 3° | +3.7 | +2.2 | +1.2 | **7.1** |
+| a strongly leaning one (68°) | 2,014 Å | 9 Å | 3° | +4.6 | +2.2 | −0.2 | **6.6** |
+| near, but it turns | 91 Å | 106 Å | 17° | +1.8 | −0.6 | +1.2 | **2.3** |
+| one with a rival | 160 Å | 153 Å | 5° | +0.4 | +1.7 | +1.2 | **3.4** |
+| a real end and the best of its 9 candidates | 387 Å | 445 Å | 12° | −5.3 | +0.7 | +1.2 | **−3.3** |
+
+(The parts are rounded.) The second and the third row show why the missing height matters: judged
+face to face, the pair 2,014 Å apart would look hopeless and the one 91 Å apart perfect.
+
+**One partner at most.** The tool does not pick the best pair, then the next best, and so on. It
+picks the *set* of pairs with the largest sum. In this made-up example, taking the best pair first (A
+with X) would leave B with nothing:
+
+| Points | upper X | upper Y |
+|---|---|---|
+| lower A | 6.0 | **5.0** |
+| lower B | **5.5** | below 0 |
+
+A with Y and B with X give 5.0 + 5.5 = 10.5, more than 6.0. But each of the two has a rival that is as
+good or better, so neither will be called sure.
+
+**Sure and possible.** A pair can have many points and still be doubtful, if another partner has as
+many. So what counts is not the sum but the **lead**: the points of the join, less those of the best
+other explanation. That is another partner for one of the two ends, or no join at all (0 points).
+
+```
+   lead  =  points of this join  −  points of the best alternative
+
+   an ordinary pair       7.1 − 0    =  7.1   sure
+   near, but it turns     2.3 − 0    =  2.3   possible, level 3
+   one with a rival       3.4 − 2.2  =  1.2   possible, level 2
+```
+
+The lead decides the group:
 
 | Group | When | Drawn in the graph? | Shapes the stitch? |
 |---|---|---|---|
-| **Sure** | at least 20 to 1 ahead of every other explanation, by the tool's own reckoning | yes, as one microtubule | yes: the bend, and the last correction of the section's place |
-| **Possible, level 3** | ahead, but not by enough | as a labelled link | no |
-| **Possible, level 2** | less far ahead | as a labelled link | no |
-| **Possible, level 1** | barely ahead | as a labelled link | no |
+| **Sure** | a lead of 3 or more: at least 20 to 1 ahead of every other explanation, by the tool's own reckoning | yes, as one microtubule | yes: the bend, and the last correction of the section's place |
+| **Possible, level 3** | a lead of 2 to 3: ahead, but not by enough | as a labelled link | no |
+| **Possible, level 2** | a lead of 1 to 2 | as a labelled link | no |
+| **Possible, level 1** | a lead under 1: barely ahead | as a labelled link | no |
 
 A level is a **rank, not a percentage**: level 3 is better than level 2, but level 3 does not mean
 "90% right". Each possible join comes with its reason:
@@ -329,7 +399,8 @@ A level is a **rank, not a percentage**: level 3 is better than level 2, but lev
 **Five rounds.** The question is asked five times. After each round, the missing height and the bend
 (next step) are worked out again, from the **sure** joins of that round only. The next round then
 asks in this better frame. A doubtful join never moves anything, so a wrong one cannot drag its
-neighbours along.
+neighbours along. In the artificial cut the first round makes 194 sure and 6 possible joins, and
+the second 196 and 4; after that nothing changes. All 200 are right.
 
 ---
 
@@ -342,8 +413,11 @@ gentle:
 - **Only sure joins** hold it.
 - **It takes only bending.** The step from the missing height was taken out before, so it is never
   bent into the volume.
-- **It does not follow every marker exactly.** The tool leaves each join out in turn and looks how
-  well the others predict it. The stiffness that predicts best is used.
+- **It does not follow every marker exactly.** A soft sheet passes through every marker, tracing errors
+  included; a stiff one ignores real shrink. So the tool tries eight stiffnesses, leaves each join out
+  in turn and looks how well the others predict it. The stiffness that predicts best is used. In the
+  artificial cut the softest sheet meets every marker, but misses a left-out one by 81 Å. The one
+  chosen misses it by 68 Å, the stiffest by 86 Å.
 - **It calms down away from the markers.** Between and beyond the joins the field levels off, so it
   does not run away towards the corners.
 
@@ -424,12 +498,10 @@ placed gets no fill either.
 
 ## Cleaning the traced lines — before and after the joins
 
-Traced microtubules are not perfect. A review of every microtubule end near a
-cut in two stacks turned up lines traced twice, tiny fragments, a short line
-lying on top of a longer one, microtubules broken inside one section,
-microtubules that skip a section because nothing was traced there, and small
-jerks along the lines. So when every section has a graph, the stitch cleans the
-lines in two places, in the same run. It is on by default;
+Traced microtubules are not perfect. There are lines traced twice, tiny fragments, a short line
+lying on top of a longer one, microtubules broken inside one section, microtubules that skip a
+section because nothing was traced there, and small jerks along the lines. So when every section has
+a graph, the stitch cleans the lines in two places, in the same run. It is on by default;
 `--no-refine-tracks` turns it off.
 
 **Before the joins, in each section:**
@@ -641,8 +713,8 @@ below).
   could help the joins.
 - **A possible join's level is a rank, not a chance.**
 - **Two sure joins that cross are not looked for.** Two microtubules that run side by side could be
-  joined the wrong way round. This is rare: such pairs are usually each other's rivals, and so only
-  possible.
+  joined the wrong way round. We looked for such pairs among the sure joins and found none: they are
+  usually each other's rivals, and so only possible.
 - **The bend from the sure joins has no guard against folding.** Its joins are certain and it is
   kept gentle, so none is expected. If it is too steep somewhere for the volume to follow the
   microtubules, the log warns.
@@ -651,20 +723,28 @@ below).
 
 ## How well it works
 
-Two stacks have been checked join by join by a person.
+The joins of two stacks have been checked one by one by a person.
 
-- A stitch of five sections made with the earlier Amira Serial Section Aligner and checked by an
-  expert (1,226 joins, after a review of 43 disputed cases). The tool's sure joins hold
-  1,157 of them, and none joins a wrong partner. With the possible joins it finds 1,202, and 2 have a
-  wrong partner.
-- A *C. elegans* stack of five sections with few microtubules (179 joins). The sure joins hold
-  141 of them, and none is wrong. With the possible joins it finds 165, and 3 are wrong.
+| | Right joins found | Wrong ones |
+|---|---|---|
+| sure joins, many microtubules cross | 94% | none has a wrong partner |
+| sure joins, few microtubules cross | 79% | none |
+| sure and possible joins, many cross | 98% | under 1% have a wrong partner |
+| sure and possible joins, few cross | 92% | 2% |
 
-We also tried every real cut of eight stacks. The tool places 99 of 101, and
-without images 91. Of 146 pairs of faces that do not belong together it places none.
+In the first stack 8% of the sure joins are at ends for which the checked truth names no partner.
+Nobody knows whether these are right or wrong.
 
-Two checked stacks are still a small test. The numbers say that the method works on this kind of
-data, not that every stack will look the same.
+The levels rank the possible joins as they should. Of those a person judged, about 19 in 20 were
+right at levels 3 and 2, and 4 in 5 at level 1.
+
+The tool places 98% of the real cuts we tried, and 90% without images. Of the pairs of faces that do
+not belong together it places none.
+
+Sure does not mean never wrong. The 20 to 1 is the tool's own reckoning, not a measured error rate,
+and among the difficult joins that a person judged a few wrong ones had been called sure. Two checked
+stacks are also a small test: the numbers say that the method works, not that every stack will look
+the same.
 
 ---
 
@@ -751,12 +831,11 @@ override.
 
 ### Writing — no knob
 
-On a large stack most of the export's time is the disk: our largest stitched
-volume is 16.6 GB. Each warped chunk goes straight into the output file, written
-by a second thread while the next chunk is warped, so the volume is written once
-and the disk and the warp work at the same time. The file is called
-`stitched_volume.am.partial` until it is complete, so a run that stops half way never
-leaves a file that looks finished.
+On a large stack most of the export's time is the disk. Each warped chunk goes straight into the
+output file, written by a second thread while the next chunk is warped, so the volume is written
+once and the disk and the warp work at the same time. The file is called
+`stitched_volume.am.partial` until it is complete, so a run that stops half way never leaves a file
+that looks finished.
 
 ---
 
@@ -812,10 +891,10 @@ changes nothing in the outputs.
 
 Every improvement to the stitcher so far came from running it again on a stack and comparing the
 result with a truth. A user's log shows *where* a run went wrong, not *why*, and it cannot be rerun;
-and nobody can send 7–13 GB of volumes for each case. But a stitch reads little of its volumes: the
-image steps read the faces of each cut at reduced resolution, the joins depend on the graphs and
-those faces, and judging a join needs only the image near each end. `pandorica stitch --share` keeps
-that, in one ZIP file, the **case bundle**, which reruns here without the volumes.
+and nobody can send all the volumes of a stack for each case. But a stitch reads little of its
+volumes: the image steps read the faces of each cut at reduced resolution, the joins depend on the
+graphs and those faces, and judging a join needs only the image near each end. `pandorica stitch
+--share` keeps that, in one ZIP file, the **case bundle**, which reruns here without the volumes.
 
 **Asking first.** Before anything else the terminal shows the data-sharing terms and asks for
 `y`/`yes` or `n`/`no`; no means a normal run. With no terminal to answer in (a cluster job, a
@@ -871,8 +950,7 @@ upload form in the browser on a desktop, or prints its address. pandorica sends 
 fails, or is stopped with Ctrl-C, still finishes its bundle from what it kept, marked `failed` or
 `stopped`; a run stopped by the system (SIGTERM, usually a time limit) deletes it, as there is no
 time to write it. The stitched volume, the graphs and the record are the same bytes with or without
-`--share`. Keeping the bundle makes the run longer, on our test stacks by
-about a third.
+`--share`. Keeping the bundle makes the run about a third longer.
 
 **Rerunning a bundle.** `pandorica replay BUNDLE OUTPUT` writes the bundle's graphs and volume
 headers to a folder and runs the stitch there with the bundle's own settings. While it runs,
@@ -894,12 +972,12 @@ which joins a change to the stitcher won or lost on real cases.
 what makes it: the full-resolution pieces and the geometry. The stitched-box builder
 (`pandorica/share/stitched.py`) renders any box of the stitched volume from them with the export's
 own per-slice code: the same points, the same inverse warp, found slice by slice from the section's
-first slice, and the same rounding. A box around an end takes about 0.5–0.7 s on a mid-sized
-stack. On the largest test stack the first box in a section takes about 5 s, almost all of
-it finding the inverse warp of each slice up to the box; the builder keeps those warps (up to 256
-MiB a section), so the next boxes near the same cut take under 1 s. A replay uses the builder to
-rebuild a density block the bundle lacks, or every block when the replay places the sections
-otherwise than the run that made the bundle (after a change to the stitcher).
+first slice, and the same rounding. A box around an end takes under a second. On a very large
+section the first box takes a few seconds, almost all of it finding the inverse warp of each slice
+up to the box; the builder keeps those warps (up to 256 MiB a section), so the next boxes near the
+same cut take under 1 s. A replay uses the builder to rebuild a density block the bundle lacks, or
+every block when the replay places the sections otherwise than the run that made the bundle (after a
+change to the stitcher).
 
 **Limits.**
 
@@ -912,9 +990,37 @@ otherwise than the run that made the bundle (after a change to the stitcher).
   truncates where the processor rounds; the stored density blocks keep a replay exact anyway.
 - *Downscale.* With `--downscale` other than 1 the export reads reduced slices: the full-resolution
   boxes are left out with a note, and the quarter copy is kept only when the factor divides 4.
-- *What is never kept.* The faces are not kept whole at full resolution (1.3–3.4 GB more on our
-  stacks), so a microtubule traced on neither side of a cut stays out of reach. A replay writes no
-  stitched volume. On a dense stack the limits drop boxes, as above.
+- *What is never kept.* The faces are not kept whole at full resolution (several gigabytes more), so
+  a microtubule traced on neither side of a cut stays out of reach. A replay writes no stitched
+  volume. On a dense stack the limits drop boxes, as above.
+
+---
+
+## Which numbers are fixed, and which are found
+
+A few numbers are the same for every stack. Most are found at each cut.
+
+| Fixed | Value |
+|---|---|
+| An end counts within this depth of the face | 100 nm |
+| The direction is read behind the end | from 15 to 115 nm |
+| A partner is looked for within | 250 nm and 60° |
+| Lead of a sure join | 3 points (20 to 1) |
+| Rounds of joining and bending | 5 |
+| Sure joins needed for a bend | 8 |
+| Limits of the placement | 61 (ends), 22 (images) |
+| Missing heights tried when placing | 0, 15, 30, 45 nm |
+
+| Found at the cut | In the artificial cut |
+|---|---|
+| Missing height | 193 Å (200 Å are true) |
+| How far off a right partner lies at the face | 38 Å |
+| How much a right pair turns | 7° |
+| Ends that go on: at the face / 30 to 50 nm deep / deeper | 77% / 32% / 5% |
+| Typical spacing of the ends | 539 Å |
+| Stiffness of the bend | 20, one of eight |
+
+The log gives the missing height, the scores of the placement and the stiffness for every cut.
 
 ---
 
@@ -926,14 +1032,16 @@ electron beam shrinks it unevenly, and a thin layer is lost at every cut. So the
 witnesses: the ends of the microtubules and the images of the two faces. If they do not say enough,
 the section is **not placed**, and you are told. Then it takes out the step that the missing layer
 makes along every slanted microtubule, and asks of every pair of ends whether they are one
-microtubule or two. **Sure** joins (at least 20 to 1 ahead of anything else) are drawn, and they
-alone bend the section to undo the uneven shrink. **Possible** joins get a number, a level from 3 to
-1 and a reason. They are labelled for you to judge, and change nothing. Where there are no
-microtubules, features in the images guide the bend; that part is checked so that it can never fold
-or swirl. Before and after the joins, the traced lines are cleaned of copies, fragments, overlaps,
-breaks and jerks, and every change is marked. A report page shows the seams and says what to check.
-Without graphs for every section, the images alone place and bend the sections. With `--share`, a
-run also saves a case bundle from which it can be rerun here, exactly, without the volumes.
+microtubule or two. Distance, direction, depth and crowding are weighed as points, and what counts
+is how far a join is ahead of the best other explanation. **Sure** joins (at least 20 to 1 ahead)
+are drawn, and they alone bend the section to undo the uneven shrink. **Possible** joins get a
+number, a level from 3 to 1 and a reason. They are labelled for you to judge, and change nothing.
+Where there are no microtubules, features in the images guide the bend; that part is checked so that
+it can never fold or swirl. Before and after the joins, the traced lines are cleaned of copies,
+fragments, overlaps, breaks and jerks, and every change is marked. A report page shows the seams and
+says what to check. Without graphs for every section, the images alone place and bend the sections.
+With `--share`, a run also saves a case bundle from which it can be rerun here, exactly, without the
+volumes.
 
 ---
 

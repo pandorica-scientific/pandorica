@@ -10,8 +10,8 @@ The export must put a microtubule and the image of it on the same output pixel.
 The graph moves a point ``x`` to ``x + D(x)``; the volume fills pixel ``y`` from the
 point that lands there, ``y - E(y)``, with ``E`` the exact inverse of ``D``. Until
 1.6.1 the volume used the first-order guess ``E = D(y)``, which put the image up to
-~10 px (FemalePN) away from its microtubule, and the graph also ignored each volume's
-BoundingBox Z-origin (up to 8 slices on the metaphase stacks). Covered here:
+several pixels away from its microtubule, and the graph also ignored each volume's
+BoundingBox Z-origin. Covered here:
 
 * the canvas node grid (evaluation + bilinear upsampling of the warp fields);
 * the exact inverse on that grid, per slice;

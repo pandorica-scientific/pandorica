@@ -264,7 +264,7 @@ def test_break_joins_at_the_end_follow_the_start_rule():
     [
         (0.0, 2000.0, False),  # along the whole step: the joins were missed, not the section
         (400.0, 2000.0, True),  # 400 Å beside the step: a neighbour, the section is missing
-        (0.0, 600.0, False),  # a stub along part of the step (curated (3, 634))
+        (0.0, 600.0, False),  # a stub along part of the step
         (250.0, 600.0, False),  # a stub 250 Å beside part of the step
     ],
 )

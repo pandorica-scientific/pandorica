@@ -89,12 +89,11 @@ def test_ransac_affine_rejects_outliers():
 
 
 def test_ransac_affine_is_seed_stable_at_a_low_inlier_share():
-    # Real EM faces (Monopoles, 1.6.1): only 11-14 % of the affine stage's block matches
-    # are right, the rest are ~200 px off, and their confidences barely differ. A random
-    # 3-pair sample is then all-inlier ~0.2 % of the time, so 300 fixed tries often found
-    # none: the fitted stretch ran 0.85..1.15 with the seed, and a one-voxel shift of the
-    # input moved the coarse pose by up to 7,500 Å. The fit must find the planted affine
-    # whatever the seed.
+    # On real EM faces as few as one in eight of the affine stage's block matches may be right,
+    # the rest are far off, and their confidences barely differ. A random 3-pair sample is then
+    # all-inlier ~0.2 % of the time, so 300 fixed tries (1.6.1) often found none: the fitted
+    # stretch changed with the seed, and a one-voxel shift of the input could move the coarse
+    # pose far. The fit must find the planted affine whatever the seed.
     rng = np.random.default_rng(11)
     n = 220
     A = np.array([[0.97, 0.0], [0.0, 1.03]])
@@ -190,10 +189,9 @@ def test_image_only_poses_commits_anisotropy(monkeypatch):
 
 
 def test_image_only_poses_keeps_a_large_real_stretch(monkeypatch):
-    # FemalePN sections differ in area by up to 17% (sec12->sec13: singular values 1.12 and
-    # 1.05, from this fit and from the microtubule joins alike). A clamp to an area band of
-    # 0.90-1.10 rescaled the linear part about pixel (0, 0) and kept the fitted shift, which
-    # put that interface 3.2 µm off at the face centre.
+    # Real sections can differ in area by more than a tenth. A clamp to an area band of 0.90-1.10
+    # rescaled the linear part about pixel (0, 0) and kept the fitted shift, which put such a
+    # section far off at the face centre.
     monkeypatch.setattr(io.Section, "drop_volume", lambda self: None)
     face0 = _texture(256, seed=5)
     L_true, t_true = np.diag([1.12, 1.05]), np.array([7.0, -4.0])

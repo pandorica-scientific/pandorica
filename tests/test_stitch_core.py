@@ -85,17 +85,17 @@ def test_zmax_face_picks_correct_end():
 # --------------------------------------------------------------------------- #
 def test_derive_names_secNN():
     stems = [
-        "T0619_Grid11A_FemalePN_sec09.rec_flattrim.corrected",
-        "T0619_Grid11A_FemalePN_sec10.rec_flattrim.corrected",
+        "stack01_cell_sec09.rec_trimmed.corrected",
+        "stack01_cell_sec10.rec_trimmed.corrected",
     ]
     assert io._derive_names(stems) == ["sec09", "sec10"]
 
 
 def test_derive_names_trailing_index_unique():
-    # MaleMeiosis convention: distinguishing token is the trailing _N
-    stems = [f"T0391_worm13_metaphase02_{n}" for n in (4, 5, 6, 7, 8)]
+    # no secNN token: the distinguishing one is the trailing _N
+    stems = [f"stack01_cell02_{n}" for n in (3, 4, 5, 6)]
     names = io._derive_names(stems)
-    assert names == ["4", "5", "6", "7", "8"]
+    assert names == ["3", "4", "5", "6"]
     assert len(set(names)) == len(names)  # no collision
 
 

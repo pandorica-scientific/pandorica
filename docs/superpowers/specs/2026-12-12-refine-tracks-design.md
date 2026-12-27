@@ -2,20 +2,22 @@
 
 Date: 2026-12-12. Version: 1.13.0. Owner: Robert Kiewisz.
 
+Edited on 2026-12-27: figures and details of the data are not published; the design is unchanged.
+
 ## Why
 
-Robert reviewed every microtubule end near a seam in the 1.12.0 outputs of FemalePN and MaleMeiosis
-(the seam end inspector in `napari_general`) and every join step that passes within 100 Å of another
-track (26 cases), then 25 more close pairs. He found:
+Robert reviewed every microtubule end near a seam in the 1.12.0 outputs of two test stacks (the
+seam end inspector in `napari_general`) and every join step that passes within 100 Å of another
+track, then some more close pairs. He found:
 
 * tracks that one section traced twice, or traced as a tiny fragment;
 * one track lying on another (the shorter one is a tracing error and should go);
-* microtubules broken inside one section (a tracing break; 19 pairs in MaleMeiosis, 3 in FemalePN);
-* microtubules that skip one section because that section's segmentation is missing there
-  (29 of the 49 FemalePN pairs);
-* three real crossings, all on a join step: two parallel microtubules whose joins were swapped, so
-  the two chains cross each other at the cut (FemalePN 254 × 240, Monopoles 4402 × 2884 and
-  4519 × 3779);
+* microtubules broken inside one section (a tracing break; common in one stack, rare in the
+  other);
+* microtubules that skip one section because that section's segmentation is missing there (the
+  larger share of the pairs reviewed in one of the stacks);
+* a few real crossings, all on a join step: two parallel microtubules whose joins were swapped,
+  so the two chains cross each other at the cut;
 * small jerks along the traces.
 
 He asked for a clean-up that runs by default and can be switched off with one flag, with every
@@ -35,15 +37,15 @@ that the warp is fitted on the corrected joins. Nothing may require a second sti
 
 ## Non-goals
 
-* No uncrossing inside a section. Robert's 15 most parallel close passes inside a section held no
-  crossing, and the crossing rule finds none among all 125 close pairs inside sections. Every real
+* No uncrossing inside a section. Robert's most parallel close passes inside a section held no
+  crossing, and the crossing rule finds none among all the close pairs inside sections. Every real
   crossing found is on a join step, which the guard handles. Added when a real case appears.
 * No change to how joins between neighbouring sections are scored or decided, apart from the guard.
 * No new viewer; `napari_general` stays a separate project.
 
 ## Anti-goals (a failure even if it works)
 
-* Losing correct joins on the curated truth. The guard must touch none of the 1,226 curated joins
+* Losing correct joins on the curated truth. The guard must touch none of the curated joins
   that are right, and the clean-up must not remove a piece the truth joins (see the measurements).
 * Silent edits. A change the user cannot find in Amira or in the record is a failure.
 * `pandorica score` breaking on a refined output. The record keeps the original Amira edge ids and
@@ -54,10 +56,11 @@ that the warp is fitted on the corrected joins. Nothing may require a second sti
 * Python through the project's uv environment; CI runs `uv run pytest -q`, `flake8`, `black --check`,
   `ruff check` (line length 100) and `scripts/sync_version.py --check`.
 * With `--no-refine-tracks`, the output must equal 1.12.0's wherever the guard does not act
-  (checked byte for byte on the curated stack, graphs only, where the guard is expected to do nothing).
+  (checked byte for byte on the checked stack, graphs only, where the guard is expected to do
+  nothing).
 * `export_stitched` keeps its present behaviour when it is not given refine settings, so
   `tests/test_amira_golden.py` and the other export tests stay as they are.
-* Changes to the join decision are judged on all four stacks, with and without images.
+* Changes to the join decision are judged on all the test stacks, with and without images.
 * Units are Å throughout.
 
 ## What Robert decided
@@ -86,15 +89,15 @@ that the warp is fitted on the corrected joins. Nothing may require a second sti
 
 | What | Result |
 |---|---|
-| Pieces under 50 / 100 / 150 / 250 Å | curated 0 / 1 / 3 / 17; FemalePN 0 / 0 / 0 / 0; MaleMeiosis 1 / 3 / 4 / 18; Monopoles 0 / 0 / 0 / 1 |
-| Curated truth joins using such a piece | 0 / 0 / 0 / 2 of 1,226; the one piece under 100 Å was deleted by the curator |
-| Exact copies in the input | MaleMeiosis 2 pairs (section 3 pieces 537/538, section 4 pieces 569/570); the other stacks 0 |
-| Overlap rule v2 on Robert's 25 labelled pairs | matches all labels (overlaps 1, 8, 19, 22 found; 10 and 18 kept). Thin margin: median 95 Å (an overlap) against 107 Å (kept) |
-| Breaks inside a section, rule gap ≤ 800 Å, facing ≤ 30°, sideways ≤ 250 Å, mutual best | MaleMeiosis 6 of 19 marked pairs found, 1 proposal against a mark; FemalePN 1 of 3, 1 against |
-| Same, gap ≤ 1000 Å, facing ≤ 35°, sideways ≤ 300 Å | MaleMeiosis 10 of 19, 4 against; FemalePN 1 of 3, 1 against |
-| Gaps across one missing section, gap ≤ 5000 Å, facing ≤ 40°, sideways ≤ 600 Å, mutual best | FemalePN 10 of 29 marked pairs found, 1 against a mark; MaleMeiosis (no such pairs) 2 proposals, both against marks |
-| Crossing rule (angle ≤ 12° over ±3000 Å, side by side ≤ 800 Å both sides, sides swap) | on all 26 join-step cases: exactly Robert's 3 real crossings; on all 158 close pairs: no crossing inside a section |
-| The three crossings | FemalePN cut 3: joins 67→85 and 37→83 (both chains joined at the cut). Monopoles cut 7: joins 1067→375 and 548→1304 (both joined); join 1349→1448 crossing piece 1048, which is not joined at that cut |
+| Pieces under 50 / 100 / 150 / 250 Å | Very few pieces fall under 100 Å in any test stack; more under 250 Å |
+| Curated truth joins using such a piece | None under 150 Å; a very small number under 250 Å |
+| Exact copies in the input | In one test stack only; none in the others |
+| Overlap rule v2 on Robert's labelled pairs | Matches all labels (the overlaps found, the others kept). Thin margin: the median distances of the overlaps and of the kept pairs lie close together |
+| Breaks inside a section, rule gap ≤ 800 Å, facing ≤ 30°, sideways ≤ 250 Å, mutual best | About a third of the marked pairs found in both stacks checked; very few proposals against a mark |
+| Same, gap ≤ 1000 Å, facing ≤ 35°, sideways ≤ 300 Å | About half of the marked pairs in one stack, a third in the other; a few more proposals against a mark |
+| Gaps across one missing section, gap ≤ 5000 Å, facing ≤ 40°, sideways ≤ 600 Å, mutual best | About a third of the marked pairs found, with very few against a mark; in a stack with no such marked pairs, a couple of proposals, both against marks |
+| Crossing rule (angle ≤ 12° over ±3000 Å, side by side ≤ 800 Å both sides, sides swap) | On all reviewed join-step cases: exactly Robert's real crossings; on all close pairs: no crossing inside a section |
+| The real crossings | Two joined chains crossing at a cut (both chains joined at that cut); in one case a join crossing a piece that is not joined at that cut |
 
 ## Approaches considered
 
@@ -176,14 +179,15 @@ For every join i (step = straight segment from its reference tip to its moving t
 `P_i` = reference trace (far to tip) + moving trace (tip to far), resampled every 20 Å. For every
 other polyline O (another join's polyline, or the trace of a tip with no join) that comes within
 150 Å of join i's step (`guard_near_A`; in the decision's frame the warp has pulled each joined pair
-together, so a crossing step passes further from the other track there than in the output — the
-FemalePN case passes at 127 Å):
+together, so a crossing step passes further from the other track there than in the output; one
+real crossing passes close to this limit):
 
 * angle between the chords of `P_i` and of O over ±3000 Å around their closest points ≤ 12°;
 * side by side: the mean distance from `P_i`'s points 1000–3000 Å before, and 1000–3000 Å after, the
   closest point to their nearest points on O is ≤ 900 Å on both sides (set at 800 Å from the
-  labels, raised to 900 Å because the FemalePN case measures 802 Å in the decision's frame; the
-  labelled crossings measure at most 755 Å, the nearest labelled non-crossing 924 Å);
+  labels, raised to 900 Å because one real crossing measures just over 800 Å in the decision's
+  frame; the other labelled crossings measure below 800 Å, the nearest labelled non-crossing
+  lies just beyond 900 Å);
 * sides swap: the offsets to O, perpendicular to `P_i`'s direction, 600 Å before and after the
   closest point point in opposite directions.
 
@@ -235,14 +239,14 @@ its rows in the stitched frame (the faces `face_endpoints` uses).
    `gap_clear_A = 300` Å of the step's points (every 20 Å) in that section's z range. There the
    section is not missing, even where only a short stub was traced; the joins at its cuts were.
    (First built as "within 150 Å of half the step"; tightened after EXP-017: the gap joins
-   Robert's marks confirm pass 658 Å or more from any such row, two they reject 165 and 205 Å,
-   and a curated one ran 164 Å past a 247 Å stub the truth joins.) The two chains become one chain (the lower
-   id), joined by a straight step.
+   Robert's marks confirm pass well clear of any such row, the ones he rejects pass close to
+   one, and a curated join ran close past a short stub that the truth joins.) The two chains
+   become one chain (the lower id), joined by a straight step.
 3. **Short chains.** Arc length under `end_min_length_A = 250` → removed (reason 4).
 4. **Overlaps.** The overlap rule of step 3 at the start, on whole chains → the shorter removed
-   (reason 5). Catches the curated case where one flat microtubule was traced in two sections. A
-   chain with rows in a section where the longer chain has none is never removed for it (it could
-   lie only along the longer chain's straight step across a missing section).
+   (reason 5). Catches a flat microtubule that was traced in two sections. A chain with rows in a
+   section where the longer chain has none is never removed for it (it could lie only along the
+   longer chain's straight step across a missing section).
 5. **Seam smoothing.** The jerk smoothing, on points within 1000 Å of arc length of a joint (a join between
    sections, a break join or a gap join), with the threshold measured at the start. If the smoothing
    test moves jerk smoothing to the end, it runs on whole chains here instead.
@@ -258,7 +262,7 @@ its rows in the stitched frame (the faces `face_endpoints` uses).
   move toward the smooth line by 70% at the jerk, tapering to 0 at the stretch's edges, never more
   than 125 Å. Point count and order do not change.
 
-**The smoothing test.** Before the release, the four stacks are stitched with and without jerk
+**The smoothing test.** Before the release, the test stacks are stitched with and without jerk
 smoothing at the start, with and without images. If, on the curated truth, the correct joins fall
 or the wrong partners rise on either path, jerk smoothing moves to the end for everything.
 
@@ -296,20 +300,20 @@ said so in the log) when there are no section graphs. The thresholds are module 
 
 * Unit tests per rule on small synthetic graphs (copies, short, overlap, break joins, gap joins,
   smoothing, the guard's swap, reassign and refuse, the record's original ids).
-* `--no-refine-tracks` on the curated stack, graphs only: identical to 1.12.0 where the guard does
+* `--no-refine-tracks` on the checked stack, graphs only: identical to 1.12.0 where the guard does
   nothing (points, fields, and the record without `pandorica_version`).
 * Anti-goal check: curated truth joins that touch a piece removed at the start, an end used by a
   break join, or a chain removed at the end. Expected 0.
 * The guard data check runs on the path with images (the three crossings come from that run): the
   cut stage with the 1.12.0 record's poses, then graphs-only as a second check.
-* EXP-017: the four stacks, with and without images, 1.12.0 against 1.13.0: curated score (correct,
-  wrong partner, unmatched), the FemalePN and MaleMeiosis marks (how many of Robert's pairs are now
-  joined, how many proposals go against his marks), the guard's actions (expected: the 3 crossings,
-  nothing on curated), counts of each clean-up action, run time.
+* EXP-017: the test stacks, with and without images, 1.12.0 against 1.13.0: the checked stack's
+  score (correct, wrong partner, unmatched), the two stacks with hand marks (how many of Robert's
+  pairs are now joined, how many proposals go against his marks), the guard's actions (expected:
+  the known crossings, nothing on the checked stack), counts of each clean-up action, run time.
 
 ## Left to the builder
 
 * Module layout inside `pandorica/stitch/refine/`.
 * Exact data structures for `origin`, `removed` and the record entries, as long as original ids and
   ends are kept.
-* Speed: Monopoles has 16,159 pieces; neighbour searches use KD-trees.
+* Speed: a large stack has very many pieces; neighbour searches use KD-trees.

@@ -25,7 +25,7 @@ constellation, not pixels) but with image-derived structures:
   smooth, low-local-variance central region), its boundary taken as a radial
   signature ``r(φ)`` about the centroid, and the inter-section rotation read from the
   **circular cross-correlation** of the two signatures. This recovers the rotation
-  *magnitude* reliably (≈5–13° of the MT truth on all four FemalePN interfaces) —
+  *magnitude* reliably (to within about 15° of the microtubules' on the data it was tried on) —
   but a near-circular (≈2-fold-symmetric) outline leaves a **180° branch ambiguity**;
 * **sign / 180° flip** — the **organelle constellation**. The largest dark
   cytoplasmic organelles (mitochondria / vesicles) form an *asymmetric* point set;
@@ -38,10 +38,9 @@ section upside-down. So interfaces with a weak vote are **flagged for review**
 (``flagged=True``); they are never silently committed. This mirrors the MT path's
 "recover the magnitude, gate the sign, abstain rather than mis-sign" design.
 
-NOTE: the thresholds here are tuned on a single 5-section FemalePN stack; treat them
-as starting points. Feed this **mean-projected** faces (not the Z-MIP): a MIP keeps
-the brightest speckle per column and breaks the smooth membrane the segmentation
-needs.
+NOTE: the thresholds here are tuned on a single stack; treat them as starting points.
+Feed this **mean-projected** faces (not the Z-MIP): a MIP keeps the brightest speckle per
+column and breaks the smooth membrane the segmentation needs.
 """
 
 from dataclasses import dataclass

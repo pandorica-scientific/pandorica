@@ -5,32 +5,35 @@ Robert asked to "look at export and see how can it be sped up". From the profile
 four changes (A to D); he answered "yes": build A, B and C, try D and keep it only if the bytes
 match, in 1.12.0 on the same branch.
 
+Edited on 2026-12-27: figures and details of the data are not published; the design is unchanged.
+
 ## Why
 
-After the speed-up of EXP-014 the export is three quarters of a full-resolution Monopoles run
-(776 of 1,010 s). A profile of that export (`pandorica_data/scratch-workspace/speed/export_profile/
-export.prof`, default settings, GPU on MPS) shows where the time goes:
+After the speed-up of EXP-014 the export is about three quarters of a full-resolution run on a
+large stack. A profile of that export (default settings, GPU on MPS) shows where the time goes:
 
-| Part | Time | Cause |
+| Part | Share of the export | Cause |
 |---|---|---|
-| Copying the temporary files into the final file | 322 s | `write_amira_volume_streamed` reads 16.6 GB back and writes it again |
-| Writing the temporary files and closing them | ~200 s | each section warped into `_tmp_secNN.dat` on the output drive |
-| Warp fields on the node grid (`_CanvasGrid.field`) | 99 s | 20 evaluations of the spline at 265,000 nodes; each interface's field is computed twice, for the top of one section and the bottom of the next, from the same warp in the same frame |
-| GPU chunks: sampling grid, upload, download | ~90 s | 0.32 s per 4-slice chunk to build the sampling grid; the input goes up as 32-bit floats and the output comes down as 32-bit floats and is converted on the processor |
-| Inverting the fields slice by slice (`_SliceInverse`) | 31 s | fixed-point iteration on the node grid |
-| Reading the inputs | 12 s | |
+| Copying the temporary files into the final file | about two fifths | `write_amira_volume_streamed` reads the whole volume back and writes it again |
+| Writing the temporary files and closing them | about a quarter | each section warped into `_tmp_secNN.dat` on the output drive |
+| Warp fields on the node grid (`_CanvasGrid.field`) | about an eighth | one spline evaluation per interface and side; each interface's field is computed twice, for the top of one section and the bottom of the next, from the same warp in the same frame |
+| GPU chunks: sampling grid, upload, download | about an eighth | building the sampling grid for each 4-slice chunk is slow; the input goes up as 32-bit floats and the output comes down as 32-bit floats and is converted on the processor |
+| Inverting the fields slice by slice (`_SliceInverse`) | a few percent | fixed-point iteration on the node grid |
+| Reading the inputs | about two percent | |
 
-The output drive (USB, exFAT) writes about 100 MB/s (4 GB in 43 s), so writing 16.6 GB once
-takes about 170 s. Today the export writes it twice and reads it once.
+The output drive (USB, exFAT) writes about 100 MB/s (4 GB in 43 s), so writing the volume once
+takes about half as long as the copy step costs. Today the export writes the volume twice and
+reads it once.
 
 A measurement on MPS (`scratch-workspace/export/mps_d.py`): uploading 8-bit data and converting on
 the device, and converting to the output type on the device before downloading, give the same
 bytes as today for every output type (8- and 16-bit integers, signed or not, 16-bit float), and
-cut upload plus download from 87 to 10 ms per chunk: about 20 s on Monopoles.
+cut upload plus download per chunk by about a factor of nine: about a fifth of the GPU line
+of the table on a large stack.
 
 ## Goals
 
-1. A faster export: about 13 minutes to about 3–4 on Monopoles, bounded by the drive.
+1. A faster export: to about a quarter of today's time on a large stack, bounded by the drive.
 2. No more than one output's size of free space needed in a fresh output folder (today two). A
    re-run into a folder that holds an earlier output still needs two: the earlier file stays until
    the new one is complete.
@@ -59,7 +62,7 @@ Chosen by Robert from the four options above; each saves time independently.
 
 - **A. Write each section straight into the final file.** The header needs only the shape
   (known before the first section: every section is opened at the start) and the pixel size.
-  Removes the 322 s copy and the second 16.6 GB of disk space.
+  Removes the copy and the second volume's worth of disk space.
 - **B. Write on a background thread** while the next chunk is warped. The main thread then waits
   on the drive only when the writer falls behind by more than a fixed number of bytes. Built
   last and kept only if the full-resolution run shows it saves time (macOS may already overlap
@@ -68,8 +71,8 @@ Chosen by Robert from the four options above; each saves time independently.
 - **D. Convert on the device**, both ways, for the integer types only.
 
 Considered and left out: a faster sampling grid on the device (changes bits, see Non-goals);
-overlapping the field inversion with the GPU work (at most 31 s, and the drive is the bound
-once B is in); a free-space check before writing (not asked).
+overlapping the field inversion with the GPU work (a few percent of the export at most, and the
+drive is the bound once B is in); a free-space check before writing (not asked).
 
 ## Design
 
@@ -149,11 +152,11 @@ differently. A type whose device cast fails the per-type test on MPS is left out
     conversion for each integer type, with values at and around every half step and the type's
     limits (on MPS when present, otherwise on the CPU device), and for an in-memory volume that
     is a reversed view or big-endian.
-- The four stacks at full resolution, as in EXP-014: record, log (without its times), graph and
+- The test stacks at full resolution, as in EXP-014: record, log (without its times), graph and
   volume compared byte for byte, whole files, with `output_1.12.0` (EXP-015's run), and the export
-  timed. The MRC copies of the curated stack at 8 and 16 bits (`formats_acceptance/mrc8`, `mrc16`)
+  timed. The MRC copies of the checked stack at 8 and 16 bits (`formats_acceptance/mrc8`, `mrc16`)
   the same way against a run of `2ff5844`, which covers the MRC writer and its statistics. The
-  Monopoles export also timed with B switched off, to show what B adds. Recorded as EXP-016.
+  export of a large stack also timed with B switched off, to show what B adds. Recorded as EXP-016.
 - `pandorica/stitch/README.md` describes the export's writing (it names the temporary files).
 
 ## Left to the builder

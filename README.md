@@ -13,14 +13,21 @@ The stitcher keeps two groups of microtubule joins. **Sure** joins make one micr
 of two, and only they shape the stitch. **Possible** joins are short links with a label, a level and
 a reason, for you to judge. A section whose place cannot be told is marked *not placed*.
 
-Status (version 1.20.0, EXP-026), measured on two reviewed stacks of five sections each:
+What makes a join sure is its **lead**: how far the evidence for it is ahead of the best other
+explanation, which is another partner for one of the two ends, or no join at all. From odds of 20 to
+1 on it is sure. [How it works](pandorica/stitch/HOW_IT_WORKS.md#step-2--join-which-microtubules-go-on)
+explains this with worked examples.
 
-- Of 1,226 joins of an expert-reviewed Amira stitch, the sure joins hold 1,157; none has
-  a wrong partner. With the possible joins they are 1,202, and 2 have a wrong partner.
-- Of 179 joins of a *C. elegans* stack with few microtubules, judged one by one, the sure
-  joins hold 141; none is wrong. With the possible joins they are 165, and 3 are wrong.
-- Of 101 real cuts of eight stacks 99 are placed, 91 without the images. Of 146 pairs of faces that
-  do not belong together none is placed.
+Status, measured on two stacks whose joins a person checked one by one (EXP-026, with version 1.20.0;
+1.20.1 is the same program):
+
+- The sure joins hold 94% of the right joins on the one stack and 79% on the other, where few
+  microtubules cross. None has a wrong partner.
+- With the possible joins it is 98% and 92%, with a wrong partner in under 1% and 2% of the joins.
+- On the first stack 8% of the sure joins are at ends for which the checked truth names no partner.
+  They are not known to be right or wrong.
+- 98% of the real cuts we tried are placed, 90% without the images. Of the pairs of faces that do not
+  belong together none is placed.
 
 More reviewed stacks are needed before the numbers can be called general. A new version is published
 to PyPI automatically when it reaches main. Since 1.7.0 the lock file pins fixed releases of every
@@ -135,17 +142,15 @@ With your agreement the run also saves one ZIP file, the case bundle, in the out
 `pandorica_case_<YYYY-MM-DD_HHMMSS>.zip`. It holds your microtubule graphs and the file headers; a
 copy of every section at a quarter of its resolution, and the image slices the stitch read;
 full-resolution boxes around microtubule ends near each cut (on a dense stack, up to about half of
-your volume); and the run's log, record and report. A bundle can be several gigabytes
-(0.8, 1.8, 0.8 and 7.0 GB on our four test stacks). Above 8 GB the run leaves out
-boxes, the least useful first, and names each in the bundle and the log. Your home folder is written
-as `~` in its paths. At the end the run opens the upload form in your browser, or prints its address
-when there is no desktop (for example over a remote SSH connection). The form is a Google Form:
-attaching the bundle there needs a Google account. **pandorica sends nothing itself:** you decide
-whether to upload the bundle. A run that fails, or that you stop with Ctrl-C, still saves its
-bundle. Without `--share`, or with a no, the run saves nothing extra. With it, the stitched volume,
-the graphs and the record are the same bytes as without it
-([EXP-021](docs/experiments/EXP-021-share-case-bundle.md)). The run takes a little longer, on our
-test stacks by about a third.
+your volume); and the run's log, record and report. A bundle can be several gigabytes. Above 8 GB
+the run leaves out boxes, the least useful first, and names each in the bundle and the log. Your
+home folder is written as `~` in its paths. At the end the run opens the upload form in your
+browser, or prints its address when there is no desktop (for example over a remote SSH connection).
+The form is a Google Form: attaching the bundle there needs a Google account. **pandorica sends
+nothing itself:** you decide whether to upload the bundle. A run that fails, or that you stop with
+Ctrl-C, still saves its bundle. Without `--share`, or with a no, the run saves nothing extra. With
+it, the stitched volume, the graphs and the record are the same bytes as without it
+([EXP-021](docs/experiments/EXP-021-share-case-bundle.md)). The run takes about a third longer.
 
 Two commands work on bundles, mainly for the people who develop pandorica:
 
@@ -170,7 +175,7 @@ software:
   author  = {Kiewisz, Robert},
   title   = {pandorica: analytical tools for electron microscopy},
   year    = {2026},
-  version = {1.20.0},
+  version = {1.20.1},
   url     = {https://github.com/pandorica-scientific/pandorica},
   license = {PolyForm-Noncommercial-1.0.0}
 }

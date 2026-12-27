@@ -2,7 +2,7 @@
 
 This is pandorica's software development life cycle (SDLC): how a change goes from an idea to a
 release on PyPI, which checks it passes on the way, and where each record of it is kept. It
-describes the process as it ran for 1.8.0 to 1.20.0.
+describes the process as it ran for 1.8.0 to 1.20.1.
 
 ## Who does what
 
@@ -74,43 +74,43 @@ four real stacks is EXP-021, and the tests of the replay and the stitched-box bu
 a Linux container with OpenBLAS before CI. Nothing was committed until the release: each task left
 a snapshot of the files instead, and its review read the difference between two snapshots.
 
-1.17.0 grew from four cases that users shared with `--share` (the never-published 1.16.0, built
-from one design like 1.15.0) and from a list of fixed numbers in the stitcher that the maintainer
-went through one by one on a private review page, deciding which should be derived from each
-stack's own data. There the rule was **measure every change**: each change was built alone on top
-of the last kept state and checked on its own, on a quick tier (three test stacks and one shared
-case, about 5 minutes) or the full tier (the four test stacks and replays of the four shared cases,
-about 27 minutes), seam by seam: how well the two faces agree, the joins, the curated truth. The
-kept state was checked on the full tier. A change whose outputs came out identical, the same or
-better was kept; one that was mixed or worse was kept as a flagged patch and decided by the
-maintainer at the end, with its numbers. A second check stitched 30 altered copies of a small demo
-specimen whose true poses and joins are known (sections of other sizes, pixel sizes, data types,
-NaN values, inverted contrast, Amira origins and voxels taller than wide) and compared each output
-with the truth; five fixes and two new loading steps came from it. Then three fresh reviewers, on
-another model than the one that built the code, read the branch: two the code, in two
-halves, and one the reference documents against the code. Each fix that could change an output had
-its own full check, and a fourth reviewer read the fixes themselves. The suite also ran on the
-oldest supported Python (3.11) before the pull request: the local environment is 3.14, which
-accepts a type annotation naming a class defined further down the file, and 3.11 does not. With the
-pull request open, three more fresh reviewers on another model read the whole branch again (the pipeline,
-the inputs, the documents). Their fixes went in the same way, each with a test that failed first
-and each that could change an output with its own full check; the two that came out mixed were
-dropped by the maintainer. A production scan then removed what no run reaches, and the documents
-were checked against the code once more. A review comment on the pull request was checked claim by
-claim before anything was changed; what it got wrong was answered in the pull request.
+1.17.0 grew from cases that users shared with `--share` (the never-published 1.16.0, built from one
+design like 1.15.0) and from a list of fixed numbers in the stitcher that the maintainer went
+through one by one on a private review page, deciding which should be derived from each stack's own
+data. There the rule was **measure every change**: each change was built alone on top of the last
+kept state and checked on its own, on a quick tier (a few test stacks, about 5 minutes) or the full
+tier (all test stacks and replays of the shared cases), seam by seam: how well the
+two faces agree, the joins, the curated truth. The kept state was checked on the full tier. A change
+whose outputs came out identical, the same or better was kept; one that was mixed or worse was kept
+as a flagged patch and decided by the maintainer at the end, with its numbers. A second check
+stitched 30 altered copies of a small demo specimen whose true poses and joins are known (sections
+of other sizes, pixel sizes, data types, NaN values, inverted contrast, Amira origins and voxels
+taller than wide) and compared each output with the truth; five fixes and two new loading steps came
+from it. Then three fresh reviewers, on another model than the one that built the code, read the
+branch: two the code, in two halves, and one the reference documents against the code. Each fix that
+could change an output had its own full check, and a fourth reviewer read the fixes themselves. The
+suite also ran on the oldest supported Python (3.11) before the pull request: the local environment
+is 3.14, which accepts a type annotation naming a class defined further down the file, and 3.11 does
+not. With the pull request open, three more fresh reviewers on another model read the whole branch
+again (the pipeline, the inputs, the documents). Their fixes went in the same way, each with a test
+that failed first and each that could change an output with its own full check; the two that came
+out mixed were dropped by the maintainer. A production scan then removed what no run reaches, and
+the documents were checked against the code once more. A review comment on the pull request was
+checked claim by claim before anything was changed; what it got wrong was answered in the pull
+request.
 
 1.18.0 began with the five items 1.17.0 left for the maintainer. Two investigators, each given one
 area (the image fill; the pose rescue and its shift vote), studied the items on single cuts, with
 each cut's exact inputs dumped and checked to reproduce its recorded outcome, and reported what to
-build and what not, with numbers; the contrast item was measured over all 101 cuts. Their findings
-were checked against their own output files before use, and one proposal was changed before it was
-built (it marked the wrong matches). Each change then went through the same full check, alone: one
-came out better and was kept (a refactor of it came out identical); one came out mixed and waits as
-a patch; one came out worse again, for a single fragile fill, and the maintainer kept it. Then two
-fresh reviewers on another model than the one that built the code read the release: one the
-code, running both changes on synthetic faces, and one the documents against the code and the
-measured results. One code fix (no verdict on a zero noise) had its own full check; the documents'
-findings, numbers that did not match their source among them, were corrected.
+build and what not, with numbers; the contrast item was measured over all cuts. Their findings were
+checked against their own output files before use, and one proposal was changed before it was built
+(it marked the wrong matches). Each change then went through the same full check, alone: one came
+out better and was kept (a refactor of it came out identical); one came out mixed and waits as a
+patch; one came out worse again, for a single fragile fill, and the maintainer kept it. Then two
+fresh reviewers on another model than the one that built the code read the release: one the code,
+running both changes on synthetic faces, and one the documents against the code and the measured
+results. One code fix (no verdict on a zero noise) had its own full check; the documents' findings,
+numbers that did not match their source among them, were corrected.
 
 After that commit, while the pull request waited for its tests, the maintainer chose to build
 the pins at the joins into the same release, through the same steps. The full check had scored
@@ -137,21 +137,22 @@ and two fresh reviewers on another model read the change.
 
 1.19.0 came out of a research phase for a possible 2.0.0, which changed no package code. It compared
 new methods with 1.18.1 on the same data, found none ready to replace it, and found faults in 1.18.1
-that needed no new method. The maintainer chose to fix those first. Two measures were missing, and came
-before the code: the full check now counts the joins gained and lost and the cuts connected, and a second
-stack got a truth, from the maintainer's own judgement of every join in doubt. Where a placement was in
-doubt he chose among placements shown without names. The design carried a condition for its riskiest
-change, connecting cuts where few ends join: a sample of those joins, judged by eye without knowing where
-they came from, had to be about 85 % right (it was 90 %). Each change was checked alone, the kept
-ones together at the end. One change found on the way seemed to improve both truths, and was left out all the same:
-on the shared cases it made the faces agree less at more cuts than it helped. After the release the gain on
-FemalePN turned out to be an error in the new truth: its pictures came from a volume stitched by an
-older version, which favoured that version's joins (EXP-025).
+that needed no new method. The maintainer chose to fix those first. Two measures were missing, and
+came before the code: the full check now counts the joins gained and lost and the cuts connected,
+and a second stack got a truth, from the maintainer's own judgement of every join in doubt. Where a
+placement was in doubt he chose among placements shown without names. The design carried a condition
+for its riskiest change, connecting cuts where few ends join: a sample of those joins, judged by eye
+without knowing where they came from, had to be about 85 % right (it was 90 %). Each change was
+checked alone, the kept ones together at the end. One change found on the way seemed to improve both
+truths, and was left out all the same: on the shared cases it made the faces agree less at more cuts
+than it helped. After the release the gain on the second truth turned out to be an error in the new
+truth: its pictures came from a volume stitched by an older version, which favoured that version's
+joins (EXP-025).
 
 1.20.0 replaced the join step after the maintainer asked whether its many guards hid one fault. No package
 code changed until that was answered. Assistants who did not see each other's work audited every step, then
 built three designs against one test, with the bars written down before any design existed. All three missed
-two bars. The bars were not moved: a page of 98 places, answered by the maintainer without knowing which
+two bars. The bars were not moved: a page of places, answered by the maintainer without knowing which
 design made what, showed that both measures were at fault. A set of judged joins had been hidden at the start
 and was used once, for the design that went on. One later change, to the placement, missed its own rules; it
 was reported as missed and included with the reason written down, for the maintainer to decide. Then the
@@ -225,6 +226,12 @@ gitGraph
     branch release-1.20.0
     checkout release-1.20.0
     commit id: "sure joins first (EXP-026), 1.20.0"
+    checkout main
+    merge release-1.20.0 id: "1.20.0 on PyPI"
+    commit id: "files nothing needs removed"
+    branch release-1.20.1
+    checkout release-1.20.1
+    commit id: "documents without details of real data, 1.20.1"
 ```
 
 - `main` is protected: its branch rule requires the check named `test`. The maintainer can bypass
@@ -269,7 +276,7 @@ with a GitHub security alert.
 
 ## Tests and evidence
 
-- **The suite runs without the large datasets.** Tests that need the private FemalePN stack are
+- **The suite runs without the large datasets.** Tests that need the private test stack are
   marked `data` and skip unless `PANDORICA_TEST_DATA` points to it. Tests that need IMOD's programs
   or a GPU skip when those are missing, so CI on Linux runs everything else.
 - **Fixtures come from the reference tools.** The IMOD fixtures in `tests/data/imod/` are made by
@@ -279,11 +286,10 @@ with a GitHub security alert.
   synthetic Amira stack and compares the bytes of the output with recorded digests, so a change
   meant to leave Amira output alone cannot change it unnoticed.
 - **Accuracy is measured on real data.** `pandorica score` compares a stitch with a curated ground
-  truth (five sections, 1,226 reviewed joins); the full check also counts the right and wrong joins
-  of a second reviewed stack (FemalePN, 179 joins). Joins are judged on pictures cut from the raw
-  sections: a stitched volume is bent so that its own joins meet, and favours them (EXP-025). Every measured change has an
-  experiment record with its data kind (real or simulated), the code it ran on, the numbers, and
-  what was tried and not shipped.
+  truth; the full check also counts the right and wrong joins of a second reviewed stack. Joins are
+  judged on pictures cut from the raw sections: a stitched volume is bent so that its own joins
+  meet, and favours them (EXP-025). Every measured change has an experiment record with its data
+  kind (real or simulated), the code it ran on, the numbers, and what was tried and not shipped.
 - **Style** is `black` (line length 100), `flake8` and `ruff` (rules in `pyproject.toml`), checked
   in CI.
 - **Speed-ups keep the result.** A change made only for speed is checked bit for bit: the old
@@ -294,11 +300,11 @@ with a GitHub security alert.
   compared on macOS, where numpy uses Apple's Accelerate; with OpenBLAS (CI on Linux) the tests
   compare the decisions exactly and the numbers to a tolerance (`tests/rounding.py`), because
   OpenBLAS rounds some products differently by processor and by thread count.
-- **Every change is measured on its own.** A change to the stitcher is checked against the last
-  kept state before the next one starts, on a quick tier (three test stacks and one replayed
-  shared case) or the full tier (the four test stacks and the four replayed shared cases); the
-  kept state is checked on the full tier, and changes are never measured stacked. One whose
-  result is mixed or worse waits as a patch for the maintainer's decision (1.17.0, EXP-022).
+- **Every change is measured on its own.** A change to the stitcher is checked against the last kept
+  state before the next one starts, on a quick tier (a few test stacks) or the full tier (all test
+  stacks and the replayed shared cases); the kept state is checked on the full tier, and changes are
+  never measured stacked. One whose result is mixed or worse waits as a patch for the maintainer's
+  decision (1.17.0, EXP-022).
 - **Odd inputs have a known truth.** Altered copies of a small demo specimen, whose true poses
   and joins are known, are stitched to find inputs that break the stitcher before a user does
   (EXP-022).
@@ -329,11 +335,15 @@ with a GitHub security alert.
 - Designs are kept in git with the code (`docs/superpowers/specs/`); plans and the build ledger stay
   local. The experiment records, the changelog and the pull request carry what others need.
 - Case bundles that users upload hold their unpublished data under the terms they agreed to
-  (`pandorica/share/terms.py`): like the datasets they never go into git, and they are deleted
-  when the user asks. Anything committed names a shared case by its number only, never by its
-  file, section, sample or folder names, as the terms promise. pandorica reads them as untrusted
-  files (entries only by the names the manifest lists, no pickles, every array header checked,
-  compressed entries refused).
+  (`pandorica/share/terms.py`): like the datasets they never go into git, and they are deleted when
+  the user asks. Nothing about data that others shared with us is published: no picture, no name,
+  and no description or number that tells what a dataset is or holds (the maintainer's rule since
+  2026-12-26). Documents explain the method with drawings and with artificial cuts whose answer is
+  known (`tests/cut_maker.py`), and give accuracy only as shares over the checked stacks. The same
+  holds for code comments, tests, designs, experiment records and the changelog: the records and
+  designs older than the rule were shortened on 2026-12-27, and the full ones stay local. pandorica
+  reads the bundles as untrusted files (entries only by the names the manifest lists, no pickles,
+  every array header checked, compressed entries refused).
 
 ## How the code fits together
 

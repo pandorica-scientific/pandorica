@@ -1,5 +1,8 @@
 # MRC volumes, TIFF stacks and IMOD models (pandorica 1.11.0) — design
 
+Edited on 2026-12-27: figures and details of the data are not published; the design is
+unchanged.
+
 Date: 2026-12-10. Branch: `release/1.11.0` (the one-warp change of EXP-010 is committed on it as
 `8f7b342`). Status: revised twice, after a builder check (six questions) and a rubber-duck review
 (both by agents, checked against IMOD 5.1 on this machine; their evidence was kept in
@@ -277,7 +280,7 @@ longer listed.
   recorded with the code before this change, checked by a test (the header line names the version,
   so whole files cannot be compared).
 - **Acceptance on real data** (outside CI) *[call on the tolerances]*:
-  - the curated stack converted to MRC (pandorica's writer, checked with IMOD's `header` and
+  - the checked stack converted to MRC (pandorica's writer, checked with IMOD's `header` and
     `clip stats`) plus IMOD models (made by IMOD's `point2model` from the graph points in pixels;
     the half-pixel rule is pinned independently by the `imodmop` fixture) gives the same joins and
     poses as from Amira; any join that differs is explained;

@@ -4,16 +4,18 @@ Robert asked on 2026-12-13 for the last part of the release (shipped as 1.14.1; 
 released): "loging stored for the user every time, can we make it prittier and easeir to read,
 is this logging understandable or we can improve it, does the log store all important infos?
 and should we also improve debbugin loggs". He approved the HTML mockup
-(`scratch-workspace/report-mockup/stitch_report.html`, built from FemalePN), its seam pictures,
+(`scratch-workspace/report-mockup/stitch_report.html`, built from a test stack), its seam pictures,
 the bar plot of microtubules per section and the resource chart, and said: "add psutil".
+
+Edited on 2026-12-27: figures and details of the data are not published; the design is unchanged.
 
 ## Why
 
 Today a run writes one file, `stitch_log.txt`, at its very end:
 
 - It is hard to read: dense developer rows (`coarse= rel= along= depth_slope= rounds= warp_ok=`),
-  mixed indents and prefixes, no verdict at the top. On FemalePN three cuts say
-  `NEEDS REVIEW (sign)` while every cut joined well; on the curated stack it says
+  mixed indents and prefixes, no verdict at the top. On one test stack some cuts say
+  `NEEDS REVIEW (sign)` while every cut joined well; on the checked stack it says
   `overall accepted: False` with the plain reason only on the terminal.
 - It loses facts. `run_stitch` overwrites the export's own `stitch_log.txt` and copies back only
   the lines from `refine end:` on (`_end_lines`, `stitch/cli.py`), so these never reach the user:
@@ -47,7 +49,7 @@ Today a run writes one file, `stitch_log.txt`, at its very end:
    of one process takes about 2 µs; one disk-counter read 0.9 µs). The seam pictures cost under
    1 % of the export's time.
 6. Outputs other than the log, the report and the record's new keys stay byte-identical to
-   `output_1.14.0` on the four stacks (volume SHA-256, graph, removed graph); the record differs
+   `output_1.14.0` on the test stacks (volume SHA-256, graph, removed graph); the record differs
    only by its new keys.
 
 ## Non-goals
@@ -277,10 +279,9 @@ The approved mockup, rewritten as a template where every number and sentence com
 - Unit tests for each module, including the failure paths (an error in a step, Ctrl-C, SIGTERM
   in a subprocess) and the page in each state (running, finished, failed; image-only; graphs
   only; one section).
-- The four stacks (curated, MaleMeiosis, FemalePN, Monopoles) with `--refine-tracks`, into
-  scratch folders on the data drive: volume SHA-256, graph and removed graph byte-identical to
-  `output_1.14.0`; record identical apart from `interfaces[i].image_fill`; run time within the
-  1.14.0 range; each report looked at in a browser.
+- The test stacks with `--refine-tracks`, into scratch folders on the data drive: volume SHA-256,
+  graph and removed graph byte-identical to `output_1.14.0`; record identical apart from
+  `interfaces[i].image_fill`; run time within the 1.14.0 range; each report looked at in a browser.
 - Validation runs use the code before the version bump: the volume and graph headers carry the
   version, so a bump breaks byte identity. The record is compared without `pandorica_version`.
 - Runs stopped with SIGTERM during the image fill (worker processes busy) and during the export:

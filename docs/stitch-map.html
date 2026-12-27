@@ -265,7 +265,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
     <ul class="chips" aria-label="Design rules">
       <li>sure join: 20 to 1 or better</li><li>possible join: labelled, moves nothing</li><li>a section may be “not placed”</li><li>microtubule geometry in Å</li><li>no landmarks by hand</li><li>CPU, CUDA or Apple MPS</li><li>Amira, MRC, TIFF and IMOD files in; the input's format out</li>
     </ul>
-    <p class="small muted">Snapshot of 2026-12-25: the stitcher as it is in pandorica 1.20.0. Settings come from <code>run_stitch</code> (<code>pandorica/stitch/cli.py</code>) and the functions it calls. The reasons are in the <a href="../docs/superpowers/specs/2026-12-25-1.20.0-sure-joins-first-design.md">design of 1.20.0</a>, the measurements in <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a> and the experiment records named below. Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>; reference: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>.</p>
+    <p class="small muted">Snapshot of 2026-12-25: the stitcher as it is in pandorica 1.20.0 and 1.20.1 (the same program). Settings come from <code>run_stitch</code> (<code>pandorica/stitch/cli.py</code>) and the functions it calls. The reasons are in the <a href="../docs/superpowers/specs/2026-12-25-1.20.0-sure-joins-first-design.md">design of 1.20.0</a>, the measurements in <a href="../CHANGELOG.md"><code>CHANGELOG.md</code></a> and the experiment records named below. Plain-language tour: <a href="../pandorica/stitch/HOW_IT_WORKS.md"><code>HOW_IT_WORKS.md</code></a>; reference: <a href="../pandorica/stitch/README.md"><code>pandorica/stitch/README.md</code></a>.</p>
     <nav class="toc panel" aria-label="Contents">
       <ol>
         <li><a href="#pipeline">The pipeline</a></li>
@@ -517,7 +517,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         <tbody>
           <tr><td>Section volume</td><td>Image intensities in the file's data type, with the pixel size from the file header or <code>--pixel-size</code>.</td><td class="v">(Z, Y, X)</td></tr>
           <tr><td>Section graph</td><td>One row per traced point: microtubule id, x, y, z in Å (an IMOD model's pixel coordinates are converted).</td><td class="v">(N, 4)</td></tr>
-          <tr><td>Face picture</td><td>Maximum over the outer 232 Å of one face, a pixel as close to 92.8 Å as a whole downscale allows (a quarter of the resolution on the four test stacks); 0 is no data.</td><td class="v">(Y/4, X/4)</td></tr>
+          <tr><td>Face picture</td><td>Maximum over the outer 232 Å of one face, a pixel as close to 92.8 Å as a whole downscale allows (a quarter of the resolution at pixels of 23.2 Å); 0 is no data.</td><td class="v">(Y/4, X/4)</td></tr>
           <tr><td>Face end (<code>FaceEnds</code>)</td><td>Per microtubule tip at a face: its id, which end of the piece it is (0 the first point, 1 the last), position, unit direction, depth below the face.</td><td class="v">one per tip</td></tr>
           <tr><td>Placement</td><td>The pose of the upper section on the lower one, the summed log odds of the joins it makes, z of the pictures, the height missing at the seam, and where the candidate came from.</td><td class="v">one per cut</td></tr>
           <tr><td>Join</td><td>The lower piece and its end at the cut, the upper piece and its end. The end is carried from the decision to the graph, never worked out again.</td><td class="v">(4,)</td></tr>
@@ -550,7 +550,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
     <div class="head">
       <span class="eyebrow">2 · Rationale</span>
       <h2 id="why-title">Why we think it works</h2>
-      <p class="muted">Each design choice, the reason behind it, and how well it is supported today. <span class="status ok">Measured</span>: shown on real stacks. <span class="status ok">Tested</span>: shown by a synthetic test. <span class="status hint">Hint</span>: signs it helps, but not isolated or without ground truth. <span class="status open">Open</span>: no evidence yet, or evidence against. Two real stacks have a ground truth: a five-section stitch curated by an expert (<a href="../docs/experiments/EXP-003-join-decision-vs-curated-amira.md">EXP-003</a>) and FemalePN, judged join by join (<a href="../docs/experiments/EXP-025-release-1.19.0-placement-and-few-joins.md">EXP-025</a>).</p>
+      <p class="muted">Each design choice, the reason behind it, and how well it is supported today. <span class="status ok">Measured</span>: shown on real stacks. <span class="status ok">Tested</span>: shown by a synthetic test. <span class="status hint">Hint</span>: signs it helps, but not isolated or without ground truth. <span class="status open">Open</span>: no evidence yet, or evidence against. Two real stacks have a ground truth: a person checked their joins one by one, many microtubules cross in the first and few in the second. The data themselves are not published.</p>
     </div>
     <div class="panel why">
       <article class="why-row">
@@ -560,7 +560,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status ok">Measured</span>
-          <p class="ev">Fitted on the real cuts: on the 94 cuts with a field g is 145 Å on the median cut (nine in ten from −10 to 332 Å) and b is 1.07 (0.20 to 1.33); on the four test stacks alone 8 Å and 0.39. Synthetic: a missing height is found and not taken for a bend, and the error of the measured slopes does not shrink it (<code>tests/test_joins.py</code>).</p>
+          <p class="ev">Fitted on real cuts, g goes from nothing to a few tens of nanometres. Synthetic: with 200 Å missing 193 Å are found, a missing height is found and not taken for a bend, and the error of the measured slopes does not shrink it (<code>tests/test_joins.py</code>).</p>
         </div>
       </article>
       <article class="why-row">
@@ -570,7 +570,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status ok">Measured</span>
-          <p class="ev">Real cuts placed: 99 of 101 (four test stacks, four shared cases); without images: 91 of 101. Synthetic: a common lean does not slide the section, the pictures overrule a few more joins, and a narrow strip of microtubules does not turn the section over (<code>tests/test_placement.py</code>).</p>
+          <p class="ev">Real cuts placed: 98%; without images: 90%. Synthetic: a common lean does not slide the section, the pictures overrule a few more joins, and a narrow strip of microtubules does not turn the section over (<code>tests/test_placement.py</code>).</p>
         </div>
       </article>
       <article class="why-row">
@@ -580,7 +580,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status ok">Measured</span>
-          <p class="ev">Pairs of real faces that do not belong together: of 101 exchanged pairs none was placed, of 45 turned-over ones none. (Nor was any of the 101 mirrored pairs, but those set the limits.) Synthetic: strangers and mirrored sections are not placed (<code>tests/test_placement.py</code>), and a stranger in a stack is named in the terminal, the log, the report and the record (<code>tests/test_run_small.py</code>).</p>
+          <p class="ev">Pairs of real faces that do not belong together: none was placed, exchanged or turned over. (Nor was any mirrored pair, but those set the limits.) Synthetic: strangers and mirrored sections are not placed (<code>tests/test_placement.py</code>), and a stranger in a stack is named in the terminal, the log, the report and the record (<code>tests/test_run_small.py</code>).</p>
         </div>
       </article>
       <article class="why-row">
@@ -590,7 +590,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status ok">Measured</span>
-          <p class="ev">On the curated five-section stack (1,226 joins), the sure joins: recall 0.944, precision 0.923, F1 0.933, with no wrong partner; with the possible joins added: recall 0.980, precision 0.910. Measured with <code>pandorica score</code>.</p>
+          <p class="ev">On the first checked stack, the sure joins: recall 94%, precision 92%, with no wrong partner; with the possible joins added: recall 98%, precision 91%. Measured with <code>pandorica score</code>.</p>
         </div>
       </article>
       <article class="why-row">
@@ -600,7 +600,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status ok">Tested</span>
-          <p class="ev">Synthetic: the warp is fitted on the sure joins alone, two equal partners make a possible join only, and faces that do not belong together have no sure join (<code>tests/test_joins.py</code>). On the second reviewed stack: 141 of 179 found, none wrong.</p>
+          <p class="ev">Synthetic: the warp is fitted on the sure joins alone, two equal partners make a possible join only, and faces that do not belong together have no sure join (<code>tests/test_joins.py</code>). On the second checked stack: 79% found, none wrong.</p>
         </div>
       </article>
       <article class="why-row">
@@ -620,7 +620,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status ok">Measured</span>
-          <p class="ev">Over the 99 placed cuts the smallest det J of the warps on the image is 0.65, so none folds, and the half a face carries has a gradient of at most 0.28; the export's inverse converges below 1, and the run warns where it does not. Synthetic: the field does not run off outside its joins, noise is smoothed and a clean field is followed (<code>tests/test_joins.py</code>).</p>
+          <p class="ev">On the real cuts measured no warp folds, and the half a face carries is far from too steep: the export's inverse converges where its gradient is below 1, and the run warns where it does not. Synthetic: the field does not run off outside its joins, noise is smoothed and a clean field is followed (<code>tests/test_joins.py</code>).</p>
         </div>
       </article>
       <article class="why-row">
@@ -630,7 +630,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status hint">Hint</span>
-          <p class="ev">The faces after warp and fill, over all cuts: 0.158 with 1.19.0, 0.166 with 1.20.0 (mean of 101 cuts; better at 58, worse at 18). That is agreement of pictures, not accuracy in the corners, which is not measured. Synthetic tests of the matches, the pins and the held-out check (<code>tests/test_image_fill.py</code>).</p>
+          <p class="ev">The faces after warp and fill agree about 5% better on average than with 1.19.0 (better at 57% of the real cuts, worse at 18%). That is agreement of pictures, not accuracy in the corners, which is not measured. Synthetic tests of the matches, the pins and the held-out check (<code>tests/test_image_fill.py</code>).</p>
         </div>
       </article>
       <article class="why-row">
@@ -660,7 +660,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status open">Open</span>
-          <p class="ev">The four test stacks have only two pixel sizes, 23.2 and 25.72 Å. The loading tests vary the voxel size (<code>tests/test_resample.py</code>). The image pose of runs without microtubules still counts in pixels.</p>
+          <p class="ev">The real stacks tried so far have few different pixel sizes. The loading tests vary the voxel size (<code>tests/test_resample.py</code>). The image pose of runs without microtubules still counts in pixels.</p>
         </div>
       </article>
       <article class="why-row">
@@ -670,7 +670,7 @@ footer { color: var(--muted); font-size: 0.88rem; display: grid; gap: 6px; }
         </div>
         <div>
           <span class="status ok">Tested</span>
-          <p class="ev">On a synthetic canvas the 8 px grid stays within a median of 0.05 px of the full evaluation (<code>tests/test_export_inverse.py</code>). Peak memory was measured in <a href="../docs/experiments/EXP-007-lazy-input-slabs-and-footprint-warp.md">EXP-007</a>: FemalePN at full resolution took 6.95 GB in 1.8.1 and 2.39 GB in 1.9.0.</p>
+          <p class="ev">On a synthetic canvas the 8 px grid stays within a median of 0.05 px of the full evaluation (<code>tests/test_export_inverse.py</code>). Peak memory was measured in <a href="../docs/experiments/EXP-007-lazy-input-slabs-and-footprint-warp.md">EXP-007</a>: a stack at full resolution took a third of the memory in 1.9.0 that it took in 1.8.1.</p>
         </div>
       </article>
     </div>
@@ -800,7 +800,7 @@ carry        lower end + (g / 2 + b × its depth) × its slope;   upper end − 
       <p class="small muted">Code: <code>place</code>, <code>FacePictures</code>, <code>_end_proposals</code> and <code>_pull</code> in <code>matching/placement.py</code>. The cuts run side by side in worker processes (<code>cut_pool</code> in <code>parallel.py</code>).</p>
       <figure>
         <div class="diagram inner">
-<svg viewBox="0 0 1010 420" role="img" aria-label="Inside the placement. First, proposals: the ends vote for the rotations and shifts at which most like pairs meet, and the best three at least 6 degrees apart are kept; the pictures give the best rotation and shift of a search over all rotations. Second, for each height missing at the seam, 0, 150, 300 and 450 angstrom, the ends are carried by half that height and by their own depth, pairs of ends pull the placement together, once for rotation and shift and once with stretch, and every result is judged by the log odds of the joins one decision makes there plus half the squared picture agreement. The three best are also tried at the shift where the pictures agree best. Third, the best candidate is polished at most five times and checked: joins over 56 plus z over 22 at least 1 means placed.">
+<svg viewBox="0 0 1010 420" role="img" aria-label="Inside the placement. First, proposals: the ends vote for the rotations and shifts at which most like pairs meet, and the best three at least 6 degrees apart are kept; the pictures give the best rotation and shift of a search over all rotations. Second, for each height missing at the seam, 0, 150, 300 and 450 angstrom, the ends are carried by half that height and by their own depth, pairs of ends pull the placement together, once for rotation and shift and once with stretch, and every result is judged by the log odds of the joins one decision makes there plus half the squared picture agreement. The three best are also tried at the shift where the pictures agree best. Third, the best candidate is polished at most five times and checked: joins over 61 plus z over 22 at least 1 means placed.">
   <text class="sec" x="10" y="14">1 · PROPOSALS</text>
   <rect class="pill" x="10" y="30" width="150" height="24" rx="12"/>
   <text class="op-t" x="85" y="46" text-anchor="middle">ends of both faces</text>
@@ -1038,7 +1038,7 @@ field         u(x) = one shift − Σ w_j · |x − x_j|           x in ρ; x_j 
       <h3>The image fill</h3>
       <p class="small muted">Code: <code>image_residual_warps</code> in <code>image_warp.py</code>; block matching in <code>match.py</code>.</p>
       <ul class="facts">
-        <li><b>Faces at a coarser resolution</b>: the step that brings a face pixel closest to 92.8 Å (every 4th voxel at 23.2 and 25.72 Å), the maximum over the outer 232 Å (10 slices at 23.2 Å). The window, search and mask below are given at 23.2 Å and scaled to the face pixel on other stacks, so they cover the same physical size. They are the pictures the placement read. Section k+1's bottom face is resampled into section k's frame with the pose and the warp of the sure joins.</li>
+        <li><b>Faces at a coarser resolution</b>: the step that brings a face pixel closest to 92.8 Å (every 4th voxel at 23.2 Å), the maximum over the outer 232 Å (10 slices at 23.2 Å). The window, search and mask below are given at 23.2 Å and scaled to the face pixel on other stacks, so they cover the same physical size. They are the pictures the placement read. Section k+1's bottom face is resampled into section k's frame with the pose and the warp of the sure joins.</li>
         <li><b>Mask.</b> The ends of both faces, each grown by 24 px, mark where the microtubules already hold the alignment. A cut that is not placed is left out here: <code>section not placed</code>.</li>
         <li><b>Block match outside the mask</b> on a 16 × 16 grid of cells: window half-size 64 px, search radius 64 px, a correlation peak at least 4 standard deviations above the median of its map, located to sub-pixel precision. Metric: <code>ncc</code> by default; <code>grad</code> uses edges, <code>mi</code> mutual information (about 2 times slower, for contrast mismatches).</li>
         <li><b>Check the matches</b> before the fit (<code>disagreeing_matches</code> in <code>match.py</code>): with the whole-face affine part taken out, a match more than 3 times further from the median of its 8 nearest matches than they are (plus 2 px of noise, scaled with the face pixel), or with its peak on the edge of the search region, is dropped. The guard alone does not catch a fit through a few false matches (EXP-013).</li>
@@ -1272,7 +1272,7 @@ mesh         every point, every edge midpoint and every triangle centre of their
       <ul class="facts">
         <li><b>Windows scale with the face.</b> Block-match search radius: the face size divided by 8, kept between 64 and 256 px. Cell window: half-size at least 64 px or the face size divided by 16. RANSAC inlier distance: at least 12 px or the search radius divided by 6.</li>
         <li><b>Three checks, each marking the interface for review in the log</b> (a fourth, <code>stretch</code>, is in the next item). <i>Branch tie</i>: the opposite branch keeps at least 85% of the winner's support; a normalised cross-correlation over a central disk (radius 0.45 of the face) then picks the branch, and the mark stays (<code>sign</code>). <i>Contour disagrees</i>: the nuclear-envelope outline and the dark organelles of the mean faces give a second angle; more than 10° from the sweep, or unsure itself, marks <code>sign</code>. <i>Too few agreeing cells</i>: under 12 cells, or under 12% of them, sets the shift to 0 but keeps the rotation, and marks <code>shift</code>.</li>
-        <li><b>The x/y stretch.</b> With the angle fixed and the shift trusted, a second block match with a small window (half-size 20 px on a 1,024 px face, scaled with the face) feeds a weighted RANSAC on 3 pairs at a time for a full 2 × 2 map. The number of tries follows the best inlier share found so far, enough for a 99.9% chance of one all-inlier sample, up to 30,000: on real faces only 11–14% of these matches are right, so a fixed 300 tries often draws none, and the stretch then depends on the random seed. It is committed as fitted, but only when the larger stretch exceeds the smaller by more than 2%, with at least 12 inliers. Otherwise the rigid pose stands. A stretch outside 0.75–1.33 per axis or in area, far beyond the largest real one (area 0.84–1.17 on FemalePN), is refused: the rigid pose stands and the interface is marked <code>stretch</code>.</li>
+        <li><b>The x/y stretch.</b> With the angle fixed and the shift trusted, a second block match with a small window (half-size 20 px on a 1,024 px face, scaled with the face) feeds a weighted RANSAC on 3 pairs at a time for a full 2 × 2 map. The number of tries follows the best inlier share found so far, enough for a 99.9% chance of one all-inlier sample, up to 30,000: on real faces only about one in eight of these matches is right, so a fixed 300 tries often draws none, and the stretch then depends on the random seed. It is committed as fitted, but only when the larger stretch exceeds the smaller by more than 2%, with at least 12 inliers. Otherwise the rigid pose stands. A stretch outside 0.75–1.33 per axis or in area, far beyond any seen on a real section, is refused: the rigid pose stands and the interface is marked <code>stretch</code>.</li>
         <li><b>From relative to absolute.</b> Each interface's relative pose is composed onto the previous section's absolute pose; section 0 is the identity.</li>
       </ul>
     </div>
@@ -1326,7 +1326,7 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
         <li><code>--share</code> first shows the data-sharing terms and asks for <code>y</code>/<code>yes</code> or <code>n</code>/<code>no</code> (only in a terminal, in the foreground); with yes the run also writes <code>pandorica_case_&lt;YYYY-MM-DD_HHMMSS&gt;.zip</code> in the output folder: your microtubule graphs and the file headers; a copy of every section at a quarter of its resolution, and the image slices the stitch read; full-resolution boxes around microtubule ends near each cut, never more than half of your volume; and the run's log, record and report. The pieces are cut from reads the run makes anyway (a recorder behind <code>open_volume_file</code>, taps on the export's slices), kept under an 8 GB budget, and the upload form is opened in the browser on a desktop (otherwise its address is printed); nothing is sent. The upload form is a Google Form (attaching the bundle needs a Google account); a build with <code>UPLOAD_FORM_URL</code> or <code>CONTACT</code> left empty in <code>pandorica/share/terms.py</code> says <code>--share</code> is not available and the run goes on without it. <code>pandorica replay BUNDLE OUTPUT</code> reruns a bundle and writes <code>replay_check.txt</code>; a setting the bundle's version had and this one has not is ignored, with one note; <code>pandorica bench FOLDER</code> replays a folder of bundles, says which joins stayed sure, became possible or went, and scores them against <code>&lt;bundle&gt;.truth.json</code>.</li>
         <li>ASCII Amira volumes parse about 200 times slower than binary ones. They are scanned once, as slowly as a whole read, and afterwards each step parses only the slices it needs; the run warns and suggests re-saving them as binary.</li>
       </ul>
-      <p class="small muted">Run time at full resolution on the four test stacks: curated 85 → 66 s, FemalePN 282 → 241 s, MaleMeiosis 108 → 79 s, Monopoles 852 → 524 s (1.19.0 → 1.20.0).</p>
+      <p class="small muted">Run time at full resolution: about a third less than with 1.19.0, over our test stacks together.</p>
     </div>
   </section>
 
@@ -1344,36 +1344,36 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
-        <p><b>Joins against a curated ground truth.</b> A five-section stitch made with the Amira Serial Section Aligner and curated by hand, with 43 disputed joins reviewed by an expert (1,226 joins; EXP-003). Sure joins made: 1,255; curated joins among them: 1,157; recall 0.944, precision 0.923, F1 0.933. With the possible joins: recall 0.980, precision 0.910.</p>
-        <p><b>A second reviewed stack</b> (EXP-025): FemalePN, with its joins judged one by one (179 joins, 532 ends that end for real). Among the sure joins: 141 of 179 found, none wrong.</p>
+        <p><b>Joins against a ground truth.</b> A stack whose joins were curated by hand and checked by an expert; many microtubules cross. The sure joins: recall 94%, precision 92%, no wrong partner. What lowers the precision is joins at ends for which the truth names no partner. With the possible joins: recall 98%, precision 91%.</p>
+        <p><b>A second checked stack</b>, where few microtubules cross. The sure joins: 79% found, none wrong. With the possible joins: 92% found, 2% wrong.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
-        <p><b>Placement.</b> Real cuts of the four test stacks and the four shared cases placed: 99 of 101; without images: 91 of 101. Pairs of faces that do not belong together: none placed of 101 exchanged and 45 turned-over ones. The 101 mirrored pairs set the limits, so they prove nothing.</p>
+        <p><b>Placement.</b> Real cuts placed: 98%; without images: 90%. Pairs of faces that do not belong together: none placed, exchanged or turned over. The mirrored pairs set the limits, so they prove nothing.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
-        <p><b>Warps and faces.</b> The warps of the cuts have no guard: over the 99 placed cuts their smallest det J on the image is <span class="nums">0.65</span>, no fold, and the half a face carries has a gradient of at most <span class="nums">0.28</span>, where the export's inverse needs less than 1. Agreement of the two faces after warp and fill: 0.158 with 1.19.0, 0.166 with 1.20.0 (mean of 101 cuts; better at 58, worse at 18).</p>
+        <p><b>Warps and faces.</b> The warps of the cuts have no guard: on the real cuts measured none folds, and the half a face carries is far from the steepness the export's inverse cannot follow. The two faces agree about 5% better after warp and fill than with 1.19.0 (better at 57% of the cuts, worse at 18%).</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Overturned</span>
-        <p><b>A missing slab between sections.</b> The review of 2026-09 had set it aside, and the stitcher then closed the gap between the ends by moving the section. 1.20.0 fits the step along the microtubules on every cut and finds it: on the 94 cuts with a field g is 145 Å on the median cut (nine in ten from −10 to 332 Å) and b is 1.07 (0.20 to 1.33); on the four test stacks alone 8 Å and 0.39. What the same review said of tilted section surfaces stands: the fitted tilt is at most <span class="nums">0.15°</span> per section, so a flat face zone misses hardly an end.</p>
+        <p><b>A missing slab between sections.</b> The review of 2026-09 had set it aside, and the stitcher then closed the gap between the ends by moving the section. 1.20.0 fits the step along the microtubules on every cut and finds it: from nothing to a few tens of nanometres on real cuts, and 193 of 200 Å on an artificial one. What the same review said of tilted section surfaces stands: the fitted tilt is so small that a flat face zone misses hardly an end.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
-        <p><b>The volume lies on the graph</b> (1.7.0). The volume solves <code>x + D(x) = y</code> on the canvas node grid for every slice, with the weight and the Z origin the graph uses: 99% of microtubule points were within <span class="nums">0.00–0.08 px</span> of the volume on all four test stacks, worst <span class="nums">0.23 px</span>.</p>
+        <p><b>The volume lies on the graph</b> (1.7.0). The volume solves <code>x + D(x) = y</code> on the canvas node grid for every slice, with the weight and the Z origin the graph uses: 99% of microtubule points were within a tenth of a pixel of the volume, the worst within a quarter.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
-        <p><b>File formats</b> (1.12.0, <a href="../docs/experiments/EXP-011-file-formats-on-the-curated-stack.md">EXP-011</a>, <a href="../docs/experiments/EXP-012-later-1.11.0-additions-on-four-stacks.md">EXP-012</a>): Amira volumes of every image type, MRC, TIFF stacks and IMOD models in; the input's format and data type out. The binary graph reads back point for point equal to the text graph and is 4.4 times smaller; ASCII Amira volumes are read slab by slab (a 1.5 GB section with a peak of 98 MB instead of 422 MB). A converted stack can stitch slightly differently: IMOD stores points as 32-bit floats. Not checked: Amira's row order for TIFF, and the image steps on signed integer data.</p>
+        <p><b>File formats</b> (1.12.0, <a href="../docs/experiments/EXP-011-file-formats-on-the-curated-stack.md">EXP-011</a>, <a href="../docs/experiments/EXP-012-later-1.11.0-additions-on-four-stacks.md">EXP-012</a>): Amira volumes of every image type, MRC, TIFF stacks and IMOD models in; the input's format and data type out. The binary graph reads back point for point equal to the text graph and is 4.4 times smaller; ASCII Amira volumes are read slab by slab (with about a quarter of the memory). A converted stack can stitch slightly differently: IMOD stores points as 32-bit floats. Not checked: Amira's row order for TIFF, and the image steps on signed integer data.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
-        <p><b>False matches in the image fill</b> (<a href="../docs/experiments/EXP-013-false-matches-in-the-image-fill.md">EXP-013</a>): at one cut of FemalePN the guard had accepted a fill fitted through 5 false matches of 91, which moved the nuclear envelope out of line (31 and 36 nm between the faces against 10 and 18 nm without the fill). Matches that disagree with their neighbours are left out since.</p>
+        <p><b>False matches in the image fill</b> (<a href="../docs/experiments/EXP-013-false-matches-in-the-image-fill.md">EXP-013</a>): at one real cut the guard had accepted a fill fitted through a few false matches, which moved a continuing structure further out of line than it was without the fill. Matches that disagree with their neighbours are left out since.</p>
       </div>
       <div class="stand-row">
         <span class="status ok">Measured</span>
-        <p><b>Sharing a case</b> (1.15.0, <a href="../docs/experiments/EXP-021-share-case-bundle.md">EXP-021</a>): on the four test stacks the volume, the graphs and the record are the same bytes with and without <code>--share</code>. Bundles: 1.4, 1.4, 1.9 and 7.7 GB; the last reached the 8 GB budget. The four shared bundles, made by older versions, all replay to the end with 1.20.0. Exact only on the machine and linear-algebra library that made the bundle.</p>
+        <p><b>Sharing a case</b> (1.15.0, <a href="../docs/experiments/EXP-021-share-case-bundle.md">EXP-021</a>): the volume, the graphs and the record are the same bytes with and without <code>--share</code>. Bundles made by older versions replay to the end with 1.20.0. Exact only on the machine and linear-algebra library that made the bundle.</p>
       </div>
       <div class="stand-row">
         <span class="status hint">Left out</span>
@@ -1381,7 +1381,7 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
       </div>
       <div class="stand-row">
         <span class="status run">Next</span>
-        <p><b>More ground truth.</b> Two reviewed stacks of five sections each are a small test. Open as well: a check on the summed warp and fill, and reading from the image whether a tip is a real end (open or flared) or a cut one, as evidence for the join decision. Tried and set aside: deciding all joins of a stack at once (<a href="../docs/experiments/EXP-008-whole-stack-join-decision.md">EXP-008</a>); one joint of a path says little about the next (<a href="../docs/experiments/EXP-009-depth-slope-term.md">EXP-009</a>).</p>
+        <p><b>More ground truth.</b> Two checked stacks are a small test. Open as well: a check on the summed warp and fill, and reading from the image whether a tip is a real end (open or flared) or a cut one, as evidence for the join decision. Tried and set aside: deciding all joins of a stack at once (<a href="../docs/experiments/EXP-008-whole-stack-join-decision.md">EXP-008</a>); one joint of a path says little about the next (<a href="../docs/experiments/EXP-009-depth-slope-term.md">EXP-009</a>).</p>
       </div>
     </div>
   </section>
@@ -1427,7 +1427,7 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
           <tr><td><code>n_slices</code> · <code>proj_downscale</code></td><td class="v">10 · 4</td><td>Depth of a face picture and its downscale at 23.2 Å; both follow the pixel size (<code>fill_settings</code>).</td></tr>
           <tr class="group"><th colspan="3">Placement (matching/placement.py)</th></tr>
           <tr><td><code>SEAM_HEIGHTS_A</code></td><td class="v">0, 150, 300, 450 Å</td><td>The heights missing at the seam that are tried.</td></tr>
-          <tr><td><code>JOINS_LIMIT</code> · <code>PICTURES_LIMIT</code></td><td class="v">61 · 22</td><td>Placed when the joins' log odds over the first plus z over the second reach 1. Each is twice the highest value on faces that cannot match: 2,485 pairs for the joins, 101 mirrored ones for the pictures.</td></tr>
+          <tr><td><code>JOINS_LIMIT</code> · <code>PICTURES_LIMIT</code></td><td class="v">61 · 22</td><td>Placed when the joins' log odds over the first plus z over the second reach 1. Each is twice the highest value on faces that cannot match.</td></tr>
           <tr><td><code>_VOTE_STEP_DEG</code> · <code>_VOTE_ENDS</code></td><td class="v">2° · 500</td><td>Angle step of the ends' vote (then 0.25° within ±2°); ends of a face used in the first pass.</td></tr>
           <tr><td><code>_LIKE_DEG</code> · <code>_KEEP</code></td><td class="v">30° · 3</td><td>Two directions are alike within this angle; proposals from the ends, and candidates improved further.</td></tr>
           <tr><td><code>_WIDTHS_RHO</code> · <code>_WIDTH_FLOOR_A</code> · <code>_PULLS</code></td><td class="v">0.5, 0.25, 0.125 · 150 Å · 12</td><td>Widths over which pairs of ends pull, in ρ, never under the floor; most steps at each width.</td></tr>
@@ -1440,7 +1440,7 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
           <tr><td><code>REACH_A</code> · <code>MAX_TURN_DEG</code></td><td class="v">2500 Å · 60°</td><td>Candidate pairs: distance in the plane and turn of the direction in 3D.</td></tr>
           <tr><td><code>SURE_LEAD</code></td><td class="v">3</td><td>Lead of a sure join, in log odds: 20 to 1. Possible joins are level 3 from 2, level 2 from 1, else level 1.</td></tr>
           <tr><td><code>DECISIONS</code> · <code>MIN_FRAME_JOINS</code></td><td class="v">5 · 8</td><td>Decisions of a cut; sure joins from which the seam law and the field are fitted (under it: “few sure joins”).</td></tr>
-          <tr><td><code>_LAW_SD</code> · <code>_PLACEMENT_SD_A</code></td><td class="v">150 Å, 0.5 · 150 Å</td><td>How far the placement may be off, for the fit of the law: in g, in b, and in its shift there and 1 µm away.</td></tr>
+          <tr><td><code>_LAW_SD</code> · <code>PLACED_SD_A</code></td><td class="v">150 Å, 0.5 · 150 Å</td><td>How far the placement may be off, for the fit of the law: in g, in b, and in its shift there and 1 µm away.</td></tr>
           <tr><td><code>MIN_RISE</code></td><td class="v">0.25</td><td>Least z part of a direction in its slope: at most 4 Å sideways per Å of height.</td></tr>
           <tr><td><code>DEEP_A</code></td><td class="v">300 Å</td><td>An end deeper than this is named in the reason of a possible join.</td></tr>
           <tr><td><code>_FACE_BINS_A</code> · <code>_PRIOR_CONTINUE</code></td><td class="v">150, 300, 500, 750 Å · 0.8, 0.75, 0.15, 0.05, 0.05</td><td>Edges of the depth classes of an end, and the starting share of ends in each that continue.</td></tr>
@@ -1450,9 +1450,9 @@ pandorica replay pandorica_case_&lt;date&gt;.zip replay_out/  # rerun a bundle w
           <tr><td><code>_NEIGHBOUR_WIDTHS_RHO</code> · <code>_NEIGHBOUR_SHRINKS</code></td><td class="v">1–32 ρ · 0.5–8</td><td>Width of the neighbourhood whose shared shift is taken out, and the pseudo-count that pulls that shift to zero: the pair that best predicts each candidate's offset from the other ends'.</td></tr>
           <tr><td><code>_SMOOTHINGS</code></td><td class="v">0–12500</td><td>Smoothings of the field, in ρ units; the one with the smallest median miss at a left-out join is used.</td></tr>
           <tr class="group"><th colspan="3">Image fill (image_warp.py)</th></tr>
-          <tr><td><code>grid</code> · <code>half</code> · <code>search</code></td><td class="v">16 · 64 · 64</td><td>Cells per side; window half-size and search radius in face pixels at 23.2 Å, scaled with the face pixel elsewhere (25.72 Å: 58 · 58).</td></tr>
-          <tr><td><code>min_peakiness</code> · <code>mask_radius_px</code></td><td class="v">4.0 · 24</td><td>Least peak sharpness; growth of the microtubule mask in face pixels (scaled the same way; 25.72 Å: 22).</td></tr>
-          <tr><td><code>match_tolerance</code> · <code>disagreement_threshold</code></td><td class="v">2 · 3</td><td>Noise allowance in face pixels (scaled the same way; 25.72 Å: 1.8) and score above which a match disagrees with its neighbours.</td></tr>
+          <tr><td><code>grid</code> · <code>half</code> · <code>search</code></td><td class="v">16 · 64 · 64</td><td>Cells per side; window half-size and search radius in face pixels at 23.2 Å, scaled with the face pixel elsewhere (30 Å: 66 · 66).</td></tr>
+          <tr><td><code>min_peakiness</code> · <code>mask_radius_px</code></td><td class="v">4.0 · 24</td><td>Least peak sharpness; growth of the microtubule mask in face pixels (scaled the same way; 30 Å: 25).</td></tr>
+          <tr><td><code>match_tolerance</code> · <code>disagreement_threshold</code></td><td class="v">2 · 3</td><td>Noise allowance in face pixels (scaled the same way; 30 Å: 2.1) and score above which a match disagrees with its neighbours.</td></tr>
           <tr><td><code>eps</code> · <code>grid_n</code> · <code>pad</code></td><td class="v">0.05 · 48 · 0.1</td><td>The guard (<code>transform/warp.py</code>): lowest det J allowed, check grid and its margin. The curl bound is the flag <code>warp_omega</code>.</td></tr>
           <tr><td><code>_DEFAULT_SMOOTHINGS</code></td><td class="v">0, 1, 5, 20, 100</td><td>The guard's smoothing ladder; the first that passes is used.</td></tr>
           <tr><td><code>_CHECK_Z</code> · <code>_NULL_FILLS</code></td><td class="v">1.645 · 4</td><td>Noise multiple of the held-out check; fills from scrambled matches that a fill must beat.</td></tr>

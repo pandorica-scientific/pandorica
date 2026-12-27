@@ -2,6 +2,8 @@
 
 Short design (a speed change with no change of result). Robert chose option 1 on 2026-12-13.
 
+Edited on 2026-12-27: figures and details of the data are not published; the design is unchanged.
+
 ## Why
 
 The density step of the track clean-up (1.14.0, `pandorica/stitch/refine/density.py`) reads the
@@ -9,31 +11,28 @@ stitched volume back from the file the export has just written. On Robert's data
 spinning hard disk (measured: about 11 ms per separate read whatever its size, no gain from
 threads, 105 MB/s streaming), each box it reads costs about 11 ms per slice the box spans.
 
-Measured on the four 1.14.0 outputs (`scratch-workspace/density-speed/count_reads.py`):
-
-| Stack | Template reads | Join reads | On this disk |
-| --- | --- | --- | --- |
-| Curated | 7,058 | 117 | about 79 s cold (0.7 s in the run: the 2.3 GB volume was still in memory) |
-| MaleMeiosis | 7,284 | 119 | about 81 s cold (0.8 s in the run, same reason) |
-| FemalePN | 6,591 | 1,022 | 58 s in the run |
-| Monopoles | 6,755 | 1,422 | 78 s in the run, of 661 s |
+Measured on the 1.14.0 outputs (`scratch-workspace/density-speed/count_reads.py`): every
+stack needs several thousand template reads and, depending on its gap joins, from about a
+hundred to more than a thousand join reads. On this disk that is tens of seconds per stack when
+the volume is not in memory any more. On a large stack the step took about an eighth of the whole
+run. Where the volume was still in memory (a small stack) the step took under a second.
 
 The computing itself takes under a second. The export already holds every slice of the volume in
 memory once, while it writes it, in Z order.
 
 ## Goals
 
-- The density step reads nothing back from the file on all four stacks: its log time drops
-  from 58–78 s to about 1 s on FemalePN and Monopoles.
-- Every output is byte-identical to `output_1.14.0` on all four stacks: graph, removed graph,
+- The density step reads nothing back from the file on every test stack: its log time drops
+  from tens of seconds to about 1 s where the volume is not in memory any more.
+- Every output is byte-identical to `output_1.14.0` on every test stack: graph, removed graph,
   record, volume. Only the log's times change (and its new count of crops read back).
 - Correct in every case: a crop the step asks for that was not kept is read from the file, as now.
 
 ## Non-goals
 
 - No change of method, setting, template count, threshold or result.
-- No speed work on the other phases (registration 198 s, warping and writing the volume about
-  310 s on Monopoles).
+- No speed work on the other phases (registration, and warping and writing the volume, each take
+  several times as long as the density step on a large stack).
 - No change when the density step does not run (no `--refine-tracks`, no volume, `--downscale`
   above 1, no join across a missing section).
 
@@ -53,7 +52,7 @@ memory once, while it writes it, in Z order.
    writer, and runs step 6 on the kept crops after the write. Byte-identical by construction;
    the cost is reordering the export.
 2. Fewer and smaller templates (40 windows per kind, the template's own square only): about 3×
-   fewer reads, about 35 s on Monopoles; changes the templates, so scores and possibly decisions.
+   fewer reads, so much of the time saved; changes the templates, so scores and possibly decisions.
    Not chosen.
 3. Reads in the order they lie on the disk: at most a fifth faster (measured). Not chosen.
 

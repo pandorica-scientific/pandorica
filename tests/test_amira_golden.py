@@ -47,7 +47,7 @@ def _synthetic_amira_stack(tmp_path) -> str:
         am = folder / f"sec{i + 1:02d}.am"
         with AmiraVolumeWriter(str(am), _SHAPE, _PX) as w:
             w.write(vol)
-        # Move the BoundingBox z-origin to 20 Å, as the curated volumes have one.
+        # Move the BoundingBox z-origin to 20 Å, as trimmed volumes have one.
         data = am.read_bytes()
         head, sep, body = data.partition(b"\n@1\n")
         head = re.sub(
