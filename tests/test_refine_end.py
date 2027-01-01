@@ -710,9 +710,23 @@ def _scene():
 
 
 def _digest(written) -> tuple[str, str]:
-    """SHA-1 of the graph file without its version line, and of the record without it."""
-    lines = Path(written["graph"]).read_bytes().split(b"\n")
-    graph = b"\n".join(x for x in lines if not x.startswith(b"# pandorica v"))
+    """SHA-1 of the graph file without its version line, and of the record without it.
+
+    ``_default_sg_banner`` writes ``datetime.now().year`` as the ending copyright year.
+    The recorded digest is ``2026-2026``; pin that year and leave every other byte.
+    """
+    prefix = b"# PolyForm Noncommercial 1.0.0 * 2026-"
+    suffix = b" * Robert Kiewisz"
+    kept = []
+    for line in Path(written["graph"]).read_bytes().split(b"\n"):
+        if line.startswith(b"# pandorica v"):
+            continue
+        if line.startswith(prefix) and line.endswith(suffix):
+            year = line[len(prefix) : -len(suffix)]
+            if year.isdigit():
+                line = prefix + b"2026" + suffix
+        kept.append(line)
+    graph = b"\n".join(kept)
     record = json.loads(Path(written["record"]).read_text())
     record.pop("pandorica_version")
     text = json.dumps(record, sort_keys=True).encode()
